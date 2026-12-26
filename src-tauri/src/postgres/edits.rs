@@ -62,6 +62,22 @@ impl EditReport {
     }
 }
 
+pub(crate) fn reject_retargeted(
+    profile: &ConnectionProfile,
+    batch: &EditBatch,
+) -> Option<EditReport> {
+    (batch.table.endpoint != profile.into()).then(|| {
+        EditReport::failed(
+            None,
+            AppError::new(
+                "edit_conflict",
+                "The connection target changed. Reload the table before applying edits.",
+                true,
+            ),
+        )
+    })
+}
+
 fn read_only() -> AppError {
     AppError::new(
         "grid_read_only",
@@ -83,6 +99,9 @@ pub async fn apply(
     profile: &ConnectionProfile,
     batch: &EditBatch,
 ) -> EditReport {
+    if let Some(report) = reject_retargeted(profile, batch) {
+        return report;
+    }
     if profile.grid_read_only {
         return EditReport::failed(None, read_only());
     }

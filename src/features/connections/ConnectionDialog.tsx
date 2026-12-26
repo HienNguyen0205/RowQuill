@@ -1,7 +1,7 @@
 import { CheckCircle2, Database, LoaderCircle, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage, type ConnectionProfile, type ConnectionTest, type CredentialChange, type Environment } from '../../ipc/contracts';
-import { connectionCopy, environmentLabels, newConnection } from './connections';
+import { connectionCopy, environmentLabels, newConnection, sameSshCredentialScope } from './connections';
 import { SshSettings } from './SshSettings';
 import { useMessage } from '../../app/strings';
 
@@ -44,6 +44,11 @@ export function ConnectionDialog({ profile, onClose, onSave, onTest, onOpenCa, o
     setResult(null);
   }
 
+  function updateSsh(value: ConnectionProfile['ssh']) {
+    if (!sameSshCredentialScope(draft.ssh, value)) { setSshPassword(''); setRememberSsh(false); setForgetSsh(false); }
+    update('ssh', value);
+  }
+
   async function submit(kind: 'test' | 'save') {
     const cleaned = { ...draft, label: draft.label.trim(), host: draft.host.trim(), group: draft.group?.trim() || null,
       ssh: draft.ssh ? { ...draft.ssh, host: draft.ssh.host.trim(), user: draft.ssh.user.trim() } : null };
@@ -56,7 +61,7 @@ export function ConnectionDialog({ profile, onClose, onSave, onTest, onOpenCa, o
     setError('');
     setResult(null);
     try {
-      const credentialChanged = (!!profile?.ssh && !cleaned.ssh) || (profile?.ssh?.auth.method !== undefined && profile.ssh.auth.method !== cleaned.ssh?.auth.method);
+      const credentialChanged = !sameSshCredentialScope(profile?.ssh, cleaned.ssh);
       if (kind === 'test') setResult(await onTest(cleaned, password || (forget ? '' : undefined), sshPassword || (forgetSsh || credentialChanged ? '' : undefined)));
       else {
         const credential: CredentialChange = password ? { kind: 'set', password, remember } : { kind: forget ? 'forget' : 'keep' };
@@ -70,7 +75,7 @@ export function ConnectionDialog({ profile, onClose, onSave, onTest, onOpenCa, o
   async function chooseSsh(privateKey: boolean) {
     try {
       const path = await onChooseSsh?.(privateKey);
-      if (path && draft.ssh) update('ssh', privateKey ? { ...draft.ssh, auth: { method: 'privateKey', path } } : { ...draft.ssh, knownHosts: path });
+      if (path && draft.ssh) updateSsh(privateKey ? { ...draft.ssh, auth: { method: 'privateKey', path } } : { ...draft.ssh, knownHosts: path });
     } catch (issue) { setError(errorMessage(issue)); }
   }
 
@@ -100,7 +105,7 @@ export function ConnectionDialog({ profile, onClose, onSave, onTest, onOpenCa, o
           {draft.tls.mode === 'verifyFull' ? <><ShieldCheck size={15} /><button type="button" className="quiet-button" onClick={() => void chooseCa()}>{copy.caFile}</button>{draft.tls.caPem && <button type="button" className="quiet-button" onClick={() => update('tls', { mode: 'verifyFull' })}>{copy.removeCa}</button>}</> : <span className="notice-warning">{copy.insecure}</span>}
         </div>
         <label>{t('Connection timeout (seconds)')}<input type="number" min={3} max={120} value={draft.connectTimeoutSeconds ?? 10} onChange={event => update('connectTimeoutSeconds', Number(event.target.value))} /></label>
-        {onChooseSsh && <SshSettings config={draft.ssh} onChange={value => update('ssh', value)} password={sshPassword} onPassword={value => { setSshPassword(value); setForgetSsh(false); setResult(null); }} remember={rememberSsh} onRemember={setRememberSsh} forget={forgetSsh} onForget={setForgetSsh} saved={!!profile?.ssh} onChoose={key => void chooseSsh(key)} />}
+        {onChooseSsh && <SshSettings config={draft.ssh} onChange={updateSsh} password={sshPassword} onPassword={value => { setSshPassword(value); setForgetSsh(false); setResult(null); }} remember={rememberSsh} onRemember={setRememberSsh} forget={forgetSsh} onForget={setForgetSsh} saved={!!profile?.ssh && sameSshCredentialScope(profile.ssh, draft.ssh)} onChoose={key => void chooseSsh(key)} />}
       </fieldset>
       <div className="dialog-feedback" aria-live="polite">
         {error && <p role="alert" className="notice-error">{error}</p>}

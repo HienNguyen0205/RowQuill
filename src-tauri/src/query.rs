@@ -298,10 +298,10 @@ async fn receive_script(
     ranges: &[Range<usize>],
     progress: &mut Progress,
     dispatched: &AtomicBool,
-) -> Result<(), (tokio_postgres::Error, usize)> {
+) -> Result<bool, (tokio_postgres::Error, usize)> {
     for (index, range) in ranges.iter().enumerate() {
         if *run.stop.borrow() != Stop::None {
-            break;
+            return Ok(false);
         }
         receive_query(
             connection,
@@ -314,7 +314,7 @@ async fn receive_script(
         .await
         .map_err(|error| (error, index))?;
     }
-    Ok(())
+    Ok(true)
 }
 
 pub(crate) async fn execute(
@@ -340,7 +340,16 @@ pub(crate) async fn execute(
             Ok(Err((error, index))) => {
                 outcome(error, sql, &ranges[index], connection.client.is_closed())
             }
-            Ok(Ok(())) => (RunStatus::Succeeded, None, connection.client.is_closed()),
+            Ok(Ok(true)) => (RunStatus::Succeeded, None, connection.client.is_closed()),
+            Ok(Ok(false)) => match *run.stop.borrow() {
+                Stop::Close => (RunStatus::Disconnected, None, true),
+                Stop::Timeout => (RunStatus::Failed, Some(timeout_error()), true),
+                _ => (
+                    RunStatus::Cancelled,
+                    None,
+                    dispatched.load(Ordering::Relaxed),
+                ),
+            },
             Err(Stop::Close) => {
                 if dispatched.load(Ordering::Relaxed) {
                     let _ = timeout(CANCEL_TIMEOUT, connection.cancel()).await;
@@ -364,9 +373,9 @@ pub(crate) async fn execute(
                         (stop == Stop::Timeout).then(timeout_error),
                         true,
                     )
-                } else if matches!(result, Ok(Ok(()))) && ranges.len() == 1 {
+                } else if matches!(result, Ok(Ok(true))) {
                     (RunStatus::Succeeded, None, true)
-                } else if matches!(result, Ok(Ok(()))) && stop == Stop::Cancel {
+                } else if matches!(result, Ok(Ok(false))) && stop == Stop::Cancel {
                     (RunStatus::Cancelled, None, true)
                 } else if stop == Stop::Timeout {
                     (RunStatus::Failed, Some(timeout_error()), true)

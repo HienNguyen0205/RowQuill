@@ -9,7 +9,7 @@ vi.mock('../../ipc/client', () => ({ browseTable: vi.fn(), applyTableEdits: vi.f
 test('keeps both pending row changes visible after an edit conflict', async () => {
   const object = { name: 'orders', schema: 'sales', connectionId: 'local', database: 'postgres', kind: 'table' } as const;
   const page: TablePage = {
-    table: { object, oid: 42, primaryKey: ['id'], columns: [{ name: 'id', dataType: 'bigint', typeOid: 20, inputType: 'int8', editable: true, nullable: false, hasDefault: false }] },
+    table: { object, endpoint: { host: 'localhost', port: 5432, user: 'postgres', ssh: null }, oid: 42, primaryKey: ['id'], columns: [{ name: 'id', dataType: 'bigint', typeOid: 20, inputType: 'int8', editable: true, nullable: false, hasDefault: false }] },
     rows: [{ cells: ['23'], identity: { originalPk: ['23'], rowVersion: '1' } }, { cells: ['24'], identity: { originalPk: ['24'], rowVersion: '2' } }],
     nextCursor: null, editable: true, readOnlyReason: null, canInsert: true, canUpdate: true, canDelete: true,
   };

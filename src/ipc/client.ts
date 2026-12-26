@@ -1,7 +1,7 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
-import type { EditBatch, EditReport, ExplainMode, ExplainPlan, QueryMode, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
+import type { EditBatch, EditReport, ExplainMode, ExplainPlan, QueryMode, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
 import type { CompletionItem, CompletionRequest, ObjectDetails, ProductivitySettings } from './contracts';
 
 export const desktopAvailable = isTauri();
@@ -28,6 +28,7 @@ export const saveSqlFile = (name: string, text: string) => invoke<SavedSqlFile |
 export const openSession = (connectionId: string, preview = false) => invoke<SessionId>('open_session', { connectionId, preview });
 export const closeSession = (sessionId: SessionId) => invoke<void>('close_session', { sessionId });
 export const sessionAlive = (sessionId: SessionId) => invoke<boolean>('session_alive', { sessionId });
+export const transactionStatus = (sessionId: SessionId) => invoke<SessionStatus>('transaction_status', { sessionId });
 export const cancelQuery = (runId: RunId) => invoke<void>('cancel_query', { runId });
 export const ackRows = (runId: RunId, batchSeq: number) => invoke<void>('ack_rows', { runId, batchSeq });
 export const startQuery = (sessionId: SessionId, runId: RunId, tabId: string, sql: string, onEvent: (event: QueryEvent) => void, mode: QueryMode = 'statement') =>

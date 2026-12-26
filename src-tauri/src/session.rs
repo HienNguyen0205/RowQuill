@@ -470,6 +470,24 @@ impl Sessions {
         true
     }
 
+    pub async fn transaction_status(&self, owner: &str, id: &str) -> SessionStatus {
+        let observer = {
+            let registry = self.registry();
+            let Some(session) = registry
+                .sessions
+                .get(id)
+                .filter(|session| session.owner == owner)
+            else {
+                return SessionStatus::Disconnected;
+            };
+            if session.active.is_some() {
+                return SessionStatus::Unknown;
+            }
+            (session.observer.clone(), session.connection.clone())
+        };
+        observer.0.status(&observer.1).await
+    }
+
     pub fn cancel(&self, owner: &str, run_id: &str) -> Result<(), AppError> {
         if let Some(run) = self.registry().runs.get(run_id) {
             if run.owner != owner {

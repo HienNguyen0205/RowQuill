@@ -1,4 +1,4 @@
-import type { ConnectionProfile, Environment } from '../../ipc/contracts';
+import type { ConnectionProfile, Environment, SshConfig } from '../../ipc/contracts';
 
 export const environmentLabels: Record<Environment, string> = {
   local: 'Local', development: 'Development', staging: 'Staging', production: 'Production',
@@ -26,4 +26,10 @@ export function connectionRequiresReconnect(previous: ConnectionProfile, next: C
     previous.user !== next.user || previous.tls.mode !== next.tls.mode || previous.connectTimeoutSeconds !== next.connectTimeoutSeconds ||
     JSON.stringify(previous.ssh ?? null) !== JSON.stringify(next.ssh ?? null) ||
     (previous.tls.mode === 'verifyFull' && next.tls.mode === 'verifyFull' && previous.tls.caPem !== next.tls.caPem);
+}
+
+export function sameSshCredentialScope(left?: SshConfig | null, right?: SshConfig | null) {
+  if (!left || !right) return !left && !right;
+  return left.host.trim() === right.host.trim() && left.port === right.port && left.user.trim() === right.user.trim() &&
+    left.auth.method === right.auth.method && (left.auth.method !== 'privateKey' || right.auth.method === 'privateKey' && left.auth.path === right.auth.path);
 }

@@ -76,6 +76,36 @@ fn local_error() -> AppError {
     AppError::new("storage", "Local profile storage is unavailable.", true)
 }
 
+fn read_profile(connection: &Connection, id: &str) -> Result<Option<ConnectionProfile>, AppError> {
+    let contents: Option<String> = connection
+        .query_row(
+            "SELECT profile_json FROM profiles WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage::sqlite_error)?;
+    contents
+        .map(|json| serde_json::from_str(&json).map_err(|_| local_error()))
+        .transpose()
+}
+
+fn same_ssh_credential_scope(
+    current: Option<&crate::ssh::SshConfig>,
+    previous: Option<&crate::ssh::SshConfig>,
+) -> bool {
+    match (current, previous) {
+        (Some(current), Some(previous)) => {
+            current.host == previous.host
+                && current.port == previous.port
+                && current.user == previous.user
+                && current.auth == previous.auth
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl ConnectionProfile {
     pub fn validate(&self) -> Result<(), AppError> {
         if Uuid::parse_str(&self.id).is_err()
@@ -139,22 +169,13 @@ impl Profiles {
 
     pub fn get(&self, id: &str) -> Result<ConnectionProfile, AppError> {
         let connection = self.connection.lock().map_err(|_| local_error())?;
-        let contents = connection
-            .query_row(
-                "SELECT profile_json FROM profiles WHERE id = ?1",
-                [id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(storage::sqlite_error)?;
-        let contents = contents.ok_or_else(|| {
+        read_profile(&connection, id)?.ok_or_else(|| {
             AppError::new(
                 "profile_missing",
                 "This connection no longer exists.",
                 false,
             )
-        })?;
-        serde_json::from_str(&contents).map_err(|_| local_error())
+        })
     }
 
     pub fn password(&self, id: &str) -> Result<Option<Zeroizing<String>>, AppError> {
@@ -164,8 +185,23 @@ impl Profiles {
         self.system_secrets.get(id)
     }
 
-    pub fn ssh_password(&self, id: &str) -> Result<Option<Zeroizing<String>>, AppError> {
-        self.password(&format!("ssh/{id}"))
+    pub fn ssh_password_for(
+        &self,
+        profile: &ConnectionProfile,
+    ) -> Result<Option<Zeroizing<String>>, AppError> {
+        if profile.ssh.is_none() {
+            return Ok(None);
+        }
+        let connection = self.connection.lock().map_err(|_| local_error())?;
+        let saved = read_profile(&connection, &profile.id)?;
+        if same_ssh_credential_scope(
+            profile.ssh.as_ref(),
+            saved.as_ref().and_then(|profile| profile.ssh.as_ref()),
+        ) {
+            self.password(&format!("ssh/{}", profile.id))
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn save(
@@ -185,6 +221,16 @@ impl Profiles {
         profile.validate()?;
         let mut connection = self.connection.lock().map_err(|_| local_error())?;
         let transaction = connection.transaction().map_err(storage::sqlite_error)?;
+        let previous = read_profile(&transaction, &profile.id)?;
+        let ssh_change = if matches!(ssh_change, CredentialChange::Keep)
+            && !same_ssh_credential_scope(
+                profile.ssh.as_ref(),
+                previous.as_ref().and_then(|profile| profile.ssh.as_ref()),
+            ) {
+            CredentialChange::Forget
+        } else {
+            ssh_change
+        };
         let contents = serde_json::to_string(&profile).map_err(|_| local_error())?;
         transaction.execute("INSERT INTO profiles (id, label, profile_json) VALUES (?1, ?2, ?3)
             ON CONFLICT(id) DO UPDATE SET label = excluded.label, profile_json = excluded.profile_json",
@@ -221,15 +267,25 @@ impl Profiles {
             transaction.commit().map_err(storage::sqlite_error)
         })();
         if let Err(error) = saved {
+            let mut restored = true;
             for (id, system, session) in backups {
-                let _ = self
+                let system = self
                     .system_secrets
                     .put(id, system.as_deref().map(String::as_str));
-                let _ = self
+                let runtime = self
                     .session_secrets
                     .put(id, session.as_deref().map(String::as_str));
+                restored &= system.is_ok() && runtime.is_ok();
             }
-            return Err(error);
+            return Err(if restored {
+                error
+            } else {
+                AppError::new(
+                    "credentials",
+                    "Could not restore the previous credentials after a profile save error.",
+                    true,
+                )
+            });
         }
         crate::ssh::invalidate(&profile.id);
         Ok(profile)

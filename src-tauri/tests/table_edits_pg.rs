@@ -41,6 +41,10 @@ async fn rolls_back_batch_when_composite_pk_row_changes() {
         table: original.table.clone(),
         operations: vec![update(0, "mine"), update(1, "also mine")],
     };
+    let mut retargeted = profile.clone();
+    retargeted.host = "another-postgres.example".into();
+    let rejected = apply(&mut server.client, &retargeted, &batch).await;
+    assert_eq!(rejected.status, EditStatus::Conflict);
     other
         .client
         .execute(

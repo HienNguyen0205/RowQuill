@@ -26,6 +26,27 @@ fn completion_resolves_inner_cte_and_alias_scope() {
     assert_eq!(items[0].label, "order_id");
     assert_eq!(items[0].start_utf16, 9);
     assert_eq!(items[0].end_utf16, 11);
+    let [orders] = relations;
+    let relations = [
+        orders,
+        RelationColumns {
+            schema: "public".into(),
+            name: "people".into(),
+            columns: vec!["person_id".into()],
+        },
+    ];
+    let items = complete(
+        &request("SELECT a.person_id FROM people a UNION ALL SELECT a.| FROM orders a"),
+        &relations,
+    )
+    .unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>(),
+        ["order_id"]
+    );
 }
 
 #[test]

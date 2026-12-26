@@ -57,7 +57,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             .flatMap(connectionId => [schema, table, column].map(object => ({ ...object, connectionId })))
             .filter(object => `${object.schema} ${object.name}`.includes(String(args.query).toLowerCase()));
           case 'preview_object': return 'SELECT *\nFROM "public"."orders"\nLIMIT 200;';
-          case 'browse_table': return { table: { object: table, oid: 30, primaryKey: ['n'], columns: tableColumns },
+          case 'browse_table': return { table: { object: table, endpoint: { host: 'localhost', port: 5432, user: 'postgres', ssh: null }, oid: 30, primaryKey: ['n'], columns: tableColumns },
             rows: [{ cells: ['9223372036854775807', customer], identity: { originalPk: ['9223372036854775807'], rowVersion: '12' } }],
             nextCursor: null, editable: true, readOnlyReason: null, canInsert: true, canUpdate: true, canDelete: true };
           case 'apply_table_edits': {

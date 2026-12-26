@@ -22,23 +22,23 @@ export function ResultsPreview({ result, source, runId, plan, density = 'normal'
         <button className={view === 'rows' ? 'selected' : ''} aria-pressed={view === 'rows'} onClick={() => setView('rows')}><Grid2X2 size={14} /> {t('Results')}</button>
         <button className={view === 'messages' ? 'selected' : ''} aria-pressed={view === 'messages'} onClick={() => setView('messages')}><MessageSquareText size={14} /> {t('Messages')}{messagesAvailable && <span className="message-dot" />}</button>
         {plan && <button className={view === 'plan' ? 'selected' : ''} aria-pressed={view === 'plan'} onClick={() => setView('plan')}><Workflow size={14} /> {t('Plan')}</button>}
-        {view === 'rows' && result.sets && Object.keys(result.sets).length > 1 && <select className="result-set-picker" aria-label="Statement result" value={index} onChange={event => setIndex(Number(event.target.value))}>
-          {Object.keys(result.sets).map(key => <option key={key} value={key}>Statement {Number(key) + 1}</option>)}
+        {view === 'rows' && result.sets && Object.keys(result.sets).length > 1 && <select className="result-set-picker" aria-label={t('Statement result')} value={index} onChange={event => setIndex(Number(event.target.value))}>
+          {Object.keys(result.sets).map(key => <option key={key} value={key}>{t('Statement {number}').replace('{number}', String(Number(key) + 1))}</option>)}
         </select>}
       </div>
       <div className="result-meta">{source && <span className="result-source">{source}</span>}{result.truncated && <span title="Only the retained preview rows are shown" className="notice-warning">Truncated</span>}{result.elapsedMs !== undefined && <span>{result.elapsedMs.toLocaleString()} ms</span>}</div>
     </div>
     {result.error && <div role="alert" className="result-alert"><CircleAlert size={15} /><span>{errorMessage(result.error)}</span>{result.error.details && <small>{result.error.details}</small>}</div>}
-    {result.sessionClosed && <div className="result-warning"><CircleAlert size={15} /> Session closed. The next run will open a new session.</div>}
+    {result.sessionClosed && <div className="result-warning"><CircleAlert size={15} /> {t('Session closed. The next run will open a new session.')}</div>}
     {view === 'plan' && plan ? <ExplainPanel plan={plan} /> : view === 'messages' ? <div className="messages-view" tabIndex={0}>
       {result.error && <p className="notice-error">{errorMessage(result.error)}</p>}
       {result.messages.map((message, index) => <p key={index}>{message}</p>)}
-      {!messagesAvailable && <p>No database messages.</p>}
+      {!messagesAvailable && <p>{t('No database messages.')}</p>}
     </div> : current.columns.length > 0 ? <ResultGrid key={index} rows={current.rows} columns={current.columns} runId={runId} resultIndex={index} firstBatchSentAt={current.firstBatchSentAt} truncated={!!result.truncated} running={working} density={density} onDensity={onDensity} /> : <div className="results-empty" role="status">
-      {working ? <><span className="section-icon"><LoaderCircle size={22} className="spin" /></span><strong>{result.status === 'cancelling' ? 'Cancelling query' : 'Running query'}</strong><span>Waiting for PostgreSQL</span></> :
-        result.status === 'succeeded' || current.affectedRows !== undefined ? <><span className="section-icon"><CircleCheck size={22} /></span><strong>Statement completed</strong><span>{current.affectedRows ?? '0'} affected rows</span></> :
-          result.status === 'failed' || result.status === 'disconnected' || result.status === 'cancelled' ? <><span className="section-icon"><Terminal size={21} /></span><strong>{result.status === 'cancelled' ? 'Query cancelled' : result.status === 'disconnected' ? 'Session disconnected' : 'Query failed'}</strong><span>SQL is still available in the editor.</span></> :
-            <><span className="section-icon"><Braces size={22} /></span><strong>Query results appear here</strong><span>Run the current statement with <kbd>Ctrl Enter</kbd></span></>}
+      {working ? <><span className="section-icon"><LoaderCircle size={22} className="spin" /></span><strong>{t(result.status === 'cancelling' ? 'Cancelling query' : 'Running query')}</strong><span>{t('Waiting for PostgreSQL')}</span></> :
+        result.status === 'succeeded' || current.affectedRows !== undefined ? <><span className="section-icon"><CircleCheck size={22} /></span><strong>{t('Statement completed')}</strong><span>{current.affectedRows ?? '0'} {t('affected rows')}</span></> :
+          result.status === 'failed' || result.status === 'disconnected' || result.status === 'cancelled' ? <><span className="section-icon"><Terminal size={21} /></span><strong>{t(result.status === 'cancelled' ? 'Query cancelled' : result.status === 'disconnected' ? 'Session disconnected' : 'Query failed')}</strong><span>{t('SQL is still available in the editor.')}</span></> :
+            <><span className="section-icon"><Braces size={22} /></span><strong>{t('Query results appear here')}</strong><span>{t('Run the current statement with')} <kbd>Ctrl Enter</kbd></span></>}
     </div>}
   </div>;
 }

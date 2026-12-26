@@ -77,7 +77,7 @@ async fn connect_saved(
 ) -> Result<connection::PgConnection, AppError> {
     let password = profiles.password(&profile.id)?;
     let ssh = if profile.ssh.is_some() {
-        profiles.ssh_password(&profile.id)?
+        profiles.ssh_password_for(profile)?
     } else {
         None
     };
@@ -118,7 +118,7 @@ pub(crate) async fn list_children(
     let profile = profiles.get(&parent.connection_id)?;
     let password = profiles.password(&parent.connection_id)?;
     let ssh = if profile.ssh.is_some() {
-        profiles.ssh_password(&profile.id)?
+        profiles.ssh_password_for(&profile)?
     } else {
         None
     };
@@ -264,6 +264,9 @@ pub(crate) async fn apply_table_edits(
     request: EditBatch,
 ) -> Result<EditReport, AppError> {
     let profile = profiles.get(&request.table.object.connection_id)?;
+    if let Some(report) = edits::reject_retargeted(&profile, &request) {
+        return Ok(report);
+    }
     let mut connection = connect_saved(&profiles, &profile).await?;
     Ok(edits::apply(&mut connection.client, &profile, &request).await)
 }
@@ -283,7 +286,7 @@ pub(crate) async fn test_connection(
     let ssh = if profile.ssh.is_some() {
         match ssh_password {
             Some(password) => Some(Zeroizing::new(password)),
-            None => profiles.ssh_password(&profile.id)?,
+            None => profiles.ssh_password_for(&profile)?,
         }
     } else {
         None
@@ -467,7 +470,7 @@ pub(crate) async fn open_session(
     let profile = profiles.get(&connection_id)?;
     let password = profiles.password(&connection_id)?;
     let ssh = if profile.ssh.is_some() {
-        profiles.ssh_password(&profile.id)?
+        profiles.ssh_password_for(&profile)?
     } else {
         None
     };
@@ -497,6 +500,17 @@ pub(crate) fn session_alive(
     session_id: String,
 ) -> bool {
     sessions.alive(window.label(), &session_id)
+}
+
+#[tauri::command]
+pub(crate) async fn transaction_status(
+    window: WebviewWindow,
+    sessions: State<'_, Arc<Sessions>>,
+    session_id: String,
+) -> Result<crate::query::SessionStatus, AppError> {
+    Ok(sessions
+        .transaction_status(window.label(), &session_id)
+        .await)
 }
 
 #[tauri::command]

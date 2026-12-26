@@ -33,7 +33,7 @@ export interface ObjectDetails { object: ObjectRef; ddl: string; reconstructed: 
 export interface CompletionRequest { text: string; cursorUtf16: number; connectionId: string; catalogGeneration: number }
 export interface CompletionItem { label: string; kind: 'table' | 'column'; startUtf16: number; endUtf16: number; insertText: string }
 export interface TableColumn { name: string; dataType: string; typeOid: number; inputType: string | null; nullable: boolean; editable: boolean; hasDefault: boolean }
-export interface TableRef { object: ObjectRef; oid: number; primaryKey: string[]; columns: TableColumn[] }
+export interface TableRef { object: ObjectRef; endpoint: { host: string; port: number; user: string; ssh: { host: string; port: number; user: string } | null }; oid: number; primaryKey: string[]; columns: TableColumn[] }
 export interface RowIdentity { originalPk: string[]; rowVersion: string }
 export interface TableRow { cells: Row; identity: RowIdentity | null }
 export interface TableBrowseRequest {

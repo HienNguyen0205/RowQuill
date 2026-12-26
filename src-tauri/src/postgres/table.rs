@@ -33,9 +33,40 @@ pub struct Sort {
 #[serde(rename_all = "camelCase")]
 pub struct TableRef {
     pub object: ObjectRef,
+    pub endpoint: TableEndpoint,
     pub oid: u32,
     pub primary_key: Vec<String>,
     pub columns: Vec<Column>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TableEndpoint {
+    host: String,
+    port: u16,
+    user: String,
+    ssh: Option<SshEndpoint>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+struct SshEndpoint {
+    host: String,
+    port: u16,
+    user: String,
+}
+
+impl From<&ConnectionProfile> for TableEndpoint {
+    fn from(profile: &ConnectionProfile) -> Self {
+        Self {
+            host: profile.host.clone(),
+            port: profile.port,
+            user: profile.user.clone(),
+            ssh: profile.ssh.as_ref().map(|ssh| SshEndpoint {
+                host: ssh.host.clone(),
+                port: ssh.port,
+                user: ssh.user.clone(),
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -179,6 +210,7 @@ pub(crate) async fn metadata(
     Ok(TableMetadata {
         table: TableRef {
             object: canonical,
+            endpoint: profile.into(),
             oid,
             columns,
             primary_key,

@@ -164,8 +164,28 @@ impl Analysis {
         matches!(&self.tokens[index].token, Token::Word(word) if word.keyword == keyword && word.quote_style.is_none())
     }
 
-    fn sources(&self, scope: usize) -> Vec<Source> {
-        let tokens = &self.scopes[scope].tokens;
+    fn sources(&self, scope: usize, cursor: usize) -> Vec<Source> {
+        let scope_tokens = &self.scopes[scope].tokens;
+        let set_operator = |index| {
+            [Keyword::UNION, Keyword::INTERSECT, Keyword::EXCEPT]
+                .iter()
+                .any(|keyword| self.keyword(index, *keyword))
+        };
+        let mut start = 0;
+        let mut end = scope_tokens.len();
+        for (position, index) in scope_tokens
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, index)| set_operator(*index))
+        {
+            if self.tokens[index].range.start >= cursor {
+                end = position;
+                break;
+            }
+            start = position + 1;
+        }
+        let tokens = &scope_tokens[start..end];
         let mut sources = Vec::new();
         let mut from_list = false;
         for (index, token) in tokens.iter().copied().enumerate() {
@@ -376,7 +396,7 @@ pub fn relation_references(
         .iter()
         .enumerate()
         .filter(|(_, scope)| scope.start <= cursor && cursor <= scope.end)
-        .flat_map(|(index, _)| analysis.sources(index))
+        .flat_map(|(index, _)| analysis.sources(index, cursor))
         .map(|source| (source.schema, source.name))
         .take(32)
         .collect())
@@ -452,7 +472,7 @@ pub fn complete(
     if let Some(qualifier) = qualifier {
         if let Some(source) = chain
             .iter()
-            .flat_map(|scope| analysis.sources(*scope))
+            .flat_map(|scope| analysis.sources(*scope, cursor))
             .find(|source| source.alias == qualifier)
         {
             candidates.extend(relation(&source).into_iter().map(|name| (name, "column")));
@@ -474,7 +494,7 @@ pub fn complete(
         candidates.extend(
             chain
                 .iter()
-                .flat_map(|scope| analysis.sources(*scope))
+                .flat_map(|scope| analysis.sources(*scope, cursor))
                 .flat_map(|source| relation(&source))
                 .map(|name| (name, "column")),
         );

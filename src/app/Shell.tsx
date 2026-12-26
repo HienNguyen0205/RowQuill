@@ -81,7 +81,7 @@ export function WorkspaceShell(props: Props) {
       if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'p') {
         event.preventDefault();
         openPalette();
-      } else if (event.key === 'F6') {
+      } else if (event.key === 'F6' && !event.ctrlKey && !event.altKey && !event.metaKey) {
         const activeResults = props.dataActive ? data.current?.querySelector<HTMLElement>('.data-tab-panel:not([hidden])') : results.current;
         const inspector = activeResults?.querySelector<HTMLElement>('[data-focus-inspector]');
         const regions = [props.explorerHidden ? null : explorer.current, props.dataActive ? null : editor.current, activeResults, inspector]

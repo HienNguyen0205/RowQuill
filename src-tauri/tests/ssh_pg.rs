@@ -16,6 +16,52 @@ use tokio::{
     time::timeout,
 };
 
+#[test]
+fn saved_ssh_secret_is_scoped_to_the_endpoint_and_authentication() {
+    use rowquill::{
+        profiles::{CredentialChange, Profiles},
+        secrets::MemorySecrets,
+    };
+    use zeroize::Zeroizing;
+    let directory = tempfile::tempdir().unwrap();
+    let profiles = Profiles::open(
+        &directory.path().join("workspace.sqlite"),
+        Arc::new(MemorySecrets::default()),
+    )
+    .unwrap();
+    let (mut profile, _) = profile_from_url("postgres://fixture@localhost/postgres").unwrap();
+    profile.ssh = Some(SshConfig {
+        host: "one.example".into(),
+        port: 22,
+        user: "fixture".into(),
+        known_hosts: directory.path().join("known_hosts"),
+        auth: SshAuth::Password,
+    });
+    profiles
+        .save_with_ssh(
+            profile.clone(),
+            CredentialChange::Keep,
+            CredentialChange::Set {
+                password: Zeroizing::new("test-only".into()),
+                remember: true,
+            },
+        )
+        .unwrap();
+    assert!(profiles.ssh_password_for(&profile).unwrap().is_some());
+    let mut changed = profile.clone();
+    changed.ssh.as_mut().unwrap().host = "two.example".into();
+    assert!(profiles.ssh_password_for(&changed).unwrap().is_none());
+    profiles
+        .save_with_ssh(
+            changed.clone(),
+            CredentialChange::Keep,
+            CredentialChange::Keep,
+        )
+        .unwrap();
+    assert!(profiles.ssh_password_for(&changed).unwrap().is_none());
+    assert!(profiles.ssh_password_for(&profile).unwrap().is_none());
+}
+
 #[derive(Clone)]
 struct Forwarder {
     pg_port: u16,

@@ -8,6 +8,56 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 #[tokio::test]
+async fn cancellation_after_final_statement_preserves_confirmed_success() {
+    let sessions = Arc::new(Sessions::default());
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))
+            .unwrap();
+    let owner = "script-final-cancel";
+    let session = sessions
+        .open(owner, &profile, password.as_deref().map(String::as_str))
+        .await
+        .unwrap();
+    let id = Uuid::new_v4().to_string();
+    let (send, mut events) = mpsc::unbounded_channel();
+    let callback_sessions = sessions.clone();
+    let callback_id = id.clone();
+    sessions
+        .start_mode(
+            owner,
+            &session,
+            id.clone(),
+            "SELECT 1; SELECT 2;".into(),
+            QueryMode::Script,
+            Box::new(move |event| {
+                if let QueryEvent::ResultCompleted {
+                    result_index: 1, ..
+                } = &event
+                {
+                    callback_sessions.cancel(owner, &callback_id).unwrap();
+                }
+                send.send(event).is_ok()
+            }),
+        )
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(event) = events.recv().await {
+            match event {
+                QueryEvent::Rows { batch_seq, .. } => sessions.ack(owner, &id, batch_seq),
+                QueryEvent::Finished { status, .. } => {
+                    assert_eq!(status, RunStatus::Succeeded);
+                    return;
+                }
+                _ => (),
+            }
+        }
+        panic!("missing final event");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn script_keeps_first_result_and_stops_before_third_statement() {
     let sessions = Arc::new(Sessions::default());
     let (profile, password) =
@@ -151,4 +201,28 @@ async fn script_keeps_first_result_and_stops_before_third_statement() {
             .await
             .is_err()
     );
+    sessions
+        .transaction_action("script-test", &session, TransactionAction::Begin, false)
+        .await
+        .unwrap();
+    assert!(
+        sessions
+            .explain(
+                "script-test",
+                &session,
+                "SELECT * FROM rowquill_missing_plan_relation",
+                ExplainMode::Plan,
+                false
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        sessions.transaction_status("script-test", &session).await,
+        SessionStatus::FailedTransaction
+    );
+    sessions
+        .transaction_action("script-test", &session, TransactionAction::Rollback, false)
+        .await
+        .unwrap();
 }
