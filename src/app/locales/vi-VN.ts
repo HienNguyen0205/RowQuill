@@ -10,10 +10,13 @@ export const viStrings = {
   runScript: 'Chạy toàn bộ tập lệnh SQL', explain: 'Xem kế hoạch thực thi', analyze: 'Xem kế hoạch và chạy ANALYZE',
   format: 'Định dạng SQL', snippets: 'Đoạn SQL mẫu và dấu trang', bookmark: 'Đánh dấu vị trí trong trình soạn',
   usages: 'Tìm chỗ dùng trong workspace', keymap: 'Phím tắt', split: 'Bật hoặc tắt tab song song', jumpObject: 'Đi đến đối tượng SQL',
+  help: 'Trợ giúp Rowquill',
 } as const;
 
 export const viMessages: Record<string, string> = {
   'Interface language': 'Ngôn ngữ giao diện', 'No connection': 'Chưa chọn kết nối', 'Select connection': 'Chọn kết nối',
+  'Edit the selected table cell': 'Sửa ô đang chọn trong bảng',
+  'Review staged table changes before applying the transaction.': 'Xem lại các thay đổi trên bảng trước khi áp dụng giao dịch.',
   'Console connection': 'Kết nối của console', 'Opening Rowquill workspace…': 'Đang mở không gian Rowquill…',
   'No active session': 'Chưa có phiên hoạt động', 'Switch panel': 'Chuyển vùng', 'SQL tools': 'Công cụ SQL',
   'Run': 'Chạy', 'Run entire script': 'Chạy toàn bộ tập lệnh', 'Explain': 'Xem kế hoạch', 'Explain analyze…': 'Chạy và xem kế hoạch…',

@@ -1,6 +1,6 @@
 [package]
 name = "rowquill"
-version = "0.1.0"
+version = "1.0.0"
 description = "Desktop PostgreSQL workspace"
 edition = "2024"
 

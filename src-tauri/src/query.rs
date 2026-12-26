@@ -1,4 +1,8 @@
-use crate::{error::AppError, postgres::connection::PgConnection, sql_span::editor_position};
+use crate::{
+    error::AppError,
+    postgres::connection::{PgConnection, commit_was_rejected},
+    sql_span::{editor_position, starts_commit},
+};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -200,10 +204,8 @@ async fn receive_query(
     sql: &str,
     result_index: u32,
     progress: &mut Progress,
-    dispatched: &AtomicBool,
 ) -> Result<(), tokio_postgres::Error> {
     let mut notices = connection.notices.subscribe();
-    dispatched.store(true, Ordering::Relaxed);
     let stream = connection.client.simple_query_raw(sql).await?;
     tokio::pin!(stream);
     let mut batch = Vec::with_capacity(BATCH_ROWS);
@@ -297,24 +299,29 @@ async fn receive_script(
     sql: &str,
     ranges: &[Range<usize>],
     progress: &mut Progress,
-    dispatched: &AtomicBool,
+    dispatch: &Dispatch,
 ) -> Result<bool, (tokio_postgres::Error, usize)> {
     for (index, range) in ranges.iter().enumerate() {
         if *run.stop.borrow() != Stop::None {
             return Ok(false);
         }
-        receive_query(
-            connection,
-            run,
-            &sql[range.clone()],
-            index as u32,
-            progress,
-            dispatched,
-        )
-        .await
-        .map_err(|error| (error, index))?;
+        let statement = &sql[range.clone()];
+        dispatch
+            .commit_pending
+            .store(starts_commit(statement), Ordering::Relaxed);
+        dispatch.started.store(true, Ordering::Relaxed);
+        receive_query(connection, run, statement, index as u32, progress)
+            .await
+            .map_err(|error| (error, index))?;
+        dispatch.commit_pending.store(false, Ordering::Relaxed);
     }
     Ok(true)
+}
+
+#[derive(Default)]
+struct Dispatch {
+    started: AtomicBool,
+    commit_pending: AtomicBool,
 }
 
 pub(crate) async fn execute(
@@ -326,9 +333,9 @@ pub(crate) async fn execute(
     let started = Instant::now();
     let mut progress = Progress::default();
     let mut signal = run.stop.subscribe();
-    let dispatched = AtomicBool::new(false);
+    let dispatch = Dispatch::default();
     let (status, error, closed) = {
-        let query = receive_script(connection, run, sql, ranges, &mut progress, &dispatched);
+        let query = receive_script(connection, run, sql, ranges, &mut progress, &dispatch);
         tokio::pin!(query);
         let event = tokio::select! {
             biased;
@@ -337,6 +344,12 @@ pub(crate) async fn execute(
             _ = sleep(QUERY_TIMEOUT) => { run.stop(Stop::Timeout); Err(Stop::Timeout) }
         };
         match event {
+            Ok(Err((error, _)))
+                if dispatch.commit_pending.load(Ordering::Relaxed)
+                    && !commit_was_rejected(&error) =>
+            {
+                commit_unknown()
+            }
             Ok(Err((error, index))) => {
                 outcome(error, sql, &ranges[index], connection.client.is_closed())
             }
@@ -347,16 +360,22 @@ pub(crate) async fn execute(
                 _ => (
                     RunStatus::Cancelled,
                     None,
-                    dispatched.load(Ordering::Relaxed),
+                    dispatch.started.load(Ordering::Relaxed),
                 ),
             },
             Err(Stop::Close) => {
-                if dispatched.load(Ordering::Relaxed) {
+                if dispatch.started.load(Ordering::Relaxed) {
                     let _ = timeout(CANCEL_TIMEOUT, connection.cancel()).await;
                 }
-                (RunStatus::Disconnected, None, true)
+                if dispatch.commit_pending.load(Ordering::Relaxed) {
+                    commit_unknown()
+                } else {
+                    (RunStatus::Disconnected, None, true)
+                }
             }
-            Err(_) if !dispatched.load(Ordering::Relaxed) => (RunStatus::Cancelled, None, false),
+            Err(_) if !dispatch.started.load(Ordering::Relaxed) => {
+                (RunStatus::Cancelled, None, false)
+            }
             Err(stop) => {
                 let (_, result) = tokio::join!(
                     timeout(CANCEL_TIMEOUT, connection.cancel()),
@@ -365,7 +384,11 @@ pub(crate) async fn execute(
                 let confirmed = matches!(&result, Ok(Err((error, _))) if error.code() == Some(&SqlState::QUERY_CANCELED));
                 // The cancel socket has no acknowledgement. Even SQLSTATE 57014 can
                 // come from a timeout or another client, so retire this connection.
-                if *run.stop.borrow() == Stop::Close {
+                if dispatch.commit_pending.load(Ordering::Relaxed)
+                    && !matches!(&result, Ok(Err((error, _))) if commit_was_rejected(error))
+                {
+                    commit_unknown()
+                } else if *run.stop.borrow() == Stop::Close {
                     (RunStatus::Disconnected, None, true)
                 } else if confirmed {
                     (
@@ -396,6 +419,18 @@ pub(crate) async fn execute(
     (
         finished(run, status, started, &progress, error, closed),
         closed,
+    )
+}
+
+fn commit_unknown() -> (RunStatus, Option<AppError>, bool) {
+    (
+        RunStatus::Disconnected,
+        Some(AppError::new(
+            "commit_unknown",
+            "PostgreSQL did not confirm the commit. Verify the database before retrying.",
+            false,
+        )),
+        true,
     )
 }
 

@@ -8,6 +8,127 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 #[tokio::test]
+async fn a_connection_lost_during_commit_keeps_the_outcome_unknown() {
+    interrupted_commit(None).await;
+}
+
+#[tokio::test]
+async fn typed_commit_and_script_end_report_an_unknown_outcome_after_disconnect() {
+    interrupted_commit(Some((QueryMode::Statement, "/* confirm */ COMMIT;"))).await;
+    interrupted_commit(Some((QueryMode::Script, "SELECT 1; END; SELECT 2;"))).await;
+}
+
+async fn interrupted_commit(sql: Option<(QueryMode, &str)>) {
+    let sessions = Arc::new(Sessions::default());
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))
+            .unwrap();
+    let password = password.as_deref().map(String::as_str);
+    let monitor = rowquill::postgres::connection::connect(&profile, password)
+        .await
+        .unwrap();
+    let owner = "commit-interruption";
+    let session = sessions.open(owner, &profile, password).await.unwrap();
+    let id = Uuid::new_v4().to_string();
+    let (send, mut events) = mpsc::unbounded_channel();
+    sessions.start_mode(owner, &session, id.clone(), concat!(
+        "SELECT pg_backend_pid(); BEGIN; CREATE TEMP TABLE rq_commit(id int); ",
+        "CREATE FUNCTION pg_temp.rq_hold_commit() RETURNS trigger LANGUAGE plpgsql ",
+        "AS $$ BEGIN PERFORM pg_sleep(20); RETURN NEW; END; $$; ",
+        "CREATE CONSTRAINT TRIGGER rq_wait AFTER INSERT ON rq_commit ",
+        "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pg_temp.rq_hold_commit(); ",
+        "INSERT INTO rq_commit VALUES (1);"
+    ).into(), QueryMode::Script, Box::new(move |event| send.send(event).is_ok())).unwrap();
+    let backend_pid: i32 = tokio::time::timeout(Duration::from_secs(15), async {
+        let mut backend_pid = None;
+        while let Some(event) = events.recv().await {
+            match event {
+                QueryEvent::Rows {
+                    rows, batch_seq, ..
+                } => {
+                    backend_pid = rows[0][0].as_deref().and_then(|pid| pid.parse().ok());
+                    sessions.ack(owner, &id, batch_seq);
+                }
+                QueryEvent::Finished { status, error, .. } => {
+                    assert_eq!(status, RunStatus::Succeeded, "{error:?}");
+                    return backend_pid.expect("console backend ID");
+                }
+                _ => (),
+            }
+        }
+        panic!("missing final event");
+    })
+    .await
+    .unwrap();
+
+    let interrupted = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let commit_visible: bool = monitor.client.query_one(
+                    "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE pid=$1 AND wait_event='PgSleep')", &[&backend_pid],
+                ).await.unwrap().get(0);
+                if commit_visible {
+                    let terminated = monitor.client.query_one("SELECT pg_catalog.pg_terminate_backend($1)", &[&backend_pid]).await.unwrap();
+                    assert!(terminated.get::<_, bool>(0));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.expect("observe an in-flight COMMIT");
+    };
+    let (status, error, closed) = if let Some((mode, sql)) = sql {
+        let id = Uuid::new_v4().to_string();
+        let (send, mut events) = mpsc::unbounded_channel();
+        sessions
+            .start_mode(
+                owner,
+                &session,
+                id.clone(),
+                sql.into(),
+                mode,
+                Box::new(move |event| send.send(event).is_ok()),
+            )
+            .unwrap();
+        let completed = async {
+            while let Some(event) = events.recv().await {
+                match event {
+                    QueryEvent::Rows { batch_seq, .. } => sessions.ack(owner, &id, batch_seq),
+                    QueryEvent::Finished {
+                        session_status,
+                        error,
+                        session_closed,
+                        ..
+                    } => {
+                        return (session_status.unwrap(), error, session_closed);
+                    }
+                    _ => (),
+                }
+            }
+            panic!("missing final event");
+        };
+        tokio::join!(
+            tokio::time::timeout(Duration::from_secs(15), completed),
+            interrupted
+        )
+        .0
+        .unwrap()
+    } else {
+        let (outcome, ()) = tokio::join!(
+            sessions.transaction_action(owner, &session, TransactionAction::Commit, false),
+            interrupted
+        );
+        let outcome = outcome.unwrap();
+        (outcome.status, outcome.error, outcome.session_closed)
+    };
+    assert_eq!(status, SessionStatus::Unknown);
+    let error = error.unwrap();
+    assert_eq!(error.code, "commit_unknown");
+    assert!(!error.retryable);
+    assert!(closed);
+    assert!(!sessions.alive(owner, &session));
+}
+
+#[tokio::test]
 async fn cancellation_after_final_statement_preserves_confirmed_success() {
     let sessions = Arc::new(Sessions::default());
     let (profile, password) =

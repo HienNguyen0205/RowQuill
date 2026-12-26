@@ -1,4 +1,4 @@
-import { CircleAlert, Clock3, Database, FileCode2, FolderOpen, Moon, PanelLeft, Play, Plus, Save, Square, Sun, Table2, X } from 'lucide-react';
+import { CircleAlert, CircleHelp, Clock3, Database, FileCode2, FolderOpen, Moon, PanelLeft, Play, Plus, Save, Square, Sun, Table2, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ConnectionDialog } from '../features/connections/ConnectionDialog';
 import { connectionRequiresReconnect, environmentLabels } from '../features/connections/connections';
@@ -17,6 +17,7 @@ import { emptyResult, updateResult, type ResultState } from '../features/results
 import * as ipc from '../ipc/client';
 import { errorMessage, type AppError, type Bookmark, type ConnectionProfile, type ExplainMode, type ExplainPlan, type HistoryItem, type ObjectRef, type ProductivitySettings, type QueryEvent, type QueryMode, type SessionStatus, type StatementSpan, type TextSelection, type TransactionAction, type WorkspaceDraft, type WorkspaceSnapshot } from '../ipc/contracts';
 import { ActionRegistry } from './actions';
+import { HelpPanel } from './HelpPanel';
 import { KeymapSettings } from './KeymapSettings';
 import { SplitWorkspace } from './SplitWorkspace';
 import { WorkspaceShell } from './Shell';
@@ -65,6 +66,7 @@ export function App() {
   const [details, setDetails] = useState<ObjectRef>();
   const [settings, setSettings] = useState(emptySettings);
   const [keymapOpen, setKeymapOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [usages, setUsages] = useState<string>();
   const [paletteHistory, setPaletteHistory] = useState<HistoryItem[]>([]);
@@ -502,6 +504,7 @@ export function App() {
   actions.register({ id: 'usages', labelKey: 'usages', shortcut: 'Ctrl+Shift+F', isEnabled: () => !tab.table, run: () => setUsages(tokenAtCaret()) });
   actions.register({ id: 'jump-object', labelKey: 'jumpObject', shortcut: 'F12', isEnabled: () => !!profile && !tab.table, run: () => { setExplorerHidden(() => false); setSearchSeed(tokenAtCaret().replaceAll('"', '')); setSearchOpen(true); } });
   actions.register({ id: 'keymap', labelKey: 'keymap', isEnabled: () => true, run: () => setKeymapOpen(true) });
+  actions.register({ id: 'help', labelKey: 'help', shortcut: 'F1', isEnabled: () => true, run: () => setHelpOpen(true) });
   actions.register({ id: 'split', labelKey: 'split', isEnabled: () => !tab.table, run: toggleSplit });
   const keymapActions = actions.list().map(action => ({ ...action, shortcut: action.defaultShortcut }));
   for (const item of settings.snippets) actions.register({ id: `snippet-${item.id}`, labelKey: 'snippets', label: `Snippet · ${item.title}`, keywords: item.sql, isEnabled: () => true, run: () => createConsole(tab.connectionId, item.title, item.sql) });
@@ -531,7 +534,7 @@ export function App() {
     <WorkspaceShell activeTabId={tab.id} actions={actions} explorerHidden={layout.explorerHidden} layout={layout} onLayout={dimensions => setLayout(current => ({ ...current, ...dimensions }))}
       onPalette={() => { if (ipc.desktopAvailable) void ipc.listHistory(undefined, undefined).then(page => setPaletteHistory(page.items)).catch(() => {}); }}
       context={<span className="context-label" title={profile ? `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? t(environmentLabels[profile.environment]) : t('No connection')}{profile?.ssh && <small>SSH</small>}</span>}
-      controls={<><select className="locale-picker" aria-label={t('Interface language')} value={locale} onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}><option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option></select><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (Ctrl+Alt+H)`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (Ctrl+B)`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button></>}
+      controls={<><select className="locale-picker" aria-label={t('Interface language')} value={locale} onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}><option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option></select><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (Ctrl+Alt+H)`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (Ctrl+B)`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button><button className="icon-button" onClick={() => setHelpOpen(true)} aria-label={strings.help} title={`${strings.help} (${settings.keymap.help ?? 'F1'})`}><CircleHelp size={16} /></button></>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed}
         onCloseSearch={() => setSearchOpen(false)} onOpenSearch={() => { setSearchSeed(''); setSearchOpen(true); }} onAdd={() => setForm({ profile: null })}
         onActivate={assignConnection} onEdit={item => setForm({ profile: item })} onPreview={object => void openPreview(object)} onBrowse={openTable} onDetails={setDetails} onDraft={openObjectDraft} />}
@@ -569,6 +572,7 @@ export function App() {
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
     {details && <ObjectDetails object={details} close={() => setDetails(undefined)} follow={setDetails} />}
     {keymapOpen && <KeymapSettings actions={keymapActions} overrides={settings.keymap} onClose={() => setKeymapOpen(false)} onApply={keymap => { updateSettings(current => ({ ...current, keymap })); setKeymapOpen(false); }} />}
+    {helpOpen && <HelpPanel actions={actions.list()} onClose={() => setHelpOpen(false)} />}
     {snippetsOpen && <SnippetsPanel sql={selectedSql(tab) || tab.text} snippets={settings.snippets} bookmarks={settings.bookmarks} close={() => setSnippetsOpen(false)}
       save={(title, sql) => updateSettings(current => ({ ...current, snippets: [...current.snippets, { id: crypto.randomUUID(), title, sql }] }))}
       remove={id => updateSettings(current => ({ ...current, snippets: current.snippets.filter(item => item.id !== id) }))}

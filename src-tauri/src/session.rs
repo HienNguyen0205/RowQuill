@@ -1,6 +1,8 @@
 use crate::{
     error::AppError,
-    postgres::connection::{ConnectCredentials, PgConnection, connect_with_credentials},
+    postgres::connection::{
+        ConnectCredentials, PgConnection, commit_was_rejected, connect_with_credentials,
+    },
     postgres::explain::{self, ExplainMode, ExplainPlan},
     profiles::ConnectionProfile,
     query::{self, EventSink, QueryEvent, QueryMode, Run, SessionStatus, Stop},
@@ -279,7 +281,10 @@ impl Sessions {
         let sessions = self.clone();
         tokio::spawn(async move {
             let (mut finished, close) = query::execute(&connection, &run, &sql, &ranges).await;
-            let state = if close {
+            let state = if matches!(&finished, QueryEvent::Finished { error: Some(error), .. } if error.code == "commit_unknown")
+            {
+                SessionStatus::Unknown
+            } else if close {
                 SessionStatus::Disconnected
             } else {
                 observer.status(&connection).await
@@ -374,10 +379,17 @@ impl Sessions {
         .await;
         let (status, error) = match result {
             Ok(Ok(_)) => (command.observer.status(&command.connection).await, None),
-            Ok(Err(error)) if error.as_db_error().is_some() && !error.is_closed() => (
-                command.observer.status(&command.connection).await,
-                Some(crate::postgres::table::table_error(error)),
-            ),
+            Ok(Err(error))
+                if error.as_db_error().is_some()
+                    && !error.is_closed()
+                    && (!matches!(action, TransactionAction::Commit)
+                        || commit_was_rejected(&error)) =>
+            {
+                (
+                    command.observer.status(&command.connection).await,
+                    Some(crate::postgres::table::table_error(error)),
+                )
+            }
             _ if matches!(action, TransactionAction::Commit) => (
                 SessionStatus::Unknown,
                 Some(AppError::new(

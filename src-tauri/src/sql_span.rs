@@ -101,6 +101,30 @@ fn block_comment_end(bytes: &[u8], mut i: usize) -> Result<usize, AppError> {
     Err(incomplete())
 }
 
+pub(crate) fn starts_commit(mut sql: &str) -> bool {
+    loop {
+        sql = sql.trim_start_matches(|character: char| {
+            character == ';' || character.is_ascii_whitespace()
+        });
+        if let Some(comment) = sql.strip_prefix("--") {
+            sql = comment.find(['\r', '\n']).map_or("", |end| &comment[end..]);
+        } else if sql.starts_with("/*") {
+            let Ok(end) = block_comment_end(sql.as_bytes(), 2) else {
+                return false;
+            };
+            sql = &sql[end..];
+        } else {
+            let keyword = sql
+                .split(|character: char| {
+                    character.is_ascii() && !identifier_byte(character as u8) && character != '$'
+                })
+                .next()
+                .unwrap_or_default();
+            return keyword.eq_ignore_ascii_case("commit") || keyword.eq_ignore_ascii_case("end");
+        }
+    }
+}
+
 fn dollar_end(text: &str, start: usize) -> Result<Option<usize>, AppError> {
     let bytes = text.as_bytes();
     let mut end = start + 1;

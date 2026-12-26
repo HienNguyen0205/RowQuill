@@ -8,12 +8,14 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from '@playwright/test';
 
-const [executable, fixtureUrl, fixtureCa, count, profileMode = 'persistent'] = process.argv.slice(2);
+const [executable, fixtureUrl, fixtureCa, count, profileMode = 'persistent', workspaceSchema = '2'] = process.argv.slice(2);
 const fixture = new URL(fixtureUrl);
 if (fixture.protocol !== 'postgres:' || fixture.password || !['localhost', '127.0.0.1'].includes(fixture.hostname)) {
   throw new Error('The benchmark expects a passwordless disposable PostgreSQL fixture on loopback.');
 }
-const migrations = await Promise.all(['001_init.sql', '002_workspace.sql'].map(name =>
+const migrationFiles = ['001_init.sql', '002_workspace.sql'];
+if (workspaceSchema === '3') migrationFiles.push('003_productivity.sql');
+const migrations = await Promise.all(migrationFiles.map(name =>
   readFile(new URL(`../src-tauri/migrations/${name}`, import.meta.url), 'utf8')));
 const profile = { id: randomUUID(), label: 'Benchmark PostgreSQL', host: fixture.hostname, port: Number(fixture.port || 5432), database: decodeURIComponent(fixture.pathname.slice(1)), user: decodeURIComponent(fixture.username), environment: 'local', saveHistory: false, tls: { mode: 'verifyFull', caPem: await readFile(fixtureCa, 'utf8') } };
 const sql = await readFile(new URL('../tests/fixtures/postgres/large-result.sql', import.meta.url), 'utf8');
@@ -129,5 +131,5 @@ const metrics = {
   scrolling: p95(samples.flatMap(sample => sample.frames)),
 };
 const passed = samples.length >= 20 && Object.keys(thresholdsMs).every(metric => metrics[metric] <= thresholdsMs[metric]);
-console.log(JSON.stringify({ configuration: { webviewProfile: profileMode, newProcessPerSample: true }, p95Ms: metrics, thresholdsMs, passed, samples }, null, 2));
+console.log(JSON.stringify({ configuration: { webviewProfile: profileMode, workspaceSchema: Number(workspaceSchema), newProcessPerSample: true }, p95Ms: metrics, thresholdsMs, passed, samples }, null, 2));
 if (!passed) process.exitCode = 1;

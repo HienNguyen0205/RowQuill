@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean } = {}) {
-  await page.addInitScript(({ large, empty }) => {
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean } = {}) {
+  await page.addInitScript(({ large, empty, failScript }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
     const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
@@ -71,8 +71,19 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'session_alive': return true;
           case 'ack_rows': pending.get(String(args.runId))?.(); return;
           case 'start_query': {
-            const { runId, sql } = args.request as { runId: string; sql: string };
+            const { runId, sql, mode } = args.request as { runId: string; sql: string; mode?: string };
             const deliver = (args.channel as { onmessage: (message: unknown) => void }).onmessage;
+            if (failScript && mode === 'script') {
+              pending.set(runId, () => {
+                pending.delete(runId);
+                deliver({ type: 'resultCompleted', runId, resultIndex: 0, affectedRows: '1' });
+                deliver({ type: 'finished', runId, status: 'failed', elapsedMs: 12, displayedRows: 1, truncated: false, affectedRows: '1',
+                  error: { code: 'query', message: 'division by zero', retryable: false }, sessionClosed: false, sessionStatus: 'idle' });
+              });
+              deliver({ type: 'resultStarted', runId, resultIndex: 0, columns: ['first'] });
+              deliver({ type: 'rows', runId, resultIndex: 0, batchSeq: 0, rows: [['42']] });
+              return;
+            }
             const columns = large ? ['n', 'customer', ...Array.from({ length: 10 }, (_, index) => `column_${index + 3}`)] : ['n', 'customer'];
             const count = large ? 10000 : 2;
             let offset = 0;

@@ -15,17 +15,43 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: npm ci
+      - name: Read and verify the release version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $bundle = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargo = cargo metadata --locked --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
+          if ($LASTEXITCODE -or $version -ne $bundle -or $version -ne $cargo.packages[0].version) { throw 'Release versions do not match.' }
+          "number=$version" >> $env:GITHUB_OUTPUT
       - run: npm run check
       - run: npx playwright install chromium
-      - run: npm run test:e2e
+      - name: Test desktop workflows
+        env:
+          PLAYWRIGHT_JUNIT_OUTPUT_FILE: test-results/desktop.xml
+        run: npm run test:e2e -- --reporter=line,junit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-test-report
+          path: test-results/desktop.xml
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test sql_span --test ipc_contract --test export --test workspace --test sql_assist
       - run: npm run tauri build -- --bundles msi -- --locked
+      - name: Hash Windows installers
+        shell: pwsh
+        run: |
+          Get-ChildItem src-tauri/target/release/bundle/msi -Filter '*.msi' | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)" | Set-Content -LiteralPath "$($_.FullName).sha256"
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: rowquill-windows-x64
-          path: src-tauri/target/release/bundle/msi/*.msi
+          name: rowquill-${{ steps.version.outputs.number }}-windows-x64
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/msi/*.msi.sha256
           if-no-files-found: error
   postgres:
     runs-on: ubuntu-latest
@@ -39,4 +65,11 @@ jobs:
           node-version: 24
       - uses: dtolnay/rust-toolchain@stable
       - run: bash tests/fixtures/postgres/start-ci.sh '${{ matrix.postgres }}'
-      - run: npm run test:pg
+      - name: Test PostgreSQL workflows
+        shell: bash
+        run: npm run test:pg 2>&1 | tee postgres-tests.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: postgres-${{ matrix.postgres }}-test-report
+          path: postgres-tests.log

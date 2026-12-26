@@ -139,12 +139,7 @@ pub async fn apply(
             operation_index: None,
             error: None,
         },
-        Ok(Err(error))
-            if error.as_db_error().is_some_and(|database| {
-                let state = database.code().code();
-                !state.starts_with("08") && !state.starts_with("57P")
-            }) =>
-        {
+        Ok(Err(error)) if super::connection::commit_was_rejected(&error) => {
             EditReport::failed(None, table_error(error))
         }
         _ => EditReport {

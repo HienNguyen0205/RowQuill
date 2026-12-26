@@ -17,6 +17,7 @@ When Rowquill sends a cancellation request to PostgreSQL, it closes that session
 
 | Shortcut | Action |
 | --- | --- |
+| `F1` | Open Rowquill help |
 | `Ctrl+Enter` | Run the SQL selection or statement at the cursor |
 | `Ctrl+Shift+Enter` | Run the entire script and keep each statement result |
 | `Ctrl+Shift+F2` | Cancel this console's query |
@@ -51,3 +52,5 @@ For database tests, set `ROWQUILL_TEST_PG_URL` to a disposable PostgreSQL databa
 [Product specification](docs/superpowers/specs/2026-12-26-rowquill-product-spec.md) · [Implementation plan](docs/superpowers/plans/2026-12-26-rowquill-implementation-plan.md)
 
 [Windows installation and acceptance checklist](docs/release/mvp-checklist.md)
+
+[v1 acceptance checklist](docs/release/v1-checklist.md) · [Rowquill 1.0.0 release notes](docs/release/v1.0.0.md)

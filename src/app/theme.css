@@ -83,6 +83,9 @@ kbd { font: 11px var(--mono); padding: 3px 5px; border: 1px solid var(--line); b
 .keymap-list input { width: 160px; }
 .schema-links { padding-inline-start: 16px; }
 .locale-picker { padding: 4px 5px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; max-width: 102px; }
+.help-shortcuts { margin: 16px 0 4px; }
+.help-shortcuts > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); }
+.help-shortcuts dd { margin: 0; }
 .ssh-settings { border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; }
 .ssh-settings summary { display: flex; align-items: center; gap: 7px; cursor: pointer; }
 .ssh-settings summary small { margin-inline-start: auto; color: var(--muted); }

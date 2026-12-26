@@ -112,6 +112,14 @@ fn connection_error(error: tokio_postgres::Error) -> AppError {
     )
 }
 
+pub(crate) fn commit_was_rejected(error: &tokio_postgres::Error) -> bool {
+    !error.is_closed()
+        && error.code().is_some_and(|code| {
+            let state = code.code();
+            !state.starts_with("08") && !state.starts_with("57P") && state != "40003"
+        })
+}
+
 fn connector(ca_pem: Option<&str>) -> Result<MakeRustlsConnect, AppError> {
     let mut roots = RootCertStore::empty();
     roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
