@@ -1,6 +1,6 @@
 use crate::{
     error::AppError,
-    postgres::connection::{PgConnection, connect},
+    postgres::connection::{ConnectCredentials, PgConnection, connect_with_credentials},
     postgres::explain::{self, ExplainMode, ExplainPlan},
     profiles::ConnectionProfile,
     query::{self, EventSink, QueryEvent, QueryMode, Run, SessionStatus, Stop},
@@ -35,6 +35,7 @@ struct Session {
 struct SessionObserver {
     profile: ConnectionProfile,
     password: Option<Zeroizing<String>>,
+    ssh_password: Option<Zeroizing<String>>,
     identity: Option<(i32, String)>,
     connection: tokio::sync::Mutex<Option<PgConnection>>,
 }
@@ -50,7 +51,7 @@ impl SessionObserver {
         let state = tokio::time::timeout(Duration::from_secs(4), async {
             let mut observer = self.connection.lock().await;
             if observer.as_ref().is_none_or(|conn| conn.client.is_closed()) {
-                *observer = connect(&self.profile, self.password.as_deref().map(String::as_str)).await.ok();
+                *observer = connect_with_credentials(&self.profile, ConnectCredentials { database: self.password.as_deref().map(String::as_str), ssh: self.ssh_password.as_deref().map(String::as_str), reuse_tunnel: true }).await.ok();
             }
             let client = &observer.as_ref()?.client;
             // CommandComplete can arrive before ReadyForQuery. Poll briefly for an idle state.
@@ -145,7 +146,26 @@ impl Sessions {
         password: Option<&str>,
         preview: bool,
     ) -> Result<String, AppError> {
-        let connection = Arc::new(connect(profile, password).await?);
+        self.open_with_credentials(
+            owner,
+            profile,
+            ConnectCredentials {
+                database: password,
+                ..Default::default()
+            },
+            preview,
+        )
+        .await
+    }
+
+    pub async fn open_with_credentials(
+        &self,
+        owner: &str,
+        profile: &ConnectionProfile,
+        credentials: ConnectCredentials<'_>,
+        preview: bool,
+    ) -> Result<String, AppError> {
+        let connection = Arc::new(connect_with_credentials(profile, credentials).await?);
         if preview {
             tokio::time::timeout(
                 std::time::Duration::from_secs(10),
@@ -171,7 +191,12 @@ impl Sessions {
             .and_then(|row| Some((row.get(0), row.get::<_, Option<String>>(1)?)));
         let observer = Arc::new(SessionObserver {
             profile: profile.clone(),
-            password: password.map(|value| Zeroizing::new(value.to_owned())),
+            password: credentials
+                .database
+                .map(|value| Zeroizing::new(value.to_owned())),
+            ssh_password: credentials
+                .ssh
+                .map(|value| Zeroizing::new(value.to_owned())),
             identity,
             connection: Default::default(),
         });
@@ -427,6 +452,22 @@ impl Sessions {
             .filter(|session| session.owner == owner)
             .map(|session| session.profile_id.clone())
             .ok_or_else(session_missing)
+    }
+
+    pub fn alive(&self, owner: &str, id: &str) -> bool {
+        let mut registry = self.registry();
+        let Some(session) = registry
+            .sessions
+            .get(id)
+            .filter(|session| session.owner == owner)
+        else {
+            return false;
+        };
+        if session.connection.client.is_closed() && session.active.is_none() {
+            registry.sessions.remove(id);
+            return false;
+        }
+        true
     }
 
     pub fn cancel(&self, owner: &str, run_id: &str) -> Result<(), AppError> {

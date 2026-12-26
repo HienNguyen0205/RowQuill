@@ -18,11 +18,12 @@ export const connectionCopy = {
 
 export function newConnection(): ConnectionProfile {
   return { id: crypto.randomUUID(), label: 'Local PostgreSQL', host: 'localhost', port: 5432,
-    database: 'postgres', user: 'postgres', tls: { mode: 'verifyFull' }, environment: 'local', saveHistory: true };
+    database: 'postgres', user: 'postgres', tls: { mode: 'verifyFull' }, environment: 'local', saveHistory: true, connectTimeoutSeconds: 10 };
 }
 
 export function connectionRequiresReconnect(previous: ConnectionProfile, next: ConnectionProfile) {
   return previous.host !== next.host || previous.port !== next.port || previous.database !== next.database ||
-    previous.user !== next.user || previous.tls.mode !== next.tls.mode ||
+    previous.user !== next.user || previous.tls.mode !== next.tls.mode || previous.connectTimeoutSeconds !== next.connectTimeoutSeconds ||
+    JSON.stringify(previous.ssh ?? null) !== JSON.stringify(next.ssh ?? null) ||
     (previous.tls.mode === 'verifyFull' && next.tls.mode === 'verifyFull' && previous.tls.caPem !== next.tls.caPem);
 }

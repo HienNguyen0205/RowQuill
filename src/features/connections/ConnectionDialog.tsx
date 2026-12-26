@@ -1,21 +1,29 @@
 import { CheckCircle2, Database, LoaderCircle, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage, type ConnectionProfile, type ConnectionTest, type CredentialChange, type Environment } from '../../ipc/contracts';
-import { connectionCopy as copy, environmentLabels, newConnection } from './connections';
+import { connectionCopy, environmentLabels, newConnection } from './connections';
+import { SshSettings } from './SshSettings';
+import { useMessage } from '../../app/strings';
 
 interface Props {
   profile: ConnectionProfile | null;
   onClose: () => void;
-  onSave: (profile: ConnectionProfile, credential: CredentialChange) => Promise<unknown>;
-  onTest: (profile: ConnectionProfile, password?: string) => Promise<ConnectionTest>;
+  onSave: (profile: ConnectionProfile, credential: CredentialChange, sshCredential?: CredentialChange) => Promise<unknown>;
+  onTest: (profile: ConnectionProfile, password?: string, sshPassword?: string) => Promise<ConnectionTest>;
   onOpenCa: () => Promise<string | null>;
+  onChooseSsh?: (privateKey: boolean) => Promise<string | null>;
 }
 
-export function ConnectionDialog({ profile, onClose, onSave, onTest, onOpenCa }: Props) {
+export function ConnectionDialog({ profile, onClose, onSave, onTest, onOpenCa, onChooseSsh }: Props) {
+  const t = useMessage();
+  const copy = Object.fromEntries(Object.entries(connectionCopy).map(([key, text]) => [key, t(text)])) as Record<keyof typeof connectionCopy, string>;
   const [draft, setDraft] = useState(() => profile ? { ...profile } : newConnection());
   const [password, setPassword] = useState('');
   const [remember, setRemember] = useState(false);
   const [forget, setForget] = useState(false);
+  const [sshPassword, setSshPassword] = useState('');
+  const [rememberSsh, setRememberSsh] = useState(false);
+  const [forgetSsh, setForgetSsh] = useState(false);
   const [pending, setPending] = useState<'test' | 'save' | null>(null);
   const [error, setError] = useState('');
   const [result, setResult] = useState<ConnectionTest | null>(null);
@@ -37,23 +45,33 @@ export function ConnectionDialog({ profile, onClose, onSave, onTest, onOpenCa }:
   }
 
   async function submit(kind: 'test' | 'save') {
-    const cleaned = { ...draft, label: draft.label.trim(), host: draft.host.trim(), group: draft.group?.trim() || null };
+    const cleaned = { ...draft, label: draft.label.trim(), host: draft.host.trim(), group: draft.group?.trim() || null,
+      ssh: draft.ssh ? { ...draft.ssh, host: draft.ssh.host.trim(), user: draft.ssh.user.trim() } : null };
     if (!cleaned.label || !cleaned.host || !cleaned.database.trim() || !cleaned.user.trim() ||
         !Number.isInteger(cleaned.port) || cleaned.port < 1 || cleaned.port > 65535) {
-      setError(copy.profileError);
+      setError(t(copy.profileError));
       return;
     }
     setPending(kind);
     setError('');
     setResult(null);
     try {
-      if (kind === 'test') setResult(await onTest(cleaned, password || (forget ? '' : undefined)));
+      const credentialChanged = (!!profile?.ssh && !cleaned.ssh) || (profile?.ssh?.auth.method !== undefined && profile.ssh.auth.method !== cleaned.ssh?.auth.method);
+      if (kind === 'test') setResult(await onTest(cleaned, password || (forget ? '' : undefined), sshPassword || (forgetSsh || credentialChanged ? '' : undefined)));
       else {
         const credential: CredentialChange = password ? { kind: 'set', password, remember } : { kind: forget ? 'forget' : 'keep' };
-        await onSave(cleaned, credential);
+        const sshCredential: CredentialChange = cleaned.ssh && sshPassword ? { kind: 'set', password: sshPassword, remember: rememberSsh } : { kind: forgetSsh || credentialChanged ? 'forget' : 'keep' };
+        await onSave(cleaned, credential, sshCredential);
       }
     } catch (issue) { setError(errorMessage(issue)); }
     finally { setPending(null); }
+  }
+
+  async function chooseSsh(privateKey: boolean) {
+    try {
+      const path = await onChooseSsh?.(privateKey);
+      if (path && draft.ssh) update('ssh', privateKey ? { ...draft.ssh, auth: { method: 'privateKey', path } } : { ...draft.ssh, knownHosts: path });
+    } catch (issue) { setError(errorMessage(issue)); }
   }
 
   async function chooseCa() {
@@ -63,24 +81,26 @@ export function ConnectionDialog({ profile, onClose, onSave, onTest, onOpenCa }:
 
   const title = profile ? copy.edit : copy.new;
   return <dialog ref={dialog} className="connection-dialog" aria-labelledby="connection-title" onCancel={event => { event.preventDefault(); if (!pending) onClose(); }}>
-    <header className="dialog-header"><span className="section-icon"><Database size={20} /></span><div><h2 id="connection-title">{title}</h2><p>{copy.description}</p></div><button className="icon-button" aria-label={copy.close} disabled={!!pending} onClick={onClose}><X size={17} /></button></header>
+    <header className="dialog-header"><span className="section-icon"><Database size={20} /></span><div><h2 id="connection-title">{title}</h2><p>{t(copy.description)}</p></div><button className="icon-button" aria-label={t(copy.close)} disabled={!!pending} onClick={onClose}><X size={17} /></button></header>
     <form onSubmit={event => { event.preventDefault(); void submit('save'); }} noValidate>
       <fieldset disabled={!!pending} className="connection-fields">
         <label>{copy.name}<input value={draft.label} onChange={event => update('label', event.target.value)} /></label>
-        <label>{copy.group}<input value={draft.group ?? ''} onChange={event => update('group', event.target.value)} placeholder="Optional" /></label>
+        <label>{copy.group}<input value={draft.group ?? ''} onChange={event => update('group', event.target.value)} placeholder={t('Optional')} /></label>
         <label>{copy.host}<input value={draft.host} onChange={event => update('host', event.target.value)} /></label>
         <label>{copy.port}<input value={draft.port || ''} type="number" min={1} max={65535} onChange={event => update('port', Number(event.target.value))} /></label>
         <label>{copy.database}<input value={draft.database} onChange={event => update('database', event.target.value)} /></label>
         <label>{copy.user}<input value={draft.user} onChange={event => update('user', event.target.value)} /></label>
         <label className="wide-field">{copy.password}<input type="password" value={password} autoComplete="new-password" placeholder={profile ? copy.keepPassword : undefined} onChange={event => { setPassword(event.target.value); setForget(false); setResult(null); }} /></label>
         <label className="check-field wide-field"><input type="checkbox" checked={password ? remember : forget} onChange={event => password ? setRemember(event.target.checked) : setForget(event.target.checked)} disabled={!password && !profile} /> {profile && !password ? copy.forget : copy.remember}<small>{copy.credentialsHint}</small></label>
-        <label className="check-field wide-field"><input type="checkbox" checked={draft.saveHistory} onChange={event => update('saveHistory', event.target.checked)} /> Save query history for this connection</label>
-        <label className="check-field wide-field"><input type="checkbox" checked={draft.gridReadOnly ?? false} onChange={event => update('gridReadOnly', event.target.checked)} /> Open table data read-only</label>
+        <label className="check-field wide-field"><input type="checkbox" checked={draft.saveHistory} onChange={event => update('saveHistory', event.target.checked)} /> {t('Save query history for this connection')}</label>
+        <label className="check-field wide-field"><input type="checkbox" checked={draft.gridReadOnly ?? false} onChange={event => update('gridReadOnly', event.target.checked)} /> {t('Open table data read-only')}</label>
         <label>{copy.tls}<select value={draft.tls.mode} onChange={event => update('tls', event.target.value === 'disabled' ? { mode: 'disabled' } : { mode: 'verifyFull' })}><option value="verifyFull">{copy.verify}</option><option value="disabled">{copy.disable}</option></select></label>
-        <label>{copy.environment}<select value={draft.environment} onChange={event => update('environment', event.target.value as Environment)}>{Object.entries(environmentLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        <label>{copy.environment}<select value={draft.environment} onChange={event => update('environment', event.target.value as Environment)}>{Object.entries(environmentLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
         <div className="wide-field tls-note">
           {draft.tls.mode === 'verifyFull' ? <><ShieldCheck size={15} /><button type="button" className="quiet-button" onClick={() => void chooseCa()}>{copy.caFile}</button>{draft.tls.caPem && <button type="button" className="quiet-button" onClick={() => update('tls', { mode: 'verifyFull' })}>{copy.removeCa}</button>}</> : <span className="notice-warning">{copy.insecure}</span>}
         </div>
+        <label>{t('Connection timeout (seconds)')}<input type="number" min={3} max={120} value={draft.connectTimeoutSeconds ?? 10} onChange={event => update('connectTimeoutSeconds', Number(event.target.value))} /></label>
+        {onChooseSsh && <SshSettings config={draft.ssh} onChange={value => update('ssh', value)} password={sshPassword} onPassword={value => { setSshPassword(value); setForgetSsh(false); setResult(null); }} remember={rememberSsh} onRemember={setRememberSsh} forget={forgetSsh} onForget={setForgetSsh} saved={!!profile?.ssh} onChoose={key => void chooseSsh(key)} />}
       </fieldset>
       <div className="dialog-feedback" aria-live="polite">
         {error && <p role="alert" className="notice-error">{error}</p>}

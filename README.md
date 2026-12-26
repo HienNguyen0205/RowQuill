@@ -1,6 +1,6 @@
 # Rowquill
 
-Rowquill is a Windows desktop SQL workspace for PostgreSQL 16–18. The MVP includes a schema explorer, a Monaco SQL console, virtualized query results, CSV export, query history and restored drafts. Rust owns connections, credentials, catalog, SQL statement boundaries, session state, result streaming, CSV export and workspace storage.
+Rowquill is a Windows desktop SQL workspace for PostgreSQL 16–18. Rust owns database connections, credentials, catalog metadata, statement boundaries, session state, result streaming, transactional table edits, CSV export and workspace storage.
 
 ## Run on Windows
 
@@ -18,17 +18,24 @@ When Rowquill sends a cancellation request to PostgreSQL, it closes that session
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+Enter` | Run the SQL selection or statement at the cursor |
+| `Ctrl+Shift+Enter` | Run the entire script and keep each statement result |
 | `Ctrl+Shift+F2` | Cancel this console's query |
 | `F6` / `Shift+F6` | Switch workspace panels |
 | `Ctrl+Shift+P` | Open the command palette |
-| `Ctrl+P` | Find a database object in loaded schemas |
-| `Ctrl+Space` | Suggest PostgreSQL keywords and loaded database objects |
+| `Ctrl+P` / `F12` | Search a selected schema or find the object under the SQL cursor |
+| `Ctrl+Space` | Suggest SQL keywords, columns, aliases and CTEs in scope |
+| `Ctrl+Alt+L` | Format SQL |
+| `Ctrl+Shift+F` | Search SQL in open tabs |
 | `Ctrl+Alt+H` | Open query history |
 | `Ctrl+T` | Open a new console using the selected connection |
 | `Ctrl+O` / `Ctrl+S` | Open or save a SQL file |
 | `Ctrl+B` | Show or hide connections |
 
-Use arrows to browse the schema tree and Enter to open a table preview. In the result grid, use arrows to move, Shift with arrows to extend the selection, Enter to inspect a cell and `Ctrl+C` to copy TSV. CSV export follows the currently filtered and sorted rows and visible columns. Disable **Save query history for this connection** to stop recording subsequent queries on that profile.
+Press `Enter` on a table to browse it with server-side filters, sorting and paging. In the table grid, `F2` stages a cell edit and `Delete` stages a row removal. Choose **Review changes** to inspect and apply the batch in one transaction. **Open data preview** in the explorer context menu opens the read-only SQL preview with CSV export.
+
+Use **SQL tools** for scripts and execution plans. **Explain analyze** requires confirmation before PostgreSQL runs the statement. The command palette also finds recent SQL and saved snippets. **Keyboard shortcuts** edits the keymap, and **Toggle side-by-side SQL tab** opens a comparison pane. Activate the companion tab to edit or run its SQL.
+
+In connection settings, **SSH tunnel** accepts a password or private key and a trusted `known_hosts` file. PostgreSQL TLS verifies the original database hostname over the tunnel. Store an SSH password or passphrase in Windows Credential Manager with **Remember SSH credential**. Use **Open table data read-only** to disable grid edits for a profile. Select **Tiếng Việt** in the toolbar for Vietnamese commands and connection tools.
 
 ## Verify
 

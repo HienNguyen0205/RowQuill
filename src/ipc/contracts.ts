@@ -1,8 +1,11 @@
+import { localizeMessage } from '../app/strings';
+
 export interface AppInfo { name: string; version: string }
 export interface AppError { code: string; message: string; details?: string; retryable: boolean; sqlPosition?: number }
 export type ConnectionId = string;
 export type Environment = 'local' | 'development' | 'staging' | 'production';
 export type TlsOptions = { mode: 'verifyFull'; caPem?: string } | { mode: 'disabled' };
+export interface SshConfig { host: string; port: number; user: string; knownHosts: string; auth: { method: 'password' } | { method: 'privateKey'; path: string } }
 export interface ConnectionProfile {
   id: ConnectionId;
   label: string;
@@ -15,6 +18,8 @@ export interface ConnectionProfile {
   group?: string | null;
   saveHistory: boolean;
   gridReadOnly?: boolean;
+  ssh?: SshConfig | null;
+  connectTimeoutSeconds?: number;
 }
 export type CredentialChange = { kind: 'keep' | 'forget' } | { kind: 'set'; remember: boolean; password: string };
 export interface ConnectionTest { serverVersion: string; database: string }
@@ -83,7 +88,8 @@ export type QueryEvent =
       displayedRows: number; affectedRows: string | null; error: AppError | null; sessionClosed: boolean; sessionStatus?: SessionStatus };
 
 export function errorMessage(error: unknown): string {
-  if (typeof error === 'string') return error;
-  if (error && typeof error === 'object' && 'message' in error) return String(error.message);
+  const locale = typeof document === 'undefined' ? 'en-US' : document.documentElement.lang;
+  if (typeof error === 'string') return localizeMessage(error, locale);
+  if (error && typeof error === 'object' && 'message' in error) return localizeMessage(String(error.message), locale, 'code' in error ? String(error.code) : undefined);
   return 'Something went wrong.';
 }

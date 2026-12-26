@@ -1,6 +1,7 @@
 import { Workflow } from 'lucide-react';
 import type { ExplainPlan, PlanNode } from '../../ipc/contracts';
 import { TableDialog } from '../table/EditDiff';
+import { useMessage } from '../../app/strings';
 
 function PlanBranch({ node, depth = 0 }: { node: PlanNode; depth?: number }) {
   return <details open={depth < 2} className="plan-node">
@@ -13,16 +14,18 @@ function PlanBranch({ node, depth = 0 }: { node: PlanNode; depth?: number }) {
 }
 
 export function ExplainPanel({ plan }: { plan: ExplainPlan }) {
-  return <section className="plan-panel" aria-label="Execution plan" tabIndex={0}>
-    <header><Workflow size={16} /><strong>{plan.analyzed ? 'Execution plan with actuals' : 'Estimated execution plan'}</strong>
+  const t = useMessage();
+  return <section className="plan-panel" aria-label={t('Execution plan')} tabIndex={0}>
+    <header><Workflow size={16} /><strong>{t(plan.analyzed ? 'Execution plan with actuals' : 'Estimated execution plan')}</strong>
       {plan.planningTime != null && <span>{plan.planningTime} ms planning</span>}{plan.executionTime != null && <span>{plan.executionTime} ms execution</span>}</header>
     <PlanBranch node={plan.root} />
   </section>;
 }
 
 export function ExplainConfirmation({ sql, onCancel, onConfirm }: { sql: string; onCancel: () => void; onConfirm: () => void }) {
-  return <TableDialog title="Execute EXPLAIN ANALYZE?" description="PostgreSQL will run the statement. Writes and other side effects can take effect." onClose={onCancel}>
+  const t = useMessage();
+  return <TableDialog title={t('Execute EXPLAIN ANALYZE?')} description={t('PostgreSQL will run the statement. Writes and other side effects can take effect.')} onClose={onCancel}>
     <div className="table-dialog-content"><pre className="plan-sql">{sql}</pre></div>
-    <footer className="dialog-footer"><button className="quiet-button" data-autofocus onClick={onCancel}>Cancel</button><button className="primary-button" onClick={onConfirm}>Execute with ANALYZE</button></footer>
+    <footer className="dialog-footer"><button className="quiet-button" data-autofocus onClick={onCancel}>{t('Cancel')}</button><button className="primary-button" onClick={onConfirm}>{t('Execute with ANALYZE')}</button></footer>
   </TableDialog>;
 }

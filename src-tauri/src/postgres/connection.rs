@@ -5,23 +5,32 @@ use crate::{
 use futures_util::future::poll_fn;
 use rustls::{ClientConfig, RootCertStore};
 use serde::Serialize;
-use std::{io::Cursor, time::Duration};
+use std::{io::Cursor, sync::Arc, time::Duration};
 use tokio::{sync::broadcast, task::JoinHandle, time::timeout};
 use tokio_postgres::{
     AsyncMessage, Client, Config, NoTls,
     config::{Host, SslMode},
+    tls::MakeTlsConnect,
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
 use uuid::Uuid;
 use zeroize::Zeroizing;
-
-const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct PgConnection {
     pub client: Client,
     tls: Option<MakeRustlsConnect>,
     task: JoinHandle<()>,
     pub notices: broadcast::Sender<String>,
+    tunnel: Option<Arc<crate::ssh::TunnelHandle>>,
+    host: String,
+    port: u16,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct ConnectCredentials<'a> {
+    pub database: Option<&'a str>,
+    pub ssh: Option<&'a str>,
+    pub reuse_tunnel: bool,
 }
 
 impl Drop for PgConnection {
@@ -31,12 +40,24 @@ impl Drop for PgConnection {
 }
 
 impl PgConnection {
-    pub async fn cancel(&self) -> Result<(), tokio_postgres::Error> {
+    pub async fn cancel(&self) -> Result<(), AppError> {
         let token = self.client.cancel_token();
-        match &self.tls {
-            Some(tls) => token.cancel_query(tls.clone()).await,
-            None => token.cancel_query(NoTls).await,
-        }
+        let result = if let Some(tunnel) = &self.tunnel {
+            let stream = tunnel.stream(&self.host, self.port).await?;
+            match &self.tls {
+                Some(tls) => {
+                    let tls = tls_for_stream(tls, &stream, &self.host)?;
+                    token.cancel_query_raw(stream, tls).await
+                }
+                None => token.cancel_query_raw(stream, NoTls).await,
+            }
+        } else {
+            match &self.tls {
+                Some(tls) => token.cancel_query(tls.clone()).await,
+                None => token.cancel_query(NoTls).await,
+            }
+        };
+        result.map_err(connection_error)
     }
 }
 
@@ -53,6 +74,18 @@ fn tls_error() -> AppError {
         "TLS verification failed. Check the server name, certificate and trusted CA.",
         true,
     )
+}
+
+fn tls_for_stream<S>(
+    connector: &MakeRustlsConnect,
+    _stream: &S,
+    host: &str,
+) -> Result<<MakeRustlsConnect as MakeTlsConnect<S>>::TlsConnect, AppError>
+where
+    MakeRustlsConnect: MakeTlsConnect<S>,
+{
+    <MakeRustlsConnect as MakeTlsConnect<S>>::make_tls_connect(&mut connector.clone(), host)
+        .map_err(|_| tls_error())
 }
 
 fn connection_error(error: tokio_postgres::Error) -> AppError {
@@ -108,7 +141,22 @@ pub async fn connect(
     profile: &ConnectionProfile,
     password: Option<&str>,
 ) -> Result<PgConnection, AppError> {
+    connect_with_credentials(
+        profile,
+        ConnectCredentials {
+            database: password,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub async fn connect_with_credentials(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+) -> Result<PgConnection, AppError> {
     profile.validate()?;
+    let connection_timeout = Duration::from_secs(u64::from(profile.connect_timeout_seconds));
     let mut config = Config::new();
     config
         .host(&profile.host)
@@ -116,8 +164,8 @@ pub async fn connect(
         .user(&profile.user)
         .dbname(&profile.database)
         .application_name("Rowquill")
-        .connect_timeout(CONNECTION_TIMEOUT);
-    if let Some(password) = password {
+        .connect_timeout(connection_timeout);
+    if let Some(password) = credentials.database {
         config.password(password);
     }
     let tls = match &profile.tls {
@@ -132,10 +180,10 @@ pub async fn connect(
     };
     let (notices, _) = broadcast::channel(64);
     let notice_sink = notices.clone();
-    let (client, task) = timeout(CONNECTION_TIMEOUT, async {
+    let (client, task, tunnel) = timeout(connection_timeout, async {
         macro_rules! launch {
-            ($connector:expr) => {{
-                let (client, mut connection) = config.connect($connector).await?;
+            ($future:expr) => {{
+                let (client, mut connection) = $future.await.map_err(connection_error)?;
                 let task = tokio::spawn(async move {
                     while let Some(Ok(message)) =
                         poll_fn(|context| connection.poll_message(context)).await
@@ -145,22 +193,50 @@ pub async fn connect(
                         }
                     }
                 });
-                Ok((client, task))
+                (client, task)
             }};
         }
-        match &tls {
-            Some(connector) => launch!(connector.clone()),
-            None => launch!(NoTls),
-        }
+        let tunnel = if let Some(ssh_config) = &profile.ssh {
+            Some(
+                crate::ssh::tunnel(
+                    &profile.id,
+                    ssh_config,
+                    credentials.ssh,
+                    connection_timeout,
+                    credentials.reuse_tunnel,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        let (client, task) = if let Some(tunnel) = &tunnel {
+            let stream = tunnel.stream(&profile.host, profile.port).await?;
+            match &tls {
+                Some(connector) => {
+                    let tls = tls_for_stream(connector, &stream, &profile.host)?;
+                    launch!(config.connect_raw(stream, tls))
+                }
+                None => launch!(config.connect_raw(stream, NoTls)),
+            }
+        } else {
+            match &tls {
+                Some(connector) => launch!(config.connect(connector.clone())),
+                None => launch!(config.connect(NoTls)),
+            }
+        };
+        Ok::<_, AppError>((client, task, tunnel))
     })
     .await
-    .map_err(|_| AppError::new("timeout", "The connection attempt timed out.", true))?
-    .map_err(connection_error)?;
+    .map_err(|_| AppError::new("timeout", "The connection attempt timed out.", true))??;
     Ok(PgConnection {
         client,
         tls,
         task,
         notices,
+        tunnel,
+        host: profile.host.clone(),
+        port: profile.port,
     })
 }
 
@@ -168,21 +244,38 @@ pub async fn test(
     profile: &ConnectionProfile,
     password: Option<&str>,
 ) -> Result<ConnectionTest, AppError> {
-    timeout(CONNECTION_TIMEOUT, async {
-        let connection = connect(profile, password).await?;
-        let row = connection
-            .client
-            .query_one(
-                "SELECT current_setting('server_version'), current_database()",
-                &[],
-            )
-            .await
-            .map_err(connection_error)?;
-        Ok(ConnectionTest {
-            server_version: row.get(0),
-            database: row.get(1),
-        })
-    })
+    test_with_credentials(
+        profile,
+        ConnectCredentials {
+            database: password,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub async fn test_with_credentials(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+) -> Result<ConnectionTest, AppError> {
+    timeout(
+        Duration::from_secs(u64::from(profile.connect_timeout_seconds)),
+        async {
+            let connection = connect_with_credentials(profile, credentials).await?;
+            let row = connection
+                .client
+                .query_one(
+                    "SELECT current_setting('server_version'), current_database()",
+                    &[],
+                )
+                .await
+                .map_err(connection_error)?;
+            Ok(ConnectionTest {
+                server_version: row.get(0),
+                database: row.get(1),
+            })
+        },
+    )
     .await
     .map_err(|_| AppError::new("timeout", "The connection attempt timed out.", true))?
 }
@@ -212,6 +305,8 @@ pub fn profile_from_url(
             group: None,
             save_history: false,
             grid_read_only: false,
+            ssh: None,
+            connect_timeout_seconds: 10,
         },
         password,
     ))

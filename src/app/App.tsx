@@ -20,7 +20,7 @@ import { ActionRegistry } from './actions';
 import { KeymapSettings } from './KeymapSettings';
 import { SplitWorkspace } from './SplitWorkspace';
 import { WorkspaceShell } from './Shell';
-import { strings } from './strings';
+import { LocaleContext, localizeMessage, localizedStrings, type Locale } from './strings';
 import { defaultLayout, draftOf, normalizeLayout, sameWorkspace, workspaceWriter } from './workspaceModel';
 
 const SqlEditor = lazy(() => import('../features/editor/SqlEditor'));
@@ -84,10 +84,14 @@ export function App() {
   const tab = tabs.find(item => item.id === activeId) ?? tabs[0];
   const profile = profiles.find(item => item.id === tab.connectionId);
   const { theme } = layout;
+  const locale = settings.locale ?? 'en-US';
+  const strings = localizedStrings(locale);
+  const t = (message: string) => localizeMessage(message, locale);
   const setExplorerHidden = (update: (current: boolean) => boolean) => setLayout(current => ({ ...current, explorerHidden: update(current.explorerHidden) }));
   const toggleTheme = () => setLayout(current => ({ ...current, theme: current.theme === 'dark' ? 'light' : 'dark' }));
 
   useLayoutEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('rowquill.theme', theme); }, [theme]);
+  useLayoutEffect(() => { document.documentElement.lang = locale; }, [locale]);
 
   useEffect(() => {
     if (!ipc.desktopAvailable) return;
@@ -166,6 +170,22 @@ export function App() {
   function changeTab(id: string, update: (current: ConsoleTab) => ConsoleTab) {
     setTabs(list => list.map(current => current.id === id ? update(current) : current));
   }
+
+  useEffect(() => {
+    if (!ipc.desktopAvailable) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      for (const [tabId, sessionId] of sessions.current) {
+        if (runs.current.has(tabId) || sessionTools.current.has(tabId)) continue;
+        void ipc.sessionAlive(sessionId).then(alive => {
+          if (!active || alive || sessions.current.get(tabId) !== sessionId || runs.current.has(tabId) || sessionTools.current.has(tabId)) return;
+          sessions.current.delete(tabId);
+          changeTab(tabId, item => ({ ...item, status: 'disconnected' }));
+        }).catch(() => {});
+      }
+    }, 4000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
 
   function updateSettings(update: (previous: ProductivitySettings) => ProductivitySettings) {
     const next = update(currentSettings.current);
@@ -425,13 +445,13 @@ export function App() {
     } catch (error) { setNotice(errorMessage(error)); }
   }
 
-  async function saveConnection(connection: ConnectionProfile, credential: Parameters<typeof ipc.saveProfile>[1]) {
+  async function saveConnection(connection: ConnectionProfile, credential: Parameters<typeof ipc.saveProfile>[1], sshCredential?: Parameters<typeof ipc.saveProfile>[2]) {
     const previous = form?.profile;
-    const reconnect = previous && (connectionRequiresReconnect(previous, connection) || credential.kind !== 'keep');
+    const reconnect = previous && (connectionRequiresReconnect(previous, connection) || credential.kind !== 'keep' || (sshCredential && sshCredential.kind !== 'keep'));
     if (reconnect && tabs.some(item => item.connectionId === connection.id && (runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id)))) {
       throw new Error('Wait for queries on this connection to finish before changing its connection settings.');
     }
-    const saved = await ipc.saveProfile(connection, credential);
+    const saved = await ipc.saveProfile(connection, credential, sshCredential);
     if (previous) setCatalogEpoch(epoch => epoch + 1);
     if (reconnect) {
       tabs.filter(item => item.connectionId === saved.id).forEach(item => forgetSession(item.id));
@@ -492,12 +512,12 @@ export function App() {
     return matches;
   }) : [];
 
-  if (!ready) return <div className="workspace-loading" role="status">Opening Rowquill workspace…</div>;
-  return <>
+  if (!ready) return <div className="workspace-loading" role="status">{t('Opening Rowquill workspace…')}</div>;
+  return <LocaleContext.Provider value={locale}>
     <WorkspaceShell activeTabId={tab.id} actions={actions} explorerHidden={layout.explorerHidden} layout={layout} onLayout={dimensions => setLayout(current => ({ ...current, ...dimensions }))}
       onPalette={() => { if (ipc.desktopAvailable) void ipc.listHistory(undefined, undefined).then(page => setPaletteHistory(page.items)).catch(() => {}); }}
-      context={<span className="context-label" title={profile ? `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? environmentLabels[profile.environment] : 'No connection'}</span>}
-      controls={<><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (Ctrl+Alt+H)`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (Ctrl+B)`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button></>}
+      context={<span className="context-label" title={profile ? `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? t(environmentLabels[profile.environment]) : t('No connection')}{profile?.ssh && <small>SSH</small>}</span>}
+      controls={<><select className="locale-picker" aria-label={t('Interface language')} value={locale} onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}><option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option></select><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (Ctrl+Alt+H)`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (Ctrl+B)`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button></>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed}
         onCloseSearch={() => setSearchOpen(false)} onOpenSearch={() => { setSearchSeed(''); setSearchOpen(true); }} onAdd={() => setForm({ profile: null })}
         onActivate={assignConnection} onEdit={item => setForm({ profile: item })} onPreview={object => void openPreview(object)} onBrowse={openTable} onDetails={setDetails} onDraft={openObjectDraft} />}
@@ -510,10 +530,10 @@ export function App() {
         <button type="button" role="tab" tabIndex={item.id === tab.id ? 0 : -1} aria-selected={item.id === tab.id} id={`tab-${item.id}`} onClick={() => setActiveId(item.id)} title={item.path || item.title}>{item.table ? <Table2 size={15} /> : <FileCode2 size={15} />}<span>{item.title}</span>{(item.text !== item.savedText || dirtyTables.includes(item.id)) && <span className="dirty-dot" aria-label="Unsaved changes" />}{item.restored && <Clock3 className="restored-tab" size={12} aria-label="Restored tab" />}</button>
         <button className="icon-button close-tab" aria-label={`Close ${item.title}`} title={`Close ${item.title}`} onClick={() => closeTab(item)}><X size={13} /></button>
       </div>)}</div><button className="icon-button add-tab" aria-label={strings.newConsole} title={`${strings.newConsole} (Ctrl+T)`} onClick={() => createConsole()}><Plus size={16} /></button></div>}
-      toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (Ctrl+Enter)`} disabled={!!runReason} onClick={() => void runStatement()}><Play size={14} fill="currentColor" />Run <kbd>Ctrl Enter</kbd></button><button className="icon-button stop-button" aria-label={strings.stop} title={`${strings.stop} (Ctrl+Shift+F2)`} disabled={tab.result.status !== 'running'} onClick={cancelStatement}><Square size={14} /></button>
-        <div className="run-divider" /><Database size={15} className="toolbar-db" /><select className="profile-select" aria-label="Console connection" value={tab.connectionId} disabled={busy || !profiles.length || tab.preview} onChange={event => assignConnection(event.target.value)}><option value="">Select connection</option>{profiles.map(item => <option key={item.id} value={item.id}>{item.label} / {item.database}</option>)}</select>{tab.preview && <span className="preview-label">Read-only preview</span>}
+      toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (${settings.keymap.run ?? 'Ctrl+Enter'})`} disabled={!!runReason} onClick={() => void runStatement()}><Play size={14} fill="currentColor" />{t('Run')} <kbd>{(settings.keymap.run ?? 'Ctrl+Enter').replaceAll('+', ' ')}</kbd></button><button className="icon-button stop-button" aria-label={strings.stop} title={`${strings.stop} (${settings.keymap.stop ?? 'Ctrl+Shift+F2'})`} disabled={tab.result.status !== 'running'} onClick={cancelStatement}><Square size={14} /></button>
+        <div className="run-divider" /><Database size={15} className="toolbar-db" /><select className="profile-select" aria-label={t('Console connection')} value={tab.connectionId} disabled={busy || !profiles.length || tab.preview} onChange={event => assignConnection(event.target.value)}><option value="">{t('Select connection')}</option>{profiles.map(item => <option key={item.id} value={item.id}>{item.label} / {item.database}</option>)}</select>{tab.preview && <span className="preview-label">{t('Read-only preview')}</span>}
         {!tab.preview && <TransactionControls status={tab.status ?? 'disconnected'} disabled={!profile || busy} onAction={action => void transaction(action)} />}
-        <details className="sql-tools-menu"><summary>SQL tools</summary><div className="sql-tools-popover"><button disabled={!!runReason || tab.preview} onClick={() => void runStatement(tab, 'script')}>Run entire script <kbd>Ctrl Shift Enter</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>Explain</button><button disabled={!!runReason || tab.preview} onClick={() => void prepareExplain('analyze')}>Explain analyze…</button></div></details><div className="run-spacer" />
+        <details className="sql-tools-menu"><summary>{t('SQL tools')}</summary><div className="sql-tools-popover"><button disabled={!!runReason || tab.preview} onClick={() => void runStatement(tab, 'script')}>{t('Run entire script')} <kbd>{(settings.keymap['run-script'] ?? 'Ctrl+Shift+Enter').replaceAll('+', ' ')}</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>{t('Explain')}</button><button disabled={!!runReason || tab.preview} onClick={() => void prepareExplain('analyze')}>{t('Explain analyze…')}</button></div></details><div className="run-spacer" />
         <button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.openFile} title={`${strings.openFile} (Ctrl+O)`} onClick={() => void openFile()}><FolderOpen size={17} /></button><button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.saveFile} title={`${strings.saveFile} (Ctrl+S)`} onClick={() => void saveFile()}><Save size={16} /></button></div>}
         {notice && <div className="workspace-notice" role="alert"><CircleAlert size={15} />{notice}<button className="icon-button" aria-label="Dismiss notice" onClick={() => setNotice('')}><X size={14} /></button></div>}</>}
       editor={<Suspense fallback={<div className="editor-loading">Loading SQL editor…</div>}><SplitWorkspace primary={<SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} connectionId={profile?.id}
@@ -529,9 +549,9 @@ export function App() {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
       }}><TableTab object={item.table!} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} locked={profiles.find(value => value.id === item.connectionId)?.gridReadOnly}
         onDirty={dirty => markTableDirty(item.id, dirty)} onApplying={pending => { if (pending) tableWrites.current.add(item.id); else tableWrites.current.delete(item.id); }} /></div>)}
-      status={<><span><span className={`connection-dot ${sessions.current.has(tab.id) ? 'local' : 'unassigned'}`} />{tab.status === 'unknown' ? sessionLabels.unknown : sessions.current.has(tab.id) ? sessionLabels[tab.status ?? 'idle'] : 'No active session'}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>PostgreSQL <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> Switch panel</span></>}
+      status={<><span><span className={`connection-dot ${sessions.current.has(tab.id) ? 'local' : 'unassigned'}`} />{t(tab.status ? sessionLabels[tab.status] : sessions.current.has(tab.id) ? sessionLabels.idle : 'No active session')}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>PostgreSQL <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> {t('Switch panel')}</span></>}
     />
-    {form && <ConnectionDialog profile={form.profile} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} />}
+    {form && <ConnectionDialog profile={form.profile} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} />}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
     {details && <ObjectDetails object={details} close={() => setDetails(undefined)} follow={setDetails} />}
     {keymapOpen && <KeymapSettings actions={keymapActions} overrides={settings.keymap} onClose={() => setKeymapOpen(false)} onApply={keymap => { updateSettings(current => ({ ...current, keymap })); setKeymapOpen(false); }} />}
@@ -548,5 +568,5 @@ export function App() {
     {explainConfirm && <ExplainConfirmation sql={explainConfirm.sql} onCancel={() => setExplainConfirm(undefined)} onConfirm={() => {
       executeExplain(explainConfirm.tab, explainConfirm.sql, 'analyze', true); setExplainConfirm(undefined);
     }} />}
-  </>;
+  </LocaleContext.Provider>;
 }

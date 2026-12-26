@@ -1,6 +1,9 @@
 use crate::{
     error::AppError,
-    postgres::{catalog as pg, connection::connect},
+    postgres::{
+        catalog as pg,
+        connection::{ConnectCredentials, connect_with_credentials},
+    },
     profiles::ConnectionProfile,
 };
 use serde::{Deserialize, Serialize};
@@ -123,6 +126,25 @@ impl Catalog {
         parent: ObjectRef,
         refresh: bool,
     ) -> Result<CatalogPage, AppError> {
+        self.list_children_with_credentials(
+            profile,
+            ConnectCredentials {
+                database: password,
+                ..Default::default()
+            },
+            parent,
+            refresh,
+        )
+        .await
+    }
+
+    pub async fn list_children_with_credentials(
+        &self,
+        profile: &ConnectionProfile,
+        credentials: ConnectCredentials<'_>,
+        parent: ObjectRef,
+        refresh: bool,
+    ) -> Result<CatalogPage, AppError> {
         if !parent.valid_parent(profile) {
             return Err(unavailable());
         }
@@ -162,10 +184,13 @@ impl Catalog {
             );
             generation
         };
-        let objects = tokio::time::timeout(Duration::from_secs(15), async {
-            let connection = connect(profile, password).await?;
-            pg::children(&connection.client, &parent).await
-        })
+        let objects = tokio::time::timeout(
+            Duration::from_secs(u64::from(profile.connect_timeout_seconds) + 10),
+            async {
+                let connection = connect_with_credentials(profile, credentials).await?;
+                pg::children(&connection.client, &parent).await
+            },
+        )
         .await
         .map_err(|_| {
             AppError::new("catalog_timeout", "The database explorer timed out.", true)

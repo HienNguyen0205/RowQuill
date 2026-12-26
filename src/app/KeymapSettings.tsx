@@ -1,16 +1,18 @@
 import { useState } from 'react';
 import { TableDialog } from '../features/table/EditDiff';
 import { keyboardShortcut, type Action } from './actions';
-import { strings } from './strings';
+import { useMessage, useStrings } from './strings';
 
 export function shortcutConflict(id: string, shortcut: string, actions: Pick<Action, 'id' | 'shortcut'>[], overrides: Record<string, string>) {
-  if (['F6', 'Shift+F6', 'Ctrl+Shift+P', 'Ctrl+Space', 'Tab', 'Escape'].includes(shortcut)) return 'workspace navigation';
+  if (['F2', 'F6', 'Shift+F6', 'Ctrl+Shift+P', 'Ctrl+Space', 'Tab', 'Escape'].includes(shortcut)) return 'workspace navigation';
   return actions.find(action => action.id !== id && (overrides[action.id] ?? action.shortcut) === shortcut)?.id;
 }
 
 export function KeymapSettings({ actions, overrides, onApply, onClose }: {
   actions: Action[]; overrides: Record<string, string>; onApply: (value: Record<string, string>) => void; onClose: () => void;
 }) {
+  const strings = useStrings();
+  const t = useMessage();
   const [draft, setDraft] = useState(overrides);
   const [error, setError] = useState('');
   return <TableDialog title="Keyboard shortcuts" description="Focus a shortcut field and press a key combination." onClose={onClose}>
@@ -28,6 +30,6 @@ export function KeymapSettings({ actions, overrides, onApply, onClose }: {
         }} />
       </label>)}
     </div>
-    <footer className="dialog-footer"><button className="quiet-button" onClick={() => { setError(''); setDraft({}); }}>Reset defaults</button><button className="primary-button" disabled={!!error} onClick={() => onApply(draft)}>Save shortcuts</button></footer>
+    <footer className="dialog-footer"><button className="quiet-button" onClick={() => { setError(''); setDraft({}); }}>{t('Reset defaults')}</button><button className="primary-button" disabled={!!error} onClick={() => onApply(draft)}>{t('Save shortcuts')}</button></footer>
   </TableDialog>;
 }

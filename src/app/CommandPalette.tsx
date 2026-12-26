@@ -1,9 +1,10 @@
 import { Search } from 'lucide-react';
 import type { Ref } from 'react';
 import type { Action } from './actions';
-import { strings } from './strings';
+import { useStrings } from './strings';
 
 export function CommandPalette({ query, setQuery, actions, close, dialog }: { query: string; setQuery: (query: string) => void; actions: Action[]; close: () => void; dialog: Ref<HTMLDialogElement> }) {
+  const strings = useStrings();
   return <div className="modal-backdrop" onClick={close}>
     <dialog className="palette" aria-modal="true" aria-label={strings.palette} open ref={dialog} onClick={event => event.stopPropagation()}>
       <div className="palette-search"><Search size={17} /><input aria-label={strings.search} placeholder={strings.search} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => {

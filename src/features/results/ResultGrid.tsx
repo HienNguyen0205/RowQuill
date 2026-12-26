@@ -1,6 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, Columns3, Copy, Download, PanelRight, Search, X } from 'lucide-react';
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useMessage } from '../../app/strings';
 import * as ipc from '../../ipc/client';
 import { errorMessage, type ExportSpec, type Row } from '../../ipc/contracts';
 import { CellInspector } from './CellInspector';
@@ -23,6 +24,7 @@ interface Props {
 function displayCell(value: string | null) { return value == null ? 'NULL' : value === '' ? "''" : value.length > 1000 ? `${value.slice(0, 1000)}…` : value; }
 
 export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, running, density, onDensity, resultIndex = 0, table }: Props) {
+  const t = useMessage();
   const scroll = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState('');
   const deferred = useDeferredValue(filter);
@@ -133,16 +135,16 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
   return <div className="result-grid">
     <div className="grid-tools">
       {!table && <label className="grid-filter"><Search size={14} /><input aria-label="Filter loaded rows" placeholder="Filter loaded rows" value={filter} onChange={event => { setFilter(event.target.value); setSelection(home); }} /></label>}
-      <select aria-label="Row density" value={density} onChange={event => onDensity(event.target.value as Density)}><option value="compact">Compact</option><option value="normal">Normal</option><option value="comfortable">Comfortable</option></select>
+      <select aria-label={t('Row density')} value={density} onChange={event => onDensity(event.target.value as Density)}><option value="compact">{t('Compact')}</option><option value="normal">{t('Normal')}</option><option value="comfortable">{t('Comfortable')}</option></select>
       <div className="grid-column-tools"><button className="icon-button" aria-label="Visible columns" aria-expanded={columnsOpen} onClick={() => setColumnsOpen(value => !value)}><Columns3 size={16} /></button>
         {columnsOpen && <div className="grid-columns" role="group" aria-label="Visible columns" onKeyDown={event => { if (event.key === 'Escape') setColumnsOpen(false); }}>
           {columns.map((name, index) => <label key={index}><input type="checkbox" aria-label={`${name || 'Column'} ${index + 1}`} checked={!hidden.includes(index)} disabled={visibleColumns.length === 1 && !hidden.includes(index)} onChange={() => { setSelection(home); setHidden(current => current.includes(index) ? current.filter(item => item !== index) : [...current, index]); if (sort?.column === index) setSort(undefined); }} />{name || `Column ${index + 1}`}</label>)}
         </div>}
       </div>
-      <div className="grid-actions"><button className="icon-button" aria-label="Copy selection" title="Copy selection (Ctrl+C)" disabled={!rowIds.length} onClick={() => copy()}><Copy size={15} /></button><button className="icon-button" aria-label="Inspect cell" title="Inspect cell (Enter)" aria-pressed={inspect} disabled={!rowIds.length} onClick={() => setInspect(value => !value)}><PanelRight size={16} /></button>{!table && <button className="quiet-button" disabled={running || !runId} onClick={beginExport}><Download size={14} /> Export CSV</button>}</div>
+      <div className="grid-actions"><button className="icon-button" aria-label={t('Copy selection')} title={`${t('Copy selection')} (Ctrl+C)`} disabled={!rowIds.length} onClick={() => copy()}><Copy size={15} /></button><button className="icon-button" aria-label={t('Inspect cell')} title={`${t('Inspect cell')} (Enter)`} aria-pressed={inspect} disabled={!rowIds.length} onClick={() => setInspect(value => !value)}><PanelRight size={16} /></button>{!table && <button className="quiet-button" disabled={running || !runId} onClick={beginExport}><Download size={14} /> {t('Export CSV')}</button>}</div>
     </div>
     <div className="grid-body">
-      <div className="grid-viewport" ref={scroll} role="grid" aria-label={table ? 'Table data grid' : 'Query result grid'} aria-rowcount={rowIds.length + 1} aria-colcount={visibleColumns.length + 1} aria-activedescendant={visibleActive ? cellId(active.row, active.column) : undefined} tabIndex={0} onKeyDown={keyDown}>
+      <div className="grid-viewport" ref={scroll} role="grid" aria-label={t(table ? 'Table data grid' : 'Query result grid')} aria-rowcount={rowIds.length + 1} aria-colcount={visibleColumns.length + 1} aria-activedescendant={visibleActive ? cellId(active.row, active.column) : undefined} tabIndex={0} onKeyDown={keyDown}>
         <div className="grid-canvas" style={{ width: Math.max(columnSize, horizontal.getTotalSize()), height: Math.max(headerHeight, vertical.getTotalSize()) }}>
           <div className="grid-header" role="row" aria-rowindex={1}>
             <div className="grid-number" role="columnheader" style={{ width: rowNumberWidth }}>#</div>
@@ -170,7 +172,7 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
       </div>
       {inspect && rowId !== undefined && <CellInspector value={value} title={columns[columnId]} row={active.row + 1} close={() => { setInspect(false); scroll.current?.focus(); }} copy={() => copyText(value ?? 'NULL')} />}
     </div>
-    <div className="grid-footer"><span>{rowIds.length.toLocaleString()} shown · {rows.length.toLocaleString()} loaded {truncated && '· Truncated'}</span><span aria-live="polite">{notice || (table ? 'Arrows to move · F2 to edit · Delete to stage removal' : 'Arrows to move · Shift to extend · Enter to inspect')}</span></div>
+    <div className="grid-footer"><span>{rowIds.length.toLocaleString()} {t('shown')} · {rows.length.toLocaleString()} {t('loaded')} {truncated && `· ${t('Truncated')}`}</span><span aria-live="polite">{notice || t(table ? 'Arrows to move · F2 to edit · Delete to stage removal' : 'Arrows to move · Shift to extend · Enter to inspect')}</span></div>
     {error && !exportDraft && <p className="grid-error notice-error" role="alert">{error}</p>}
     {exportDraft && <div className="modal-backdrop"><dialog open className="connection-dialog export-dialog" aria-label="Export CSV" onKeyDown={event => { if (event.key === 'Escape' && !exporting) setExportDraft(undefined); }}>
       <header className="dialog-header"><span className="section-icon"><Download size={19} /></span><div><h2>Export CSV</h2><p>{exportDraft.rowIds.length.toLocaleString()} {exportDraft.rowIds.length === 1 ? 'row' : 'rows'} shown · {exportDraft.columnIds.length} columns</p></div><button className="icon-button" aria-label="Close CSV export" disabled={exporting} onClick={() => setExportDraft(undefined)}><X size={16} /></button></header>

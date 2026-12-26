@@ -1,5 +1,6 @@
 import { Braces, ChevronDown, ChevronRight, Columns3, Copy, Database, Eye, Folder, ListOrdered, LoaderCircle, MoreHorizontal, Plus, RefreshCw, Search, Table2 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useMessage } from '../../app/strings';
 import * as ipc from '../../ipc/client';
 import { errorMessage, type CatalogPage, type ConnectionProfile, type ObjectRef } from '../../ipc/contracts';
 import { databaseRef, isInScope, objectKey, qualifiedName, withCatalogPage } from './objectSearch';
@@ -24,6 +25,7 @@ const expands = (object: ObjectRef) => object.kind === 'database' || object.kind
 const groupName = (profile: ConnectionProfile) => profile.group || 'Saved connections';
 
 export function Explorer(props: Props) {
+  const t = useMessage();
   const [nodes, setNodes] = useState<Record<string, NodeState>>({});
   const [current, setCurrent] = useState('');
   const [menu, setMenu] = useState('');
@@ -145,13 +147,13 @@ export function Explorer(props: Props) {
               <button className="icon-button tree-menu" type="button" tabIndex={-1} aria-label={`Actions for ${row.title}`} onClick={() => setMenu(menu === row.key ? '' : row.key)}><MoreHorizontal size={15} /></button>
             </div>
             {menu === row.key && <div className="tree-popup" role="group" aria-label={`Actions for ${row.title}`} onKeyDown={event => { if (event.key === 'Escape') { setMenu(''); focus(row.key); } }}>
-              {canPreview(row.object) && props.onBrowse && <button autoFocus onClick={() => { props.onBrowse?.(row.object); setMenu(''); }}>Open table data</button>}
-              {canPreview(row.object) && <button autoFocus={!props.onBrowse} onClick={() => { props.onPreview(row.object); setMenu(''); }}>Open data preview</button>}
-              {hasDefinition(row.object) && props.onDetails && <button onClick={() => { props.onDetails?.(row.object); setMenu(''); }}>Show object definition</button>}
-              {canPreview(row.object) && props.onDraft && <><button onClick={() => { props.onDraft?.(row.object, false); setMenu(''); }}>Draft SELECT</button><button onClick={() => { props.onDraft?.(row.object, true); setMenu(''); }}>Draft COUNT(*)</button></>}
-              <button autoFocus={!canPreview(row.object)} onClick={() => { copy(row.object); setMenu(''); focus(row.key); }}><Copy size={13} />Copy qualified name</button>
-              {expands(row.object) && <button onClick={() => { load(row.object, true); setMenu(''); focus(row.key); }}><RefreshCw size={13} />Refresh</button>}
-              {row.level === 1 && <button onClick={() => { props.onEdit(row.profile); setMenu(''); }}>Edit connection</button>}
+              {canPreview(row.object) && props.onBrowse && <button autoFocus onClick={() => { props.onBrowse?.(row.object); setMenu(''); }}>{t('Open table data')}</button>}
+              {canPreview(row.object) && <button autoFocus={!props.onBrowse} onClick={() => { props.onPreview(row.object); setMenu(''); }}>{t('Open data preview')}</button>}
+              {hasDefinition(row.object) && props.onDetails && <button onClick={() => { props.onDetails?.(row.object); setMenu(''); }}>{t('Show object definition')}</button>}
+              {canPreview(row.object) && props.onDraft && <><button onClick={() => { props.onDraft?.(row.object, false); setMenu(''); }}>{t('Draft SELECT')}</button><button onClick={() => { props.onDraft?.(row.object, true); setMenu(''); }}>{t('Draft COUNT(*)')}</button></>}
+              <button autoFocus={!canPreview(row.object)} onClick={() => { copy(row.object); setMenu(''); focus(row.key); }}><Copy size={13} />{t('Copy qualified name')}</button>
+              {expands(row.object) && <button onClick={() => { load(row.object, true); setMenu(''); focus(row.key); }}><RefreshCw size={13} />{t('Refresh')}</button>}
+              {row.level === 1 && <button onClick={() => { props.onEdit(row.profile); setMenu(''); }}>{t('Edit connection')}</button>}
             </div>}
             {node?.expanded && node.error && <div className="tree-feedback notice-error" role="alert">{node.error} <button className="quiet-button" onClick={() => load(row.object, true)}>Retry</button></div>}
             {node?.expanded && node.page?.objects.length === 0 && <div className="tree-feedback">No visible objects</div>}
@@ -176,6 +178,7 @@ export function Explorer(props: Props) {
 }
 
 function ObjectFinder({ profiles, activeId, initialSearch, onClose, onPick }: { profiles: ConnectionProfile[]; activeId?: string; initialSearch?: string; onClose: () => void; onPick: (object: ObjectRef) => void }) {
+  const t = useMessage();
   const [query, setQuery] = useState(initialSearch ?? '');
   const [scope, setScope] = useState(activeId ?? '');
   const [schemas, setSchemas] = useState<ObjectRef[]>([]);
@@ -217,13 +220,14 @@ function ObjectFinder({ profiles, activeId, initialSearch, onClose, onPick }: { 
     return () => { alive = false; window.clearTimeout(token); };
   }, [query, scope, profiles, schemaScope, schemaObjects]);
   useEffect(() => { dialog.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }); }, [current]);
-  return <dialog className="palette object-finder" ref={dialog} aria-label="Find database object" onCancel={event => { event.preventDefault(); onClose(); }}>
-    <div className="palette-search"><Search size={16} /><input aria-label="Search database objects" value={query} placeholder="Find schema, table, view or column" onChange={event => { setQuery(event.target.value); setItems([]); }} onKeyDown={event => {
+  return <dialog className="palette object-finder" ref={dialog} aria-label={t('Find database object')} onCancel={event => { event.preventDefault(); onClose(); }}>
+    <div className="palette-search"><Search size={16} /><input aria-label={t('Search database objects')} value={query} placeholder={t('Find schema, table, view or column')} onChange={event => { setQuery(event.target.value); setItems([]); }} onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setCurrent(index => Math.max(0, Math.min(items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))); }
       if (event.key === 'Enter' && items[current]) { event.preventDefault(); onPick(items[current]); }
-    }} /><button className="quiet-button" onClick={onClose}>Close <kbd>Esc</kbd></button></div>
-    <div className="finder-scope"><span>{schemaScope ? 'Selected schema' : 'Loaded catalog only'}</span><select aria-label="Search connection" value={scope} onChange={event => { setScope(event.target.value); setSchemaScope(''); setSchemas([]); setSchemaObjects([]); setItems([]); setError(''); }}><option value="">All connections</option>{profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.label}</option>)}</select>
-      {schemas.length > 0 && <select aria-label="Search schema" value={schemaScope} onChange={event => { setSchemaScope(event.target.value); setSchemaObjects([]); setItems([]); setError(''); }}><option value="">Loaded schemas</option>{schemas.map(schema => <option key={schema.name}>{schema.name}</option>)}</select>}</div>
+    }} /><button className="quiet-button" onClick={onClose}>{t('Close')} <kbd>Esc</kbd></button></div>
+    <div className="finder-scope"><span>{t(schemaScope ? 'Selected schema' : 'Loaded catalog only')}</span><select aria-label={t('Search connection')} value={scope} onChange={event => { setScope(event.target.value); setSchemaScope(''); setSchemas([]); setSchemaObjects([]); setItems([]); setError(''); }}><option value="">{t('All connections')}</option>{profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.label}</option>)}</select>
+      {schemas.length > 0 && <select aria-label={t('Search schema')} value={schemaScope} onChange={event => { setSchemaScope(event.target.value); setSchemaObjects([]); setItems([]); setError(''); }}><option value="">{t('Loaded schemas')}</option>{schemas.map(schema => <option key={schema.name}>{schema.name}</option>)}</select>}</div>
     <div className="palette-list" role="listbox" aria-label="Matching database objects">
       {!items.length && <p>{error || 'No matches. Expand a schema to make its objects searchable.'}</p>}
       {items.map((object, index) => { const Icon = icons[object.kind]; return <button key={objectKey(object)} className="palette-action" role="option" aria-selected={index === current} onClick={() => onPick(object)}><span className="finder-match"><Icon size={15} />{qualifiedName(object)}</span><small>{profiles.find(profile => profile.id === object.connectionId)?.label} · {object.kind}</small></button>; })}

@@ -1,3 +1,6 @@
+import { createContext, useContext } from 'react';
+import { viErrors, viMessages, viStrings } from './locales/vi-VN';
+
 export const strings = {
   findObject: 'Find database object',
   history: 'Open query history',
@@ -16,3 +19,13 @@ export const strings = {
 } as const;
 
 export type StringKey = keyof typeof strings;
+export type Locale = 'en-US' | 'vi-VN';
+export const LocaleContext = createContext<Locale>('en-US');
+export const localizedStrings = (locale: Locale): Record<StringKey, string> => locale === 'vi-VN' ? { ...strings, ...viStrings } : strings;
+export const localizeMessage = (message: string, locale: string, code?: string) => locale === 'vi-VN' ? (code ? viErrors[code] : undefined) ?? viMessages[message] ?? message : message;
+export const useStrings = () => localizedStrings(useContext(LocaleContext));
+export function useMessage() {
+  const locale = useContext(LocaleContext);
+  return (message: string, code?: string) => localizeMessage(message, locale, code);
+}
+export const searchKey = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replaceAll('đ', 'd');

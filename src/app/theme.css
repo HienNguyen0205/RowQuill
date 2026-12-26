@@ -82,6 +82,13 @@ kbd { font: 11px var(--mono); padding: 3px 5px; border: 1px solid var(--line); b
 .keymap-list input, .productivity-list input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--editor); }
 .keymap-list input { width: 160px; }
 .schema-links { padding-inline-start: 16px; }
+.locale-picker { padding: 4px 5px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; max-width: 102px; }
+.ssh-settings { border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; }
+.ssh-settings summary { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.ssh-settings summary small { margin-inline-start: auto; color: var(--muted); }
+.ssh-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 9px; margin-top: 8px; }
+.ssh-fields .file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connection-dialog { max-height: calc(100dvh - 32px); overflow-y: auto; }
 .editor-panel { background: var(--editor); min-height: 110px; flex: 1; position: relative; }
 .results-panel { flex: 0 1 var(--results-height); min-height: 155px; overflow: hidden; background: var(--panel-low); }
 .splitter { background: var(--line); touch-action: none; z-index: 1; }

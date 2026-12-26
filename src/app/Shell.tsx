@@ -1,7 +1,7 @@
 import { ChevronRight, Feather, Search } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ActionRegistry } from './actions';
-import { strings } from './strings';
+import { searchKey, useStrings } from './strings';
 import { CommandPalette } from './CommandPalette';
 
 interface Dimensions { explorerWidth: number; resultsHeight: number }
@@ -26,6 +26,7 @@ interface Props {
 }
 
 export function WorkspaceShell(props: Props) {
+  const strings = useStrings();
   const explorer = useRef<HTMLElement>(null);
   const editor = useRef<HTMLElement>(null);
   const results = useRef<HTMLElement>(null);
@@ -41,7 +42,7 @@ export function WorkspaceShell(props: Props) {
     else setLocal(current => ({ ...current, ...bounds }));
   }
   const paletteActions = props.actions.list().filter(action =>
-    `${action.label ?? strings[action.labelKey]} ${action.keywords ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()));
+    searchKey(`${action.label ?? strings[action.labelKey]} ${action.keywords ?? ''}`).includes(searchKey(query.trim())));
 
   function closePalette() {
     setPaletteOpen(false);

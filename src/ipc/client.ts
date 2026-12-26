@@ -7,11 +7,12 @@ import type { CompletionItem, CompletionRequest, ObjectDetails, ProductivitySett
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
 export const listProfiles = () => invoke<ConnectionProfile[]>('list_profiles');
-export const saveProfile = (profile: ConnectionProfile, credential: CredentialChange) =>
-  invoke<ConnectionProfile>('save_profile', { profile, credential });
-export const testConnection = (profile: ConnectionProfile, password?: string) =>
-  invoke<ConnectionTest>('test_connection', { profile, password });
+export const saveProfile = (profile: ConnectionProfile, credential: CredentialChange, sshCredential?: CredentialChange) =>
+  invoke<ConnectionProfile>('save_profile', { profile, credential, sshCredential });
+export const testConnection = (profile: ConnectionProfile, password?: string, sshPassword?: string) =>
+  invoke<ConnectionTest>('test_connection', { profile, password, sshPassword });
 export const openCaFile = () => invoke<string | null>('open_ca_file');
+export const chooseSshFile = (privateKey: boolean) => invoke<string | null>('choose_ssh_file', { privateKey });
 export const listChildren = (parent: ObjectRef, refresh = false) => invoke<CatalogPage>('list_children', { parent, refresh });
 export const searchObjects = (connectionIds: string[], query: string) => invoke<ObjectRef[]>('search_objects', { connectionIds, query });
 export const catalogRevision = () => invoke<number>('catalog_revision');
@@ -26,6 +27,7 @@ export const openSqlFile = () => invoke<SqlFile | null>('open_sql_file');
 export const saveSqlFile = (name: string, text: string) => invoke<SavedSqlFile | null>('save_sql_file', { name, text });
 export const openSession = (connectionId: string, preview = false) => invoke<SessionId>('open_session', { connectionId, preview });
 export const closeSession = (sessionId: SessionId) => invoke<void>('close_session', { sessionId });
+export const sessionAlive = (sessionId: SessionId) => invoke<boolean>('session_alive', { sessionId });
 export const cancelQuery = (runId: RunId) => invoke<void>('cancel_query', { runId });
 export const ackRows = (runId: RunId, batchSeq: number) => invoke<void>('ack_rows', { runId, batchSeq });
 export const startQuery = (sessionId: SessionId, runId: RunId, tabId: string, sql: string, onEvent: (event: QueryEvent) => void, mode: QueryMode = 'statement') =>

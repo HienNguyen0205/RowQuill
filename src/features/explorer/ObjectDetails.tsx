@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
+import { useMessage } from '../../app/strings';
 import * as ipc from '../../ipc/client';
 import { errorMessage, type ObjectDetails as Details, type ObjectRef } from '../../ipc/contracts';
 import { TableDialog } from '../table/EditDiff';
 import { qualifiedName } from './objectSearch';
 
 export function ObjectDetails({ object, close, follow }: { object: ObjectRef; close: () => void; follow: (object: ObjectRef) => void }) {
+  const t = useMessage();
   const [details, setDetails] = useState<Details>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -20,16 +22,16 @@ export function ObjectDetails({ object, close, follow }: { object: ObjectRef; cl
   return <TableDialog title="Object definition" description={qualifiedName(object)} onClose={close}>
     <div className="table-dialog-content">
       {error && <p className="notice-error" role="alert">{error}</p>}{loading && <p role="status">Loading schema definition…</p>}
-      {details && <>{details.reconstructed && <p className="notice-warning">Reconstructed from PostgreSQL catalog</p>}
+      {details && <>{details.reconstructed && <p className="notice-warning">{t('Reconstructed from PostgreSQL catalog')}</p>}
         <pre className="plan-sql" tabIndex={0}>{details.ddl}</pre>
-        {!!details.foreignKeys.length && <><h3>Foreign keys</h3><ul className="schema-links">{details.foreignKeys.map(key => <li key={key.name}>
+        {!!details.foreignKeys.length && <><h3>{t('Foreign keys')}</h3><ul className="schema-links">{details.foreignKeys.map(key => <li key={key.name}>
           <button className="quiet-button" onClick={() => follow(key.target)}>{key.name} → {qualifiedName(key.target)}</button>
         </li>)}</ul></>}
       </>}
     </div>
-    <footer className="dialog-footer"><button className="quiet-button" disabled={loading} onClick={() => setRevision(value => value + 1)}>Refresh</button><div>
-      <button className="quiet-button" onClick={() => copy(qualifiedName(object))}>Copy identity</button>
-      <button className="primary-button" disabled={!details} onClick={() => details && copy(details.ddl)}>Copy DDL</button>
+    <footer className="dialog-footer"><button className="quiet-button" disabled={loading} onClick={() => setRevision(value => value + 1)}>{t('Refresh')}</button><div>
+      <button className="quiet-button" onClick={() => copy(qualifiedName(object))}>{t('Copy identity')}</button>
+      <button className="primary-button" disabled={!details} onClick={() => details && copy(details.ddl)}>{t('Copy DDL')}</button>
     </div></footer>
   </TableDialog>;
 }

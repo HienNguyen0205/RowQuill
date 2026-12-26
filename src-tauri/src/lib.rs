@@ -8,6 +8,7 @@ pub mod secrets;
 pub mod session;
 pub mod sql_assist;
 pub mod sql_span;
+pub mod ssh;
 mod storage;
 pub mod workspace;
 
@@ -57,11 +58,13 @@ pub fn run() {
             ipc::save_profile,
             ipc::test_connection,
             ipc::open_ca_file,
+            ipc::choose_ssh_file,
             ipc::resolve_statement,
             ipc::open_sql_file,
             ipc::save_sql_file,
             ipc::open_session,
             ipc::close_session,
+            ipc::session_alive,
             ipc::start_query,
             ipc::transaction_action,
             ipc::explain_query,

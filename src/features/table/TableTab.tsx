@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, Filter, Plus, RefreshCw, Shield, Table2 } from 'lucide-react';
 import { useEffect, useId, useMemo, useState } from 'react';
+import { useMessage } from '../../app/strings';
 import * as ipc from '../../ipc/client';
 import { errorMessage, type EditOperation, type EditReport, type EditValues, type ObjectRef, type TableBrowseRequest, type TableColumn, type TablePage } from '../../ipc/contracts';
 import { ResultGrid } from '../results/ResultGrid';
@@ -14,18 +15,20 @@ function ValueInput({ column, value, onChange, label = 'Value' }: { column: Tabl
 }
 
 function CellEditor({ column, initial, onClose, onSave }: { column: TableColumn; initial: string | null; onClose: () => void; onSave: (value: string | null) => void }) {
+  const t = useMessage();
   const [isNull, setNull] = useState(initial === null);
   const [value, setValue] = useState(initial ?? '');
   return <TableDialog title={`Edit ${column.name}`} description={column.dataType} onClose={onClose}>
     <form onSubmit={event => { event.preventDefault(); onSave(isNull ? null : value); }}>
       <div className="table-dialog-content input-stack">{!isNull && <ValueInput column={column} value={value} onChange={setValue} />}
         {column.nullable && <label><input type="checkbox" checked={isNull} onChange={event => setNull(event.target.checked)} /> Set NULL</label>}</div>
-      <footer className="dialog-footer"><button type="button" className="quiet-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={!isNull && column.inputType === 'bool' && !value}>Stage change</button></footer>
+      <footer className="dialog-footer"><button type="button" className="quiet-button" onClick={onClose}>{t('Cancel')}</button><button className="primary-button" disabled={!isNull && column.inputType === 'bool' && !value}>{t('Stage change')}</button></footer>
     </form>
   </TableDialog>;
 }
 
 function NewRow({ columns, onClose, onSave }: { columns: TableColumn[]; onClose: () => void; onSave: (values: EditValues) => void }) {
+  const t = useMessage();
   const [fields, setFields] = useState<Record<string, { mode: 'value' | 'null'; value: string }>>({});
   return <TableDialog title="Insert row" description="Choose values or leave fields to PostgreSQL defaults." onClose={onClose}>
     <form onSubmit={event => { event.preventDefault(); onSave(Object.fromEntries(Object.entries(fields).map(([key, input]) => [key, input.mode === 'null' ? null : input.value]))); }}>
@@ -36,7 +39,7 @@ function NewRow({ columns, onClose, onSave }: { columns: TableColumn[]; onClose:
         }}><option value="default">{column.hasDefault ? 'Default' : 'Omit'}</option><option value="value">Value</option>{column.nullable && <option value="null">NULL</option>}</select></label>
         {fields[column.name]?.mode === 'value' && <ValueInput column={column} label={column.name} value={fields[column.name]?.value ?? ''} onChange={value => setFields(current => ({ ...current, [column.name]: { mode: 'value', value } }))} />}
       </div>)}</div>
-      <footer className="dialog-footer"><button type="button" className="quiet-button" onClick={onClose}>Cancel</button><button className="primary-button">Stage insert</button></footer>
+      <footer className="dialog-footer"><button type="button" className="quiet-button" onClick={onClose}>{t('Cancel')}</button><button className="primary-button">{t('Stage insert')}</button></footer>
     </form>
   </TableDialog>;
 }
@@ -45,6 +48,7 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
   object: ObjectRef; density: Density; onDensity: (density: Density) => void; onDirty: (dirty: boolean) => void;
   locked?: boolean; onApplying?: (busy: boolean) => void;
 }) {
+  const t = useMessage();
   const id = useId();
   const [request, setRequest] = useState<TableBrowseRequest>(() => ({ object, filters: [], sort: [], cursor: null, pageSize: 100 }));
   const [page, setPage] = useState<TablePage>();
@@ -166,20 +170,20 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
   };
   return <section className="table-tab" aria-label={`Data for ${object.name}`}>
     <header className="table-tab-header"><Table2 size={20} /><div><span className="table-schema">{object.database} / {object.schema}</span><h2>{object.name}</h2></div>
-      <div className="table-tab-buttons"><button className="quiet-button" disabled={loading || applying} onClick={refresh}><RefreshCw size={14} /> Reload</button>
-        <button className="quiet-button" disabled={!mutable || !page?.canInsert} onClick={() => setInsert(true)}><Plus size={15} /> Insert row</button>
-        <button className="primary-button" disabled={!changes.length || applying} onClick={() => setReview(true)}>Review {changes.length || ''} {changes.length === 1 ? 'change' : 'changes'}</button></div>
+      <div className="table-tab-buttons"><button className="quiet-button" disabled={loading || applying} onClick={refresh}><RefreshCw size={14} /> {t('Reload')}</button>
+        <button className="quiet-button" disabled={!mutable || !page?.canInsert} onClick={() => setInsert(true)}><Plus size={15} /> {t('Insert row')}</button>
+        <button className="primary-button" disabled={!changes.length || applying} onClick={() => setReview(true)}>{t(changes.length === 0 ? 'Review changes' : changes.length === 1 ? 'Review 1 change' : 'Review {count} changes').replace('{count}', String(changes.length))}</button></div>
     </header>
     <form className="table-filter" onSubmit={event => { event.preventDefault(); if (allowNavigate && filterColumn) setRequest(current => ({ ...current, cursor: null, filters: [{ column: filterColumn, value: filterNull ? null : filterValue }] })); }}>
-      <Filter size={15} /><select aria-label="Filter column" value={filterColumn} onChange={event => setFilterColumn(event.target.value)} disabled={!allowNavigate}><option value="">Filter on server</option>{columns.filter(column => column.inputType).map(column => <option key={column.name}>{column.name}</option>)}</select>
-      <input aria-label="Filter value" disabled={!allowNavigate || !filterColumn || filterNull} placeholder="Equals" value={filterValue} onChange={event => setFilterValue(event.target.value)} />
+      <Filter size={15} /><select aria-label={t('Filter column')} value={filterColumn} onChange={event => setFilterColumn(event.target.value)} disabled={!allowNavigate}><option value="">{t('Filter on server')}</option>{columns.filter(column => column.inputType).map(column => <option key={column.name}>{column.name}</option>)}</select>
+      <input aria-label={t('Filter value')} disabled={!allowNavigate || !filterColumn || filterNull} placeholder="Equals" value={filterValue} onChange={event => setFilterValue(event.target.value)} />
       <label><input type="checkbox" checked={filterNull} disabled={!allowNavigate || !filterColumn} onChange={event => setFilterNull(event.target.checked)} /> NULL</label>
-      <button className="quiet-button" disabled={!allowNavigate || !filterColumn}>Filter</button>
-      {request.filters.length > 0 && <button className="quiet-button" type="button" disabled={!allowNavigate} onClick={() => setRequest(current => ({ ...current, cursor: null, filters: [] }))}>Clear filter</button>}
+      <button className="quiet-button" disabled={!allowNavigate || !filterColumn}>{t('Filter')}</button>
+      {request.filters.length > 0 && <button className="quiet-button" type="button" disabled={!allowNavigate} onClick={() => setRequest(current => ({ ...current, cursor: null, filters: [] }))}>{t('Clear filter')}</button>}
     </form>
     {error && <p className="table-banner notice-error" role="alert">{error}</p>}
-    {(locked || page?.readOnlyReason) && <p className="table-banner"><Shield size={14} />{locked ? 'Grid edits are disabled for this connection.' : page?.readOnlyReason}</p>}
-    {loading && <p className="table-banner" role="status">Loading table page…</p>}
+    {(locked || page?.readOnlyReason) && <p className="table-banner"><Shield size={14} />{t(locked ? 'Grid edits are disabled for this connection.' : page?.readOnlyReason ?? '')}</p>}
+    {loading && <p className="table-banner" role="status">{t('Loading table page…')}</p>}
     {page && <ResultGrid key={`${revision}:${request.cursor}:${selectedSort?.column}:${selectedSort?.descending}:${JSON.stringify(request.filters)}`} rows={display.rows} columns={columns.map(column => column.name)} truncated={false} running={loading} density={density} onDensity={onDensity}
       table={{ id, marks: display.marks, onSort: updateSort, onEdit: editCell, onDelete: stageDelete,
         sort: selectedSort ? { column: columns.findIndex(column => column.name === selectedSort.column), ascending: !selectedSort.descending } : undefined }} />}

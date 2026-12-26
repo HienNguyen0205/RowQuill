@@ -1,6 +1,7 @@
 import { Braces, CircleAlert, CircleCheck, Grid2X2, LoaderCircle, MessageSquareText, Terminal, Workflow } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { ExplainPlan } from '../../ipc/contracts';
+import { errorMessage, type ExplainPlan } from '../../ipc/contracts';
+import { useMessage } from '../../app/strings';
 import { ExplainPanel } from '../explain/ExplainPanel';
 import type { ResultState } from './results';
 
@@ -8,6 +9,7 @@ import { ResultGrid } from './ResultGrid';
 import type { Density } from './gridModel';
 
 export function ResultsPreview({ result, source, runId, plan, density = 'normal', onDensity = () => {} }: { result: ResultState; source?: string; runId?: string; plan?: ExplainPlan; density?: Density; onDensity?: (density: Density) => void }) {
+  const t = useMessage();
   const [view, setView] = useState<'rows' | 'messages' | 'plan'>(plan ? 'plan' : 'rows');
   const [index, setIndex] = useState(0);
   useEffect(() => { if (plan) setView('plan'); }, [plan]);
@@ -17,19 +19,19 @@ export function ResultsPreview({ result, source, runId, plan, density = 'normal'
   return <div className="results-view">
     <div className="results-bar">
       <div className="result-switch" role="group" aria-label="Result view">
-        <button className={view === 'rows' ? 'selected' : ''} aria-pressed={view === 'rows'} onClick={() => setView('rows')}><Grid2X2 size={14} /> Results</button>
-        <button className={view === 'messages' ? 'selected' : ''} aria-pressed={view === 'messages'} onClick={() => setView('messages')}><MessageSquareText size={14} /> Messages{messagesAvailable && <span className="message-dot" />}</button>
-        {plan && <button className={view === 'plan' ? 'selected' : ''} aria-pressed={view === 'plan'} onClick={() => setView('plan')}><Workflow size={14} /> Plan</button>}
+        <button className={view === 'rows' ? 'selected' : ''} aria-pressed={view === 'rows'} onClick={() => setView('rows')}><Grid2X2 size={14} /> {t('Results')}</button>
+        <button className={view === 'messages' ? 'selected' : ''} aria-pressed={view === 'messages'} onClick={() => setView('messages')}><MessageSquareText size={14} /> {t('Messages')}{messagesAvailable && <span className="message-dot" />}</button>
+        {plan && <button className={view === 'plan' ? 'selected' : ''} aria-pressed={view === 'plan'} onClick={() => setView('plan')}><Workflow size={14} /> {t('Plan')}</button>}
         {view === 'rows' && result.sets && Object.keys(result.sets).length > 1 && <select className="result-set-picker" aria-label="Statement result" value={index} onChange={event => setIndex(Number(event.target.value))}>
           {Object.keys(result.sets).map(key => <option key={key} value={key}>Statement {Number(key) + 1}</option>)}
         </select>}
       </div>
       <div className="result-meta">{source && <span className="result-source">{source}</span>}{result.truncated && <span title="Only the retained preview rows are shown" className="notice-warning">Truncated</span>}{result.elapsedMs !== undefined && <span>{result.elapsedMs.toLocaleString()} ms</span>}</div>
     </div>
-    {result.error && <div role="alert" className="result-alert"><CircleAlert size={15} /><span>{result.error.message}</span>{result.error.details && <small>{result.error.details}</small>}</div>}
+    {result.error && <div role="alert" className="result-alert"><CircleAlert size={15} /><span>{errorMessage(result.error)}</span>{result.error.details && <small>{result.error.details}</small>}</div>}
     {result.sessionClosed && <div className="result-warning"><CircleAlert size={15} /> Session closed. The next run will open a new session.</div>}
     {view === 'plan' && plan ? <ExplainPanel plan={plan} /> : view === 'messages' ? <div className="messages-view" tabIndex={0}>
-      {result.error && <p className="notice-error">{result.error.message}</p>}
+      {result.error && <p className="notice-error">{errorMessage(result.error)}</p>}
       {result.messages.map((message, index) => <p key={index}>{message}</p>)}
       {!messagesAvailable && <p>No database messages.</p>}
     </div> : current.columns.length > 0 ? <ResultGrid key={index} rows={current.rows} columns={current.columns} runId={runId} resultIndex={index} firstBatchSentAt={current.firstBatchSentAt} truncated={!!result.truncated} running={working} density={density} onDensity={onDensity} /> : <div className="results-empty" role="status">

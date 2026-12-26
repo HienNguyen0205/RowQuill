@@ -46,6 +46,44 @@ pub(crate) enum CredentialInput {
     Set { password: String, remember: bool },
 }
 
+impl From<CredentialInput> for CredentialChange {
+    fn from(input: CredentialInput) -> Self {
+        match input {
+            CredentialInput::Keep => Self::Keep,
+            CredentialInput::Forget => Self::Forget,
+            CredentialInput::Set { password, remember } => Self::Set {
+                password: Zeroizing::new(password),
+                remember,
+            },
+        }
+    }
+}
+
+fn credentials<'a>(
+    password: &'a Option<Zeroizing<String>>,
+    ssh: &'a Option<Zeroizing<String>>,
+    reuse_tunnel: bool,
+) -> connection::ConnectCredentials<'a> {
+    connection::ConnectCredentials {
+        database: password.as_deref().map(String::as_str),
+        ssh: ssh.as_deref().map(String::as_str),
+        reuse_tunnel,
+    }
+}
+
+async fn connect_saved(
+    profiles: &Profiles,
+    profile: &ConnectionProfile,
+) -> Result<connection::PgConnection, AppError> {
+    let password = profiles.password(&profile.id)?;
+    let ssh = if profile.ssh.is_some() {
+        profiles.ssh_password(&profile.id)?
+    } else {
+        None
+    };
+    connection::connect_with_credentials(profile, credentials(&password, &ssh, true)).await
+}
+
 #[tauri::command]
 pub(crate) fn list_profiles(
     profiles: State<'_, Arc<Profiles>>,
@@ -59,16 +97,13 @@ pub(crate) fn save_profile(
     catalog: State<'_, Catalog>,
     profile: ConnectionProfile,
     credential: CredentialInput,
+    ssh_credential: Option<CredentialInput>,
 ) -> Result<ConnectionProfile, AppError> {
-    let credential = match credential {
-        CredentialInput::Keep => CredentialChange::Keep,
-        CredentialInput::Forget => CredentialChange::Forget,
-        CredentialInput::Set { password, remember } => CredentialChange::Set {
-            password: Zeroizing::new(password),
-            remember,
-        },
-    };
-    let saved = profiles.save(profile, credential)?;
+    let saved = profiles.save_with_ssh(
+        profile,
+        credential.into(),
+        ssh_credential.unwrap_or(CredentialInput::Keep).into(),
+    )?;
     catalog.clear(&saved.id);
     Ok(saved)
 }
@@ -82,10 +117,15 @@ pub(crate) async fn list_children(
 ) -> Result<CatalogPage, AppError> {
     let profile = profiles.get(&parent.connection_id)?;
     let password = profiles.password(&parent.connection_id)?;
+    let ssh = if profile.ssh.is_some() {
+        profiles.ssh_password(&profile.id)?
+    } else {
+        None
+    };
     catalog
-        .list_children(
+        .list_children_with_credentials(
             &profile,
-            password.as_deref().map(String::as_str),
+            credentials(&password, &ssh, true),
             parent,
             refresh,
         )
@@ -135,10 +175,8 @@ pub(crate) async fn complete_sql(
     let references = sql_assist::relation_references(&request)?;
     if !references.is_empty() {
         let profile = profiles.get(&request.connection_id)?;
-        let password = profiles.password(&profile.id)?;
         let resolved = tokio::time::timeout(std::time::Duration::from_secs(4), async {
-            let connection =
-                connection::connect(&profile, password.as_deref().map(String::as_str)).await?;
+            let connection = connect_saved(&profiles, &profile).await?;
             let queries = references.iter().map(|(schema, name)| {
                 crate::postgres::catalog::relation_columns(
                     &connection.client,
@@ -181,8 +219,7 @@ pub(crate) async fn get_object_details(
     object: ObjectRef,
 ) -> Result<crate::postgres::details::ObjectDetails, AppError> {
     let profile = profiles.get(&object.connection_id)?;
-    let password = profiles.password(&profile.id)?;
-    let connection = connection::connect(&profile, password.as_deref().map(String::as_str)).await?;
+    let connection = connect_saved(&profiles, &profile).await?;
     tokio::time::timeout(
         std::time::Duration::from_secs(12),
         crate::postgres::details::details(&connection.client, &profile, &object),
@@ -212,8 +249,7 @@ pub(crate) async fn browse_table(
     request: TableBrowseRequest,
 ) -> Result<TablePage, AppError> {
     let profile = profiles.get(&request.object.connection_id)?;
-    let password = profiles.password(&profile.id)?;
-    let connection = connection::connect(&profile, password.as_deref().map(String::as_str)).await?;
+    let connection = connect_saved(&profiles, &profile).await?;
     tokio::time::timeout(
         std::time::Duration::from_secs(20),
         table::browse(&connection.client, &profile, &request),
@@ -228,9 +264,7 @@ pub(crate) async fn apply_table_edits(
     request: EditBatch,
 ) -> Result<EditReport, AppError> {
     let profile = profiles.get(&request.table.object.connection_id)?;
-    let password = profiles.password(&profile.id)?;
-    let mut connection =
-        connection::connect(&profile, password.as_deref().map(String::as_str)).await?;
+    let mut connection = connect_saved(&profiles, &profile).await?;
     Ok(edits::apply(&mut connection.client, &profile, &request).await)
 }
 
@@ -239,13 +273,22 @@ pub(crate) async fn test_connection(
     profiles: State<'_, Arc<Profiles>>,
     profile: ConnectionProfile,
     password: Option<String>,
+    ssh_password: Option<String>,
 ) -> Result<connection::ConnectionTest, AppError> {
     profile.validate()?;
     let password = match password {
         Some(password) => Some(Zeroizing::new(password)),
         None => profiles.password(&profile.id)?,
     };
-    connection::test(&profile, password.as_deref().map(String::as_str)).await
+    let ssh = if profile.ssh.is_some() {
+        match ssh_password {
+            Some(password) => Some(Zeroizing::new(password)),
+            None => profiles.ssh_password(&profile.id)?,
+        }
+    } else {
+        None
+    };
+    connection::test_with_credentials(&profile, credentials(&password, &ssh, false)).await
 }
 
 fn file_error(message: &'static str) -> AppError {
@@ -259,13 +302,15 @@ async fn pick_file(
     extensions: &[&str],
 ) -> Result<Option<PathBuf>, AppError> {
     let (send, receive) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_title(title)
-        .add_filter(filter, extensions)
-        .pick_file(move |chosen| {
-            let _ = send.send(chosen);
-        });
+    let picker = app.dialog().file().set_title(title);
+    let picker = if extensions.is_empty() {
+        picker
+    } else {
+        picker.add_filter(filter, extensions)
+    };
+    picker.pick_file(move |chosen| {
+        let _ = send.send(chosen);
+    });
     let chosen = receive
         .await
         .map_err(|_| file_error("The file picker closed unexpectedly."))?;
@@ -304,6 +349,21 @@ pub(crate) async fn open_ca_file(app: AppHandle) -> Result<Option<String>, AppEr
         Some(path) => read_text(&path, 1_048_576).await.map(Some),
         None => Ok(None),
     }
+}
+
+#[tauri::command]
+pub(crate) async fn choose_ssh_file(
+    app: AppHandle,
+    private_key: bool,
+) -> Result<Option<String>, AppError> {
+    let title = if private_key {
+        "Choose SSH private key"
+    } else {
+        "Choose SSH known_hosts file"
+    };
+    Ok(pick_file(&app, title, "", &[])
+        .await?
+        .map(|path| path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
@@ -406,11 +466,16 @@ pub(crate) async fn open_session(
 ) -> Result<String, AppError> {
     let profile = profiles.get(&connection_id)?;
     let password = profiles.password(&connection_id)?;
+    let ssh = if profile.ssh.is_some() {
+        profiles.ssh_password(&profile.id)?
+    } else {
+        None
+    };
     sessions
-        .open_with_mode(
+        .open_with_credentials(
             window.label(),
             &profile,
-            password.as_deref().map(String::as_str),
+            credentials(&password, &ssh, true),
             preview.unwrap_or_default(),
         )
         .await
@@ -423,6 +488,15 @@ pub(crate) fn close_session(
     session_id: String,
 ) -> Result<(), AppError> {
     sessions.close(window.label(), &session_id)
+}
+
+#[tauri::command]
+pub(crate) fn session_alive(
+    window: WebviewWindow,
+    sessions: State<'_, Arc<Sessions>>,
+    session_id: String,
+) -> bool {
+    sessions.alive(window.label(), &session_id)
 }
 
 #[tauri::command]

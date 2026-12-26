@@ -8,6 +8,11 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const schema = { ...database, name: 'public', kind: 'schema', schema: 'public' };
     const table = { ...schema, name: 'orders', kind: 'table' };
     const column = { ...table, name: 'customer', kind: 'column', relation: 'orders', dataType: 'text' };
+    const tableColumns = [
+      { name: 'n', dataType: 'bigint', typeOid: 20, inputType: 'int8', editable: true, nullable: false, hasDefault: false },
+      { name: 'customer', dataType: 'text', typeOid: 25, inputType: 'text', editable: true, nullable: true, hasDefault: false },
+    ];
+    let customer = 'Sài Gòn';
     let generation = 0;
     const loaded = new Set<string>();
     let callbackId = 0;
@@ -52,9 +57,18 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             .flatMap(connectionId => [schema, table, column].map(object => ({ ...object, connectionId })))
             .filter(object => `${object.schema} ${object.name}`.includes(String(args.query).toLowerCase()));
           case 'preview_object': return 'SELECT *\nFROM "public"."orders"\nLIMIT 200;';
+          case 'browse_table': return { table: { object: table, oid: 30, primaryKey: ['n'], columns: tableColumns },
+            rows: [{ cells: ['9223372036854775807', customer], identity: { originalPk: ['9223372036854775807'], rowVersion: '12' } }],
+            nextCursor: null, editable: true, readOnlyReason: null, canInsert: true, canUpdate: true, canDelete: true };
+          case 'apply_table_edits': {
+            const { operations } = args.request as { operations: { values: Record<string, string> }[] };
+            customer = operations[0].values.customer ?? customer;
+            return { status: 'committed', operationIndex: null, error: null };
+          }
           case 'resolve_statement': return { startUtf16: 0, endUtf16: String(args.text).length };
           case 'open_session': return crypto.randomUUID();
           case 'close_session': case 'release_result': case 'cancel_query': return;
+          case 'session_alive': return true;
           case 'ack_rows': pending.get(String(args.runId))?.(); return;
           case 'start_query': {
             const { runId, sql } = args.request as { runId: string; sql: string };

@@ -47,6 +47,14 @@ pub struct ConnectionProfile {
     pub save_history: bool,
     #[serde(default)]
     pub grid_read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<crate::ssh::SshConfig>,
+    #[serde(default = "default_timeout")]
+    pub connect_timeout_seconds: u16,
+}
+
+fn default_timeout() -> u16 {
+    10
 }
 
 pub enum CredentialChange {
@@ -89,6 +97,16 @@ impl ConnectionProfile {
                 "The CA certificate file must be at most 1 MiB.",
                 false,
             ));
+        }
+        if !(3..=120).contains(&self.connect_timeout_seconds) {
+            return Err(AppError::new(
+                "connection_timeout_range",
+                "Enter a connection timeout between 3 and 120 seconds.",
+                false,
+            ));
+        }
+        if let Some(ssh) = &self.ssh {
+            ssh.validate()?;
         }
         Ok(())
     }
@@ -146,10 +164,23 @@ impl Profiles {
         self.system_secrets.get(id)
     }
 
+    pub fn ssh_password(&self, id: &str) -> Result<Option<Zeroizing<String>>, AppError> {
+        self.password(&format!("ssh/{id}"))
+    }
+
     pub fn save(
         &self,
         profile: ConnectionProfile,
         change: CredentialChange,
+    ) -> Result<ConnectionProfile, AppError> {
+        self.save_with_ssh(profile, change, CredentialChange::Keep)
+    }
+
+    pub fn save_with_ssh(
+        &self,
+        profile: ConnectionProfile,
+        change: CredentialChange,
+        ssh_change: CredentialChange,
     ) -> Result<ConnectionProfile, AppError> {
         profile.validate()?;
         let mut connection = self.connection.lock().map_err(|_| local_error())?;
@@ -158,35 +189,49 @@ impl Profiles {
         transaction.execute("INSERT INTO profiles (id, label, profile_json) VALUES (?1, ?2, ?3)
             ON CONFLICT(id) DO UPDATE SET label = excluded.label, profile_json = excluded.profile_json",
             params![profile.id, profile.label, contents]).map_err(storage::sqlite_error)?;
-        if matches!(change, CredentialChange::Keep) {
-            transaction.commit().map_err(storage::sqlite_error)?;
-            return Ok(profile);
+        let ssh_id = format!("ssh/{}", profile.id);
+        let changes = [(&profile.id, change), (&ssh_id, ssh_change)];
+        let mut backups = Vec::new();
+        for (id, change) in &changes {
+            if !matches!(change, CredentialChange::Keep) {
+                backups.push((
+                    *id,
+                    self.system_secrets.get(id)?,
+                    self.session_secrets.get(id)?,
+                ));
+            }
         }
-        let old_system = self.system_secrets.get(&profile.id)?;
-        let old_session = self.session_secrets.get(&profile.id)?;
-        let (system, session) = match &change {
-            CredentialChange::Keep | CredentialChange::Forget => (None, None),
-            CredentialChange::Set {
-                password,
-                remember: true,
-            } => (Some(password.as_str()), None),
-            CredentialChange::Set {
-                password,
-                remember: false,
-            } => (None, Some(password.as_str())),
-        };
-        self.system_secrets.put(&profile.id, system)?;
-        let saved = self
-            .session_secrets
-            .put(&profile.id, session)
-            .and_then(|()| transaction.commit().map_err(storage::sqlite_error));
+        let saved = (|| {
+            for (id, change) in &changes {
+                let (system, session) = match change {
+                    CredentialChange::Keep => continue,
+                    CredentialChange::Forget => (None, None),
+                    CredentialChange::Set {
+                        password,
+                        remember: true,
+                    } => (Some(password.as_str()), None),
+                    CredentialChange::Set {
+                        password,
+                        remember: false,
+                    } => (None, Some(password.as_str())),
+                };
+                self.system_secrets.put(id, system)?;
+                self.session_secrets.put(id, session)?;
+            }
+            transaction.commit().map_err(storage::sqlite_error)
+        })();
         if let Err(error) = saved {
-            self.system_secrets
-                .put(&profile.id, old_system.as_deref().map(String::as_str))?;
-            self.session_secrets
-                .put(&profile.id, old_session.as_deref().map(String::as_str))?;
+            for (id, system, session) in backups {
+                let _ = self
+                    .system_secrets
+                    .put(id, system.as_deref().map(String::as_str));
+                let _ = self
+                    .session_secrets
+                    .put(id, session.as_deref().map(String::as_str));
+            }
             return Err(error);
         }
+        crate::ssh::invalidate(&profile.id);
         Ok(profile)
     }
 }
