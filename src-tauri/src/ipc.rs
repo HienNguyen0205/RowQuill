@@ -4,8 +4,9 @@ use crate::postgres::{
     edits::{self, EditBatch, EditReport},
     table::{self, TableBrowseRequest, TablePage},
 };
+use crate::sql_assist::{self, CompletionItem, CompletionRequest, RelationColumns};
 use crate::sql_span::{self, StatementSpan, TextSelection};
-use crate::workspace::{HistoryPage, Workspace, WorkspaceSnapshot};
+use crate::workspace::{HistoryPage, ProductivitySettings, Workspace, WorkspaceSnapshot};
 use crate::{
     error::AppError,
     postgres::connection,
@@ -98,6 +99,102 @@ pub(crate) fn search_objects(
     query: String,
 ) -> Vec<ObjectRef> {
     catalog.search(&connection_ids, &query)
+}
+
+#[tauri::command]
+pub(crate) fn catalog_revision(catalog: State<'_, Catalog>) -> u64 {
+    catalog.revision()
+}
+
+#[tauri::command]
+pub(crate) async fn complete_sql(
+    profiles: State<'_, Arc<Profiles>>,
+    catalog: State<'_, Catalog>,
+    request: CompletionRequest,
+) -> Result<Vec<CompletionItem>, AppError> {
+    if request.catalog_generation != catalog.revision() {
+        return Ok(Vec::new());
+    }
+    let objects = catalog.search(std::slice::from_ref(&request.connection_id), "");
+    let mut relations: Vec<_> = objects
+        .iter()
+        .filter(|object| {
+            matches!(
+                object.kind,
+                crate::catalog::ObjectKind::Table | crate::catalog::ObjectKind::View
+            )
+        })
+        .filter_map(|object| {
+            Some(RelationColumns {
+                schema: object.schema.clone()?,
+                name: object.name.clone(),
+                columns: Vec::new(),
+            })
+        })
+        .collect();
+    let references = sql_assist::relation_references(&request)?;
+    if !references.is_empty() {
+        let profile = profiles.get(&request.connection_id)?;
+        let password = profiles.password(&profile.id)?;
+        let resolved = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            let connection =
+                connection::connect(&profile, password.as_deref().map(String::as_str)).await?;
+            let queries = references.iter().map(|(schema, name)| {
+                crate::postgres::catalog::relation_columns(
+                    &connection.client,
+                    schema.as_deref(),
+                    name,
+                )
+            });
+            Ok::<_, AppError>(futures_util::future::join_all(queries).await)
+        })
+        .await;
+        if let Ok(Ok(items)) = resolved {
+            let resolved: Vec<_> = items
+                .into_iter()
+                .filter_map(|item| item.ok().flatten())
+                .collect();
+            relations.retain(|existing| {
+                !resolved.iter().any(|relation| {
+                    relation.schema == existing.schema && relation.name == existing.name
+                })
+            });
+            for relation in resolved.into_iter().rev() {
+                relations.insert(0, relation);
+            }
+        }
+    }
+    if request.catalog_generation != catalog.revision() {
+        return Ok(Vec::new());
+    }
+    sql_assist::complete(&request, &relations)
+}
+
+#[tauri::command]
+pub(crate) fn format_sql(sql: String) -> Result<String, AppError> {
+    sql_assist::format_sql(&sql)
+}
+
+#[tauri::command]
+pub(crate) async fn get_object_details(
+    profiles: State<'_, Arc<Profiles>>,
+    object: ObjectRef,
+) -> Result<crate::postgres::details::ObjectDetails, AppError> {
+    let profile = profiles.get(&object.connection_id)?;
+    let password = profiles.password(&profile.id)?;
+    let connection = connection::connect(&profile, password.as_deref().map(String::as_str)).await?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        crate::postgres::details::details(&connection.client, &profile, &object),
+    )
+    .await
+    .map_err(|_| {
+        AppError::new(
+            "object_timeout",
+            "Loading the object definition timed out.",
+            true,
+        )
+    })?
 }
 
 #[tauri::command]
@@ -436,6 +533,21 @@ pub(crate) fn restore_workspace(
     workspace: State<'_, Workspace>,
 ) -> Result<Option<WorkspaceSnapshot>, AppError> {
     workspace.restore()
+}
+
+#[tauri::command]
+pub(crate) fn productivity_settings(
+    workspace: State<'_, Workspace>,
+) -> Result<ProductivitySettings, AppError> {
+    workspace.productivity()
+}
+
+#[tauri::command]
+pub(crate) fn save_productivity_settings(
+    workspace: State<'_, Workspace>,
+    settings: ProductivitySettings,
+) -> Result<(), AppError> {
+    workspace.save_productivity(&settings)
 }
 
 #[tauri::command]

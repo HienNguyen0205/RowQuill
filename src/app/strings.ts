@@ -10,6 +10,9 @@ export const strings = {
   statementFirst: 'Place the cursor in a SQL statement or select one.',
   runInProgress: 'This console already has a query in progress.', noRun: 'There is no running query in this console.',
   runScript: 'Run entire SQL script', explain: 'Explain statement', analyze: 'Explain analyze statement',
+  format: 'Format SQL', snippets: 'Snippets and bookmarks', bookmark: 'Bookmark editor location',
+  usages: 'Find usages in workspace', keymap: 'Keyboard shortcuts', split: 'Toggle side-by-side SQL tab',
+  jumpObject: 'Jump to SQL object',
 } as const;
 
 export type StringKey = keyof typeof strings;

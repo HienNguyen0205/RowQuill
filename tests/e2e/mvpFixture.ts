@@ -39,6 +39,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'save_profile': profiles = [args.profile]; localStorage.setItem('rowquill.fixture.profiles', JSON.stringify(profiles)); return args.profile;
           case 'test_connection': return { database: 'postgres', serverVersion: '16.16' };
           case 'restore_workspace': return JSON.parse(localStorage.getItem('rowquill.fixture.workspace') ?? 'null');
+          case 'productivity_settings': return JSON.parse(localStorage.getItem('rowquill.fixture.productivity') ?? '{"snippets":[],"bookmarks":[],"keymap":{}}');
+          case 'save_productivity_settings': localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(args.settings)); return null;
           case 'save_workspace': localStorage.setItem('rowquill.fixture.workspace', JSON.stringify(args.snapshot)); return;
           case 'list_children': {
             const parent = args.parent as typeof schema;

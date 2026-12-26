@@ -19,6 +19,7 @@ interface Props {
   status?: ReactNode;
   context?: ReactNode;
   controls?: ReactNode;
+  onPalette?: () => void;
   explorerHidden?: boolean;
   layout?: Dimensions;
   onLayout?: (dimensions: Partial<Dimensions>) => void;
@@ -40,7 +41,7 @@ export function WorkspaceShell(props: Props) {
     else setLocal(current => ({ ...current, ...bounds }));
   }
   const paletteActions = props.actions.list().filter(action =>
-    strings[action.labelKey].toLowerCase().includes(query.trim().toLowerCase()));
+    `${action.label ?? strings[action.labelKey]} ${action.keywords ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()));
 
   function closePalette() {
     setPaletteOpen(false);
@@ -51,6 +52,7 @@ export function WorkspaceShell(props: Props) {
     previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setQuery('');
     setPaletteOpen(true);
+    props.onPalette?.();
   }
 
   useLayoutEffect(() => {

@@ -2,6 +2,7 @@ import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
 import type { EditBatch, EditReport, ExplainMode, ExplainPlan, QueryMode, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
+import type { CompletionItem, CompletionRequest, ObjectDetails, ProductivitySettings } from './contracts';
 
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
@@ -13,6 +14,10 @@ export const testConnection = (profile: ConnectionProfile, password?: string) =>
 export const openCaFile = () => invoke<string | null>('open_ca_file');
 export const listChildren = (parent: ObjectRef, refresh = false) => invoke<CatalogPage>('list_children', { parent, refresh });
 export const searchObjects = (connectionIds: string[], query: string) => invoke<ObjectRef[]>('search_objects', { connectionIds, query });
+export const catalogRevision = () => invoke<number>('catalog_revision');
+export const completeSql = (request: CompletionRequest) => invoke<CompletionItem[]>('complete_sql', { request });
+export const formatSql = (sql: string) => invoke<string>('format_sql', { sql });
+export const getObjectDetails = (object: ObjectRef) => invoke<ObjectDetails>('get_object_details', { object });
 export const previewObject = (object: ObjectRef) => invoke<string>('preview_object', { object });
 export const browseTable = (request: TableBrowseRequest) => invoke<TablePage>('browse_table', { request });
 export const applyTableEdits = (request: EditBatch) => invoke<EditReport>('apply_table_edits', { request });
@@ -32,6 +37,8 @@ export const explainQuery = (sessionId: SessionId, sql: string, mode: ExplainMod
 export const releaseResult = (tabId: string) => invoke<void>('release_result', { tabId });
 export const exportResult = (spec: ExportSpec) => invoke<ExportReport | null>('export_result_csv', { spec });
 export const restoreWorkspace = () => invoke<WorkspaceSnapshot | null>('restore_workspace');
+export const productivitySettings = () => invoke<ProductivitySettings>('productivity_settings');
+export const saveProductivitySettings = (settings: ProductivitySettings) => invoke<void>('save_productivity_settings', { settings });
 export const saveWorkspace = (snapshot: WorkspaceSnapshot) => invoke<void>('save_workspace', { snapshot });
 export const onWindowClose = (handler: (event: { preventDefault(): void }) => Promise<void>) => getCurrentWindow().onCloseRequested(handler);
 export const listHistory = (connectionId?: string, cursor?: number, query = '') => invoke<HistoryPage>('list_history', { connectionId, cursor, query });

@@ -1,14 +1,15 @@
 import type { CatalogPage, ConnectionProfile, ObjectRef } from '../../ipc/contracts';
 
 export function objectKey(object: ObjectRef) {
-  return JSON.stringify([object.connectionId, object.database, object.schema ?? '', object.kind, object.relation ?? '', object.name]);
+  return JSON.stringify([object.connectionId, object.database, object.schema ?? '', object.kind, object.relation ?? '', object.name, object.kind === 'function' ? object.dataType ?? '' : '']);
 }
 
 export const quoteIdentifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
 export function qualifiedName(object: ObjectRef) {
   if (object.kind === 'database' || object.kind === 'schema') return quoteIdentifier(object.name);
-  return [object.schema, object.relation, object.name].filter((part): part is string => !!part).map(quoteIdentifier).join('.');
+  const qualified = [object.schema, object.relation, object.name].filter((part): part is string => !!part).map(quoteIdentifier).join('.');
+  return object.kind === 'function' ? `${qualified}(${object.dataType ?? ''})` : qualified;
 }
 
 export function databaseRef(profile: ConnectionProfile): ObjectRef {

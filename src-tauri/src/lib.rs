@@ -6,6 +6,7 @@ pub mod profiles;
 pub mod query;
 pub mod secrets;
 pub mod session;
+pub mod sql_assist;
 pub mod sql_span;
 mod storage;
 pub mod workspace;
@@ -68,6 +69,10 @@ pub fn run() {
             ipc::cancel_query,
             ipc::list_children,
             ipc::search_objects,
+            ipc::catalog_revision,
+            ipc::complete_sql,
+            ipc::format_sql,
+            ipc::get_object_details,
             ipc::preview_object,
             ipc::browse_table,
             ipc::apply_table_edits,
@@ -75,6 +80,8 @@ pub fn run() {
             ipc::release_result,
             ipc::save_workspace,
             ipc::restore_workspace,
+            ipc::productivity_settings,
+            ipc::save_productivity_settings,
             ipc::list_history,
             ipc::clear_history,
         ])

@@ -4,15 +4,21 @@ import { ConnectionDialog } from '../features/connections/ConnectionDialog';
 import { connectionRequiresReconnect, environmentLabels } from '../features/connections/connections';
 import { exportSqlText, importSqlText } from '../features/editor/sqlText';
 import { sessionLabels, TransactionControls } from '../features/editor/TransactionControls';
+import { SnippetsPanel } from '../features/editor/SnippetsPanel';
 import { ExplainConfirmation } from '../features/explain/ExplainPanel';
 import { Explorer } from '../features/explorer/Explorer';
+import { ObjectDetails } from '../features/explorer/ObjectDetails';
+import { qualifiedName } from '../features/explorer/objectSearch';
 import { HistoryPanel } from '../features/history/HistoryPanel';
 import { ResultsPreview } from '../features/results/ResultsPreview';
 import { TableTab } from '../features/table/TableTab';
+import { TableDialog } from '../features/table/EditDiff';
 import { emptyResult, updateResult, type ResultState } from '../features/results/results';
 import * as ipc from '../ipc/client';
-import { errorMessage, type AppError, type ConnectionProfile, type ExplainMode, type ExplainPlan, type HistoryItem, type ObjectRef, type QueryEvent, type QueryMode, type SessionStatus, type StatementSpan, type TextSelection, type TransactionAction, type WorkspaceDraft, type WorkspaceSnapshot } from '../ipc/contracts';
+import { errorMessage, type AppError, type Bookmark, type ConnectionProfile, type ExplainMode, type ExplainPlan, type HistoryItem, type ObjectRef, type ProductivitySettings, type QueryEvent, type QueryMode, type SessionStatus, type StatementSpan, type TextSelection, type TransactionAction, type WorkspaceDraft, type WorkspaceSnapshot } from '../ipc/contracts';
 import { ActionRegistry } from './actions';
+import { KeymapSettings } from './KeymapSettings';
+import { SplitWorkspace } from './SplitWorkspace';
 import { WorkspaceShell } from './Shell';
 import { strings } from './strings';
 import { defaultLayout, draftOf, normalizeLayout, sameWorkspace, workspaceWriter } from './workspaceModel';
@@ -20,6 +26,7 @@ import { defaultLayout, draftOf, normalizeLayout, sameWorkspace, workspaceWriter
 const SqlEditor = lazy(() => import('../features/editor/SqlEditor'));
 const example = 'SELECT\n  current_database() AS database,\n  current_user AS username,\n  now() AS connected_at;';
 const origin: TextSelection = { anchorUtf16: 0, focusUtf16: 0 };
+const emptySettings: ProductivitySettings = { snippets: [], bookmarks: [], keymap: {} };
 
 interface ConsoleTab extends WorkspaceDraft {
   result: ResultState;
@@ -47,12 +54,19 @@ export function App() {
   const [form, setForm] = useState<{ profile: ConnectionProfile | null } | null>(null);
   const [layout, setLayout] = useState(() => ({ ...defaultLayout, theme: localStorage.getItem('rowquill.theme') === 'light' ? 'light' as const : 'dark' as const }));
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchSeed, setSearchSeed] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [catalogEpoch, setCatalogEpoch] = useState(0);
   const [ready, setReady] = useState(!ipc.desktopAvailable);
   const [notice, setNotice] = useState('');
   const [dirtyTables, setDirtyTables] = useState<string[]>([]);
   const [explainConfirm, setExplainConfirm] = useState<{ tab: ConsoleTab; sql: string }>();
+  const [details, setDetails] = useState<ObjectRef>();
+  const [settings, setSettings] = useState(emptySettings);
+  const [keymapOpen, setKeymapOpen] = useState(false);
+  const [snippetsOpen, setSnippetsOpen] = useState(false);
+  const [usages, setUsages] = useState<string>();
+  const [paletteHistory, setPaletteHistory] = useState<HistoryItem[]>([]);
   const [highlight, setHighlight] = useState<{ tabId: string; span: StatementSpan }>();
   const tabCounter = useRef(1);
   const sessions = useRef(new Map<string, string>());
@@ -65,6 +79,8 @@ export function App() {
   const tableWrites = useRef(new Set<string>());
   const sessionTools = useRef(new Set<string>());
   const writeWorkspace = useRef(workspaceWriter(ipc.saveWorkspace));
+  const currentSettings = useRef(emptySettings);
+  const writeSettings = useRef(workspaceWriter(ipc.saveProductivitySettings));
   const tab = tabs.find(item => item.id === activeId) ?? tabs[0];
   const profile = profiles.find(item => item.id === tab.connectionId);
   const { theme } = layout;
@@ -91,11 +107,23 @@ export function App() {
       if (tableWrites.current.size || sessionTools.current.size) { event.preventDefault(); setNotice('Wait for active transactions or SQL tools to finish before closing.'); return; }
       if (tableEdits.current.size && !window.confirm('Close Rowquill and discard unapplied table changes?')) { event.preventDefault(); return; }
       window.clearTimeout(workspaceTimer.current);
-      try { if (canPersist.current && latestSnapshot.current) await writeWorkspace.current(latestSnapshot.current); }
+      try {
+        if (canPersist.current && latestSnapshot.current) await writeWorkspace.current(latestSnapshot.current);
+        if (currentSettings.current !== emptySettings) await writeSettings.current(currentSettings.current);
+      }
       catch (error) { event.preventDefault(); setNotice(errorMessage(error)); }
     });
     void listener.catch(error => { if (active) setNotice(errorMessage(error)); });
     return () => { active = false; window.clearTimeout(workspaceTimer.current); void listener.then(unlisten => unlisten()).catch(() => {}); };
+  }, []);
+
+  useEffect(() => {
+    if (!ipc.desktopAvailable) return;
+    let active = true;
+    void ipc.productivitySettings().then(saved => {
+      if (active && currentSettings.current === emptySettings) { currentSettings.current = saved; setSettings(saved); }
+    }).catch(error => { if (active && !(error instanceof TypeError)) setNotice(errorMessage(error)); });
+    return () => { active = false; };
   }, []);
 
   useLayoutEffect(() => {
@@ -139,6 +167,13 @@ export function App() {
     setTabs(list => list.map(current => current.id === id ? update(current) : current));
   }
 
+  function updateSettings(update: (previous: ProductivitySettings) => ProductivitySettings) {
+    const next = update(currentSettings.current);
+    currentSettings.current = next;
+    setSettings(next);
+    if (ipc.desktopAvailable) void writeSettings.current(next).catch(error => setNotice(errorMessage(error)));
+  }
+
   function createConsole(connectionId = tab.connectionId, name?: string, text?: string, path?: string) {
     const next = { ...newTab(name ?? `Console ${++tabCounter.current}`, connectionId, text), path };
     setTabs(current => [...current, next]);
@@ -158,6 +193,9 @@ export function App() {
     if (tableEdits.current.has(closing.id) && !window.confirm(`Close ${closing.title} and discard unapplied table changes?`)) return;
     if (closing.text !== closing.savedText && !window.confirm(`Close ${closing.title} and discard unsaved changes?`)) return;
     markTableDirty(closing.id, false);
+    if (settings.splitTabId === closing.id || settings.bookmarks.some(mark => mark.tabId === closing.id)) {
+      updateSettings(current => ({ ...current, splitTabId: current.splitTabId === closing.id ? null : current.splitTabId, bookmarks: current.bookmarks.filter(mark => mark.tabId !== closing.id) }));
+    }
     const run = runs.current.get(closing.id);
     if (run) run.closed = true;
     runs.current.delete(closing.id);
@@ -310,6 +348,56 @@ export function App() {
     setActiveId(next.id);
   }
 
+  function openObjectDraft(object: ObjectRef, count: boolean) {
+    createConsole(object.connectionId, `${count ? 'Count' : 'Select'} ${object.name}`, `SELECT ${count ? 'count(*)' : '*'}\nFROM ${qualifiedName(object)};`);
+  }
+
+  function selectedSql(item: ConsoleTab) {
+    const { anchorUtf16, focusUtf16 } = item.selection;
+    return item.text.slice(Math.min(anchorUtf16, focusUtf16), Math.max(anchorUtf16, focusUtf16));
+  }
+
+  async function formatDocument() {
+    const requested = tab;
+    try {
+      const formatted = await ipc.formatSql(requested.text);
+      changeTab(requested.id, item => item.text === requested.text ? { ...item, text: formatted, issue: undefined } : item);
+    } catch (error) { setNotice(errorMessage(error)); }
+  }
+
+  function bookmark() {
+    const point = tab.selection.focusUtf16;
+    const line = tab.text.slice(0, point).split('\n').length;
+    const mark = { tabId: tab.id, label: `${tab.title} · Line ${line}`, selection: { ...tab.selection } };
+    updateSettings(current => ({ ...current, bookmarks: [...current.bookmarks.filter(item => item.tabId !== mark.tabId || item.selection.focusUtf16 !== point), mark].slice(-200) }));
+    setNotice(`Bookmarked ${mark.label}`);
+  }
+
+  function jump(target: Bookmark) {
+    if (!tabs.some(item => item.id === target.tabId)) return;
+    changeTab(target.tabId, item => ({ ...item, selection: target.selection, issue: undefined }));
+    setActiveId(target.tabId);
+    setSnippetsOpen(false); setUsages(undefined);
+    window.requestAnimationFrame(() => document.querySelector<HTMLElement>('.split-primary .monaco-editor textarea')?.focus());
+  }
+
+  function toggleSplit() {
+    if (settings.splitTabId) { updateSettings(current => ({ ...current, splitTabId: null })); return; }
+    const other = [...tabs].reverse().find(item => !item.table && item.id !== tab.id);
+    if (other) { updateSettings(current => ({ ...current, splitTabId: other.id })); return; }
+    const next = newTab(`Console ${++tabCounter.current}`, tab.connectionId);
+    setTabs(items => [...items, next]);
+    updateSettings(current => ({ ...current, splitTabId: next.id }));
+  }
+
+  function tokenAtCaret() {
+    const selected = selectedSql(tab).trim();
+    const caret = tab.selection.focusUtf16;
+    const before = tab.text.slice(0, caret).match(/[\p{L}\p{N}_$]+$/u)?.[0] ?? '';
+    const after = tab.text.slice(caret).match(/^[\p{L}\p{N}_$]+/u)?.[0] ?? '';
+    return selected || before + after;
+  }
+
   function markTableDirty(id: string, dirty: boolean) {
     if (dirty === tableEdits.current.has(id)) return;
     if (dirty) tableEdits.current.add(id); else tableEdits.current.delete(id);
@@ -360,7 +448,7 @@ export function App() {
   const busy = tab.result.status === 'running' || tab.result.status === 'cancelling' || !!tab.runningTool;
   const runReason = tab.table ? 'Open a SQL console to run a statement.' : !ipc.desktopAvailable ? 'Available in the Rowquill desktop app.' : !profile ? strings.connectFirst
     : busy ? strings.runInProgress : !tab.text.trim() ? strings.statementFirst : '';
-  const actions = new ActionRegistry();
+  const actions = new ActionRegistry(settings.keymap);
   actions.register({ id: 'run', labelKey: 'run', shortcut: 'Ctrl+Enter', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void runStatement() });
   actions.register({ id: 'run-script', labelKey: 'runScript', shortcut: 'Ctrl+Shift+Enter', isEnabled: () => !runReason && !tab.preview, disabledReason: () => runReason || 'Open a regular SQL console to run a script.', run: () => void runStatement(tab, 'script') });
   actions.register({ id: 'explain', labelKey: 'explain', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void prepareExplain('plan') });
@@ -372,8 +460,18 @@ export function App() {
   actions.register({ id: 'save', labelKey: 'saveFile', shortcut: 'Ctrl+S', isEnabled: () => ipc.desktopAvailable && !tab.table, run: () => void saveFile() });
   actions.register({ id: 'theme', labelKey: 'toggleTheme', isEnabled: () => true, run: toggleTheme });
   actions.register({ id: 'explorer', labelKey: 'toggleExplorer', shortcut: 'Ctrl+B', isEnabled: () => true, run: () => setExplorerHidden(current => !current) });
-  actions.register({ id: 'find-object', labelKey: 'findObject', shortcut: 'Ctrl+P', isEnabled: () => profiles.length > 0, run: () => { setExplorerHidden(() => false); setSearchOpen(true); } });
+  actions.register({ id: 'find-object', labelKey: 'findObject', shortcut: 'Ctrl+P', isEnabled: () => profiles.length > 0, run: () => { setExplorerHidden(() => false); setSearchSeed(''); setSearchOpen(true); } });
   actions.register({ id: 'history', labelKey: 'history', shortcut: 'Ctrl+Alt+H', isEnabled: () => ipc.desktopAvailable, run: () => setHistoryOpen(true) });
+  actions.register({ id: 'format', labelKey: 'format', shortcut: 'Ctrl+Alt+L', isEnabled: () => ipc.desktopAvailable && !tab.table && !!tab.text.trim(), run: () => void formatDocument() });
+  actions.register({ id: 'snippets', labelKey: 'snippets', isEnabled: () => true, run: () => setSnippetsOpen(true) });
+  actions.register({ id: 'bookmark', labelKey: 'bookmark', shortcut: 'Ctrl+Alt+B', isEnabled: () => !tab.table, run: bookmark });
+  actions.register({ id: 'usages', labelKey: 'usages', shortcut: 'Ctrl+Shift+F', isEnabled: () => !tab.table, run: () => setUsages(tokenAtCaret()) });
+  actions.register({ id: 'jump-object', labelKey: 'jumpObject', shortcut: 'F12', isEnabled: () => !!profile && !tab.table, run: () => { setExplorerHidden(() => false); setSearchSeed(tokenAtCaret().replaceAll('"', '')); setSearchOpen(true); } });
+  actions.register({ id: 'keymap', labelKey: 'keymap', isEnabled: () => true, run: () => setKeymapOpen(true) });
+  actions.register({ id: 'split', labelKey: 'split', isEnabled: () => !tab.table, run: toggleSplit });
+  const keymapActions = actions.list().map(action => ({ ...action, shortcut: action.defaultShortcut }));
+  for (const item of settings.snippets) actions.register({ id: `snippet-${item.id}`, labelKey: 'snippets', label: `Snippet · ${item.title}`, keywords: item.sql, isEnabled: () => true, run: () => createConsole(tab.connectionId, item.title, item.sql) });
+  for (const item of paletteHistory) actions.register({ id: `history-${item.id}`, labelKey: 'history', label: `History · ${item.sql.trim().replace(/\s+/g, ' ').slice(0, 85)}`, keywords: `${item.connectionLabel} ${item.sql}`, isEnabled: () => true, run: () => openHistory(item) });
 
   function openHistory(item: HistoryItem) {
     const connectionId = profiles.some(profile => profile.id === item.connectionId) ? item.connectionId : '';
@@ -383,14 +481,26 @@ export function App() {
     setHistoryOpen(false);
   }
 
+  const split = settings.splitTabId && tabs.find(item => item.id === settings.splitTabId && item.id !== tab.id && !item.table);
+  const usageMatches = usages?.trim() ? tabs.flatMap(item => {
+    const matcher = new RegExp(usages.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+    const matches: Bookmark[] = [];
+    for (const match of item.text.matchAll(matcher)) {
+      matches.push({ tabId: item.id, label: `${item.title} · Line ${item.text.slice(0, match.index).split('\n').length}`, selection: { anchorUtf16: match.index, focusUtf16: match.index + match[0].length } });
+      if (matches.length === 20) break;
+    }
+    return matches;
+  }) : [];
+
   if (!ready) return <div className="workspace-loading" role="status">Opening Rowquill workspace…</div>;
   return <>
     <WorkspaceShell activeTabId={tab.id} actions={actions} explorerHidden={layout.explorerHidden} layout={layout} onLayout={dimensions => setLayout(current => ({ ...current, ...dimensions }))}
+      onPalette={() => { if (ipc.desktopAvailable) void ipc.listHistory(undefined, undefined).then(page => setPaletteHistory(page.items)).catch(() => {}); }}
       context={<span className="context-label" title={profile ? `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? environmentLabels[profile.environment] : 'No connection'}</span>}
       controls={<><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (Ctrl+Alt+H)`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (Ctrl+B)`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button></>}
-      explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen}
-        onCloseSearch={() => setSearchOpen(false)} onOpenSearch={() => setSearchOpen(true)} onAdd={() => setForm({ profile: null })}
-        onActivate={assignConnection} onEdit={item => setForm({ profile: item })} onPreview={object => void openPreview(object)} onBrowse={openTable} />}
+      explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed}
+        onCloseSearch={() => setSearchOpen(false)} onOpenSearch={() => { setSearchSeed(''); setSearchOpen(true); }} onAdd={() => setForm({ profile: null })}
+        onActivate={assignConnection} onEdit={item => setForm({ profile: item })} onPreview={object => void openPreview(object)} onBrowse={openTable} onDetails={setDetails} onDraft={openObjectDraft} />}
       tabs={<div className="tabbar"><div role="tablist" aria-label="SQL consoles" className="console-tabs" onKeyDown={event => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
         const index = tabs.findIndex(item => item.id === tab.id);
@@ -406,10 +516,14 @@ export function App() {
         <details className="sql-tools-menu"><summary>SQL tools</summary><div className="sql-tools-popover"><button disabled={!!runReason || tab.preview} onClick={() => void runStatement(tab, 'script')}>Run entire script <kbd>Ctrl Shift Enter</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>Explain</button><button disabled={!!runReason || tab.preview} onClick={() => void prepareExplain('analyze')}>Explain analyze…</button></div></details><div className="run-spacer" />
         <button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.openFile} title={`${strings.openFile} (Ctrl+O)`} onClick={() => void openFile()}><FolderOpen size={17} /></button><button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.saveFile} title={`${strings.saveFile} (Ctrl+S)`} onClick={() => void saveFile()}><Save size={16} /></button></div>}
         {notice && <div className="workspace-notice" role="alert"><CircleAlert size={15} />{notice}<button className="icon-button" aria-label="Dismiss notice" onClick={() => setNotice('')}><X size={14} /></button></div>}</>}
-      editor={<Suspense fallback={<div className="editor-loading">Loading SQL editor…</div>}><SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} connectionId={profile?.id}
+      editor={<Suspense fallback={<div className="editor-loading">Loading SQL editor…</div>}><SplitWorkspace primary={<SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} connectionId={profile?.id}
         span={highlight?.tabId === tab.id ? highlight.span : undefined} issue={tab.issue} selection={tab.selection}
         onEdit={(id, text) => changeTab(id, item => ({ ...item, text, issue: undefined, restored: false }))}
-        onSelection={(id, selection) => changeTab(id, item => ({ ...item, selection }))} /></Suspense>}
+        onSelection={(id, selection) => changeTab(id, item => ({ ...item, selection }))} />} companion={split ? {
+          title: split.title, activate: () => { updateSettings(current => ({ ...current, splitTabId: tab.id })); setActiveId(split.id); },
+          close: () => updateSettings(current => ({ ...current, splitTabId: null })),
+          editor: <SqlEditor tabId={split.id} tabIds={[split.id]} text={split.text} theme={theme} selection={split.selection} readOnly onEdit={() => {}} onSelection={() => {}} />,
+        } : undefined} /></Suspense>}
       results={<ResultsPreview key={`${tab.id}:${tab.resultId ?? ''}`} result={tab.result} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
       dataActive={!!tab.table} dataTabs={tabs.filter(item => item.table).map(item => <div key={item.id} className="data-tab-panel" tabIndex={-1} hidden={item.id !== tab.id} onFocus={event => {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
@@ -419,6 +533,18 @@ export function App() {
     />
     {form && <ConnectionDialog profile={form.profile} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} />}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
+    {details && <ObjectDetails object={details} close={() => setDetails(undefined)} follow={setDetails} />}
+    {keymapOpen && <KeymapSettings actions={keymapActions} overrides={settings.keymap} onClose={() => setKeymapOpen(false)} onApply={keymap => { updateSettings(current => ({ ...current, keymap })); setKeymapOpen(false); }} />}
+    {snippetsOpen && <SnippetsPanel sql={selectedSql(tab) || tab.text} snippets={settings.snippets} bookmarks={settings.bookmarks} close={() => setSnippetsOpen(false)}
+      save={(title, sql) => updateSettings(current => ({ ...current, snippets: [...current.snippets, { id: crypto.randomUUID(), title, sql }] }))}
+      remove={id => updateSettings(current => ({ ...current, snippets: current.snippets.filter(item => item.id !== id) }))}
+      open={item => { createConsole(tab.connectionId, item.title, item.sql); setSnippetsOpen(false); }} jump={jump}
+      removeBookmark={mark => updateSettings(current => ({ ...current, bookmarks: current.bookmarks.filter(item => item !== mark) }))} />}
+    {usages !== undefined && <TableDialog title="Find usages in workspace" onClose={() => setUsages(undefined)}>
+      <div className="table-dialog-content productivity-list"><input aria-label="Find SQL text" placeholder="SQL text in open tabs" data-autofocus value={usages} onChange={event => setUsages(event.target.value)} />
+        {usageMatches.length ? usageMatches.map(item => <button key={`${item.tabId}:${item.selection.focusUtf16}`} className="quiet-button" onClick={() => jump(item)}>{item.label}</button>) : <p>No matches in open tabs.</p>}
+      </div>
+    </TableDialog>}
     {explainConfirm && <ExplainConfirmation sql={explainConfirm.sql} onCancel={() => setExplainConfirm(undefined)} onConfirm={() => {
       executeExplain(explainConfirm.tab, explainConfirm.sql, 'analyze', true); setExplainConfirm(undefined);
     }} />}

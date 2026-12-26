@@ -18,6 +18,8 @@ pub enum ObjectKind {
     Table,
     View,
     Column,
+    Sequence,
+    Function,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -46,6 +48,7 @@ pub struct Catalog(Mutex<Snapshot>);
 #[derive(Default)]
 struct Snapshot {
     generation: u64,
+    revision: u64,
     entries: HashMap<ObjectRef, Entry>,
 }
 
@@ -91,7 +94,7 @@ impl ObjectRef {
                 .schema
                 .as_ref()
                 .is_some_and(|schema| !schema.is_empty()),
-            ObjectKind::Column => false,
+            ObjectKind::Column | ObjectKind::Sequence | ObjectKind::Function => false,
         }
     }
 }
@@ -102,9 +105,15 @@ impl Catalog {
     }
 
     pub fn clear(&self, connection_id: &str) {
-        self.snapshot()
+        let mut snapshot = self.snapshot();
+        snapshot
             .entries
             .retain(|object, _| object.connection_id != connection_id);
+        snapshot.revision += 1;
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.snapshot().revision
     }
 
     pub async fn list_children(
@@ -142,6 +151,7 @@ impl Catalog {
                 });
             }
             snapshot.generation += 1;
+            snapshot.revision += 1;
             let generation = snapshot.generation;
             snapshot.entries.insert(
                 parent.clone(),
@@ -165,13 +175,14 @@ impl Catalog {
             generation,
             objects,
         };
-        if let Some(entry) = self
-            .snapshot()
+        let mut snapshot = self.snapshot();
+        if let Some(entry) = snapshot
             .entries
             .get_mut(&page.parent)
             .filter(|entry| entry.generation == generation)
         {
             entry.page = Some(page.clone());
+            snapshot.revision += 1;
         }
         Ok(page)
     }

@@ -7,6 +7,7 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{Mutex, MutexGuard},
     time::{SystemTime, UNIX_EPOCH},
@@ -66,6 +67,31 @@ pub struct HistoryPage {
 
 pub struct Workspace(Mutex<Connection>);
 
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProductivitySettings {
+    pub snippets: Vec<Snippet>,
+    pub bookmarks: Vec<Bookmark>,
+    pub keymap: BTreeMap<String, String>,
+    pub locale: Option<String>,
+    pub split_tab_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Snippet {
+    pub id: String,
+    pub title: String,
+    pub sql: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bookmark {
+    pub tab_id: String,
+    pub label: String,
+    pub selection: TextSelection,
+}
+
 fn invalid_workspace() -> AppError {
     AppError::new(
         "workspace",
@@ -81,6 +107,39 @@ impl Workspace {
 
     fn db(&self) -> Result<MutexGuard<'_, Connection>, AppError> {
         self.0.lock().map_err(|_| invalid_workspace())
+    }
+
+    pub fn productivity(&self) -> Result<ProductivitySettings, AppError> {
+        let stored: Option<String> = self
+            .db()?
+            .query_row(
+                "SELECT settings FROM productivity WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite_error)?;
+        stored.map_or_else(
+            || Ok(ProductivitySettings::default()),
+            |json| serde_json::from_str(&json).map_err(|_| invalid_workspace()),
+        )
+    }
+
+    pub fn save_productivity(&self, settings: &ProductivitySettings) -> Result<(), AppError> {
+        let json = serde_json::to_string(settings).map_err(|_| invalid_workspace())?;
+        if settings.snippets.len() > 100
+            || settings.bookmarks.len() > 200
+            || settings.keymap.len() > 100
+            || json.len() > 1024 * 1024
+        {
+            return Err(AppError::new(
+                "settings_size",
+                "The workspace productivity settings exceed their storage limit.",
+                false,
+            ));
+        }
+        self.db()?.execute("INSERT INTO productivity (singleton,settings) VALUES (1,?1) ON CONFLICT(singleton) DO UPDATE SET settings=excluded.settings", [json]).map_err(sqlite_error)?;
+        Ok(())
     }
 
     pub fn save(&self, snapshot: &WorkspaceSnapshot) -> Result<(), AppError> {

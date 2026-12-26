@@ -18,12 +18,15 @@ export interface ConnectionProfile {
 }
 export type CredentialChange = { kind: 'keep' | 'forget' } | { kind: 'set'; remember: boolean; password: string };
 export interface ConnectionTest { serverVersion: string; database: string }
-export type ObjectKind = 'database' | 'schema' | 'table' | 'view' | 'column';
+export type ObjectKind = 'database' | 'schema' | 'table' | 'view' | 'column' | 'sequence' | 'function';
 export interface ObjectRef {
   connectionId: ConnectionId; database: string; schema?: string | null; kind: ObjectKind;
   name: string; relation?: string | null; dataType?: string | null;
 }
 export interface CatalogPage { parent: ObjectRef; generation: number; objects: ObjectRef[] }
+export interface ObjectDetails { object: ObjectRef; ddl: string; reconstructed: boolean; foreignKeys: { name: string; target: ObjectRef }[] }
+export interface CompletionRequest { text: string; cursorUtf16: number; connectionId: string; catalogGeneration: number }
+export interface CompletionItem { label: string; kind: 'table' | 'column'; startUtf16: number; endUtf16: number; insertText: string }
 export interface TableColumn { name: string; dataType: string; typeOid: number; inputType: string | null; nullable: boolean; editable: boolean; hasDefault: boolean }
 export interface TableRef { object: ObjectRef; oid: number; primaryKey: string[]; columns: TableColumn[] }
 export interface RowIdentity { originalPk: string[]; rowVersion: string }
@@ -52,6 +55,9 @@ export interface WorkspaceLayout { explorerWidth: number; resultsHeight: number;
 export interface WorkspaceSnapshot { activeId: string; tabs: WorkspaceDraft[]; layout: WorkspaceLayout }
 export interface HistoryItem { id: number; connectionId: string; connectionLabel: string; sql: string; startedAt: number }
 export interface HistoryPage { items: HistoryItem[]; nextCursor: number | null }
+export interface Snippet { id: string; title: string; sql: string }
+export interface Bookmark { tabId: string; label: string; selection: TextSelection }
+export interface ProductivitySettings { snippets: Snippet[]; bookmarks: Bookmark[]; keymap: Record<string, string>; locale?: 'en-US' | 'vi-VN' | null; splitTabId?: string | null }
 export type RunId = string;
 export type SessionId = string;
 export type RunStatus = 'succeeded' | 'failed' | 'cancelled' | 'disconnected';

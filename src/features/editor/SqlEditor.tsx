@@ -33,6 +33,7 @@ interface Props {
   connectionId?: string;
   span?: StatementSpan;
   issue?: { offset: number; message: string };
+  readOnly?: boolean;
   onEdit: (id: string, text: string) => void;
   onSelection: (id: string, selection: TextSelection) => void;
 }
@@ -58,7 +59,7 @@ export default function SqlEditor(props: Props) {
     editor.current = widget;
     decorations.current = widget.createDecorationsCollection();
     const subscriptions = [
-      registerCompletion(monaco, () => callbacks.current.connectionId),
+      registerCompletion(monaco, () => callbacks.current.connectionId, model => editor.current?.getModel() === model && !callbacks.current.readOnly),
       widget.onDidChangeModelContent(() => {
         if (activeId.current) callbacks.current.onEdit(activeId.current, widget.getValue());
       }),
@@ -105,10 +106,24 @@ export default function SqlEditor(props: Props) {
         widget.revealPositionInCenterIfOutsideViewport(focus);
       }
     }
+    const model = widget.getModel();
+    if (model && model.getValue() !== props.text) {
+      widget.pushUndoStop();
+      widget.executeEdits('rowquill.workspace', [{ range: model.getFullModelRange(), text: props.text }]);
+      widget.pushUndoStop();
+    }
+    const cursor = widget.getSelection();
+    if (model && cursor && (model.getOffsetAt(cursor.getSelectionStart()) !== props.selection.anchorUtf16 || model.getOffsetAt(cursor.getPosition()) !== props.selection.focusUtf16)) {
+      const focus = model.getPositionAt(props.selection.focusUtf16);
+      widget.setSelection(monaco.Selection.fromPositions(model.getPositionAt(props.selection.anchorUtf16), focus));
+      widget.revealPositionInCenterIfOutsideViewport(focus);
+    }
     for (const [id, entry] of models.current) {
       if (!props.tabIds.includes(id)) { entry.model.dispose(); models.current.delete(id); }
     }
   }, [props.tabId, props.tabIds, props.text, props.selection]);
+
+  useEffect(() => { editor.current?.updateOptions({ readOnly: props.readOnly ?? false }); }, [props.readOnly]);
 
   useEffect(() => { monaco.editor.setTheme(`rowquill-${props.theme}`); }, [props.theme]);
   useEffect(() => {

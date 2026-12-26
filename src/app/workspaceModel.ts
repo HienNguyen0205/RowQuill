@@ -18,9 +18,9 @@ export function sameWorkspace(a: WorkspaceSnapshot | undefined, b: WorkspaceSnap
     });
 }
 
-export function workspaceWriter(save: (snapshot: WorkspaceSnapshot) => Promise<void>) {
+export function workspaceWriter<T>(save: (snapshot: T) => Promise<void>) {
   let tail = Promise.resolve();
-  return (snapshot: WorkspaceSnapshot) => {
+  return (snapshot: T) => {
     tail = tail.catch(() => {}).then(() => save(snapshot));
     return tail;
   };
