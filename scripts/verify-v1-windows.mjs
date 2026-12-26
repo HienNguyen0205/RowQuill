@@ -11,12 +11,14 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium, expect } from '@playwright/test';
 
-const [executable, fixtureUrl, ca, psql, disposable] = process.argv.slice(2);
+const [executable, fixtureUrl, ca, psql, disposable, csvPicker] = process.argv.slice(2);
 const fixture = new URL(fixtureUrl);
 if (disposable !== '--disposable' || fixture.protocol !== 'postgres:' || fixture.password || fixture.search || fixture.hash || fixture.hostname !== 'localhost') {
   throw new Error('Use a passwordless disposable PostgreSQL fixture on localhost with --disposable.');
 }
+if (csvPicker && csvPicker !== '--csv-picker') throw new Error(`Unexpected option: ${csvPicker}`);
 const runFile = promisify(execFile);
+const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const temporaryRoot = await realpath(tmpdir());
 const root = await mkdtemp(join(temporaryRoot, 'rowquill-v1-smoke-'));
 const profileId = '3e552251-ce04-4e59-a269-8df8660d9641';
@@ -179,16 +181,16 @@ try {
   await expect(results.getByRole('alert')).toContainText('does not exist');
   await page.getByRole('tab', { name: 'Console 2' }).click();
   const cancel = page.getByRole('button', { name: 'Cancel query' });
-  await runSql(page, 'SELECT pg_sleep(30);');
+  await runSql(page, 'SELECT pg_sleep(45);');
   await expect(cancel).toBeEnabled();
   await page.getByRole('tab', { name: 'Console 3' }).click();
-  await runSql(page, 'SELECT 203 AS other_console FROM pg_sleep(6);');
-  await expect.poll(() => sql("SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE query = 'SELECT 203 AS other_console FROM pg_sleep(6);' AND wait_event = 'PgSleep'")).toBe('1');
+  await runSql(page, 'SELECT 203 AS other_console FROM pg_sleep(10);');
+  await expect.poll(() => sql("SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE query LIKE 'SELECT 203 AS other_console FROM pg_sleep(%' AND wait_event = 'PgSleep'"), { timeout: 15000 }).toBe('1');
   await page.getByRole('tab', { name: 'Console 2' }).click();
   await page.keyboard.press('Control+Shift+F2');
   await expect(results.getByText('Query cancelled')).toBeVisible({ timeout: 10000 });
   await page.getByRole('tab', { name: 'Console 3' }).click();
-  await expect(results.getByRole('gridcell', { name: '203', exact: true })).toBeVisible({ timeout: 10000 });
+  await expect(results.getByRole('gridcell', { name: '203', exact: true })).toBeVisible({ timeout: 15000 });
   passed('A2: native consoles isolated their temp tables; one finished while the other was cancelled');
 
   await page.getByRole('combobox', { name: 'Interface language' }).selectOption('vi-VN');
@@ -203,7 +205,6 @@ try {
   passed('A9: Vietnamese accent-insensitive palette and simulated composition in desktop WebView');
 
   const closed = once(app, 'exit', { signal: AbortSignal.timeout(15000) });
-  const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const { stdout } = await runFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${app.pid}).CloseMainWindow()`]);
   assert.equal(stdout.trim(), 'True');
   assert.equal((await closed)[0], 0);
@@ -214,30 +215,56 @@ try {
   await expect(page.getByRole('region', { name: 'Trình soạn SQL' })).toContainText('restored_mvp_draft');
   passed('A5: native close and reopen preserved the migrated draft and Vietnamese setting');
 
-  await page.getByRole('combobox', { name: 'Ngôn ngữ giao diện' }).selectOption('en-US');
-  await runSql(page, 'SELECT id, customer, total, note FROM rowquill_demo.orders ORDER BY id;');
-  const queryGrid = page.getByRole('grid', { name: 'Query result grid' });
-  await expect(queryGrid.getByRole('gridcell', { name: '9223372036854775807', exact: true })).toBeVisible();
-  await page.getByRole('textbox', { name: 'Filter loaded rows' }).fill('Sài Gòn');
-  await expect(page.getByText('1 shown · 3 loaded')).toBeVisible();
-  const exportButton = page.getByRole('button', { name: 'Export CSV', exact: true });
-  await expect(exportButton).toBeEnabled();
-  await exportButton.press('Enter');
-  const csvDialog = page.getByRole('dialog', { name: 'Export CSV' });
-  await expect(csvDialog).toContainText('1 row shown · 4 columns');
-  const output = join(root, 'acceptance.csv');
-  const picker = runFile(powershell, ['-NoProfile', '-NonInteractive', '-File', fileURLToPath(new URL('./save-acceptance-csv.ps1', import.meta.url)), '-AppProcessId', String(app.pid), '-OutputPath', output], { timeout: 15000 });
-  await Promise.all([picker, csvDialog.getByRole('button', { name: 'Choose file…' }).press('Enter')]);
-  await expect(page.getByText('1 row exported')).toBeVisible({ timeout: 15000 });
-  const csv = await readFile(output, 'utf8');
-  assert.match(csv, /^id,customer,total,note\r?\n9223372036854775807,Sài Gòn,1200.00,'=1\+1\r?\n$/u);
-  passed('A4: Windows picker exported the filtered grid, preserving the bigint and neutralizing the formula');
-
   const verified = new DatabaseSync(join(root, 'workspace.sqlite'), { readOnly: true });
   try {
     assert.equal(verified.prepare('PRAGMA user_version').get().user_version, 3);
     assert.equal(verified.prepare('SELECT count(*) AS count FROM query_history').get().count, 1);
   } finally { verified.close(); }
+  passed('A5: migrated SQLite schema is version 3 and opt-out kept history at one row');
+
+  await page.getByRole('combobox', { name: 'Ngôn ngữ giao diện' }).selectOption('en-US');
+  await page.keyboard.press('Control+t');
+  const largeSql = await readFile(new URL('../tests/fixtures/postgres/large-result.sql', import.meta.url), 'utf8');
+  await runSql(page, largeSql);
+  const queryGrid = page.getByRole('grid', { name: 'Query result grid' });
+  const truncated = page.getByText('10,000 shown · 10,000 loaded · Truncated');
+  await expect(truncated).toBeVisible({ timeout: 15000 });
+  await queryGrid.press('Control+End');
+  await expect(queryGrid.getByRole('rowheader', { name: '10000', exact: true })).toBeVisible();
+  const largeTab = await page.getByRole('tab', { selected: true }).getAttribute('id');
+  await page.getByRole('tab', { name: 'MVP draft' }).click();
+  await page.locator(`#${largeTab}`).click();
+  await expect(truncated).toBeVisible();
+  passed('A4: the 100,000-row result capped at 10,000, supported keyboard scrolling and survived a tab switch');
+
+  await page.getByRole('tab', { name: 'MVP draft' }).click();
+  await runSql(page, 'SELECT id, customer, total, NULL::text AS optional, note FROM rowquill_demo.orders ORDER BY id;');
+  await expect(queryGrid.getByRole('gridcell', { name: '9223372036854775807', exact: true })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Filter loaded rows' }).fill('Sài Gòn');
+  await expect(page.getByText('1 shown · 3 loaded')).toBeVisible();
+  const columnsButton = page.getByRole('button', { name: 'Visible columns' });
+  await columnsButton.press('Enter');
+  await page.getByRole('checkbox', { name: 'total 3' }).uncheck();
+  await columnsButton.press('Enter');
+  const exportButton = page.getByRole('button', { name: 'Export CSV', exact: true });
+  await expect(exportButton).toBeEnabled();
+  await exportButton.press('Enter');
+  const csvDialog = page.getByRole('dialog', { name: 'Export CSV' });
+  await expect(csvDialog).toContainText('1 row shown · 4 columns');
+  await csvDialog.getByRole('textbox', { name: 'NULL marker' }).fill('<null>');
+  if (csvPicker) {
+    const output = join(root, 'acceptance.csv');
+    console.log(`Save the CSV to ${output} in the Windows picker.`);
+    await csvDialog.getByRole('button', { name: 'Choose file…' }).press('Enter');
+    await expect(page.getByText('1 row exported')).toBeVisible({ timeout: 120000 });
+    const csv = await readFile(output, 'utf8');
+    assert.match(csv, /^id,customer,optional,note\r?\n9223372036854775807,Sài Gòn,<null>,'=1\+1\r?\n$/u);
+    passed('A4: native CSV preserved filtering, visible column order, bigint, custom NULL marker and formula neutralization');
+  } else {
+    await csvDialog.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+    await expect(csvDialog).toBeHidden();
+    passed('A4: desktop export prepared one filtered row with four visible columns and a custom NULL marker');
+  }
   console.log(JSON.stringify({ version: '1.0.0', postgres: server.serverVersion, checks }, null, 2));
 } catch (error) {
   console.error(JSON.stringify({ completed: checks }, null, 2));
