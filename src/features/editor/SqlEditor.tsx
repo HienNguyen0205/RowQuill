@@ -1,0 +1,123 @@
+import { useEffect, useRef } from 'react';
+import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
+import 'monaco-editor/esm/vs/editor/contrib/find/browser/findController';
+import 'monaco-editor/esm/vs/editor/contrib/hover/browser/hoverContribution';
+import 'monaco-editor/esm/vs/basic-languages/sql/sql.contribution';
+import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
+import type { StatementSpan, TextSelection } from '../../ipc/contracts';
+
+const environment = globalThis as typeof globalThis & { MonacoEnvironment?: { getWorker: () => Worker } };
+environment.MonacoEnvironment = { getWorker: () => new EditorWorker() };
+
+monaco.editor.defineTheme('rowquill-dark', {
+  base: 'vs-dark', inherit: true,
+  rules: [{ token: 'keyword', foreground: '7FCFEA' }, { token: 'string', foreground: 'D8BD82' }, { token: 'comment', foreground: '8399AC' }],
+  colors: { 'editor.background': '#12171e', 'editor.foreground': '#e8edf2', 'editor.lineHighlightBackground': '#1b252f', 'editorLineNumber.foreground': '#788a9e', 'editorLineNumber.activeForeground': '#a9bbcd', 'editorCursor.foreground': '#5ee0ca', 'editor.selectionBackground': '#244c53' },
+});
+
+monaco.editor.defineTheme('rowquill-light', {
+  base: 'vs', inherit: true,
+  rules: [{ token: 'keyword', foreground: '095b89' }, { token: 'string', foreground: '85581b' }],
+  colors: { 'editor.background': '#ffffff', 'editor.lineHighlightBackground': '#edf3f7', 'editorCursor.foreground': '#066a60', 'editor.selectionBackground': '#c8ece8' },
+});
+
+interface ModelState { model: monaco.editor.ITextModel; view: monaco.editor.ICodeEditorViewState | null }
+interface Props {
+  tabId: string;
+  tabIds: readonly string[];
+  text: string;
+  theme: 'light' | 'dark';
+  span?: StatementSpan;
+  issue?: { offset: number; message: string };
+  onEdit: (id: string, text: string) => void;
+  onSelection: (id: string, selection: TextSelection) => void;
+}
+
+export default function SqlEditor(props: Props) {
+  const host = useRef<HTMLDivElement>(null);
+  const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const decorations = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+  const models = useRef(new Map<string, ModelState>());
+  const activeId = useRef<string | null>(null);
+  const callbacks = useRef(props);
+
+  useEffect(() => { callbacks.current = props; });
+  useEffect(() => {
+    if (!host.current) return;
+    const widget = monaco.editor.create(host.current, {
+      model: null, ariaLabel: 'SQL editor input', fontFamily: 'Cascadia Mono, Consolas, monospace',
+      fontSize: 14, lineHeight: 23, minimap: { enabled: false }, automaticLayout: true,
+      padding: { top: 14, bottom: 12 }, scrollBeyondLastLine: false, tabSize: 2,
+      fontLigatures: false, renderLineHighlight: 'all', wordWrap: 'off',
+      overviewRulerBorder: false, fixedOverflowWidgets: true, accessibilitySupport: 'auto',
+    });
+    editor.current = widget;
+    decorations.current = widget.createDecorationsCollection();
+    const subscriptions = [
+      widget.onDidChangeModelContent(() => {
+        if (activeId.current) callbacks.current.onEdit(activeId.current, widget.getValue());
+      }),
+      widget.onDidChangeCursorSelection(() => {
+        const model = widget.getModel();
+        const selection = widget.getSelection();
+        if (!model || !selection || !activeId.current) return;
+        callbacks.current.onSelection(activeId.current, {
+          anchorUtf16: model.getOffsetAt(selection.getSelectionStart()),
+          focusUtf16: model.getOffsetAt(selection.getPosition()),
+        });
+      }),
+    ];
+    const liveModels = models.current;
+    return () => {
+      for (const subscription of subscriptions) subscription.dispose();
+      widget.dispose();
+      for (const entry of liveModels.values()) entry.model.dispose();
+      liveModels.clear();
+      activeId.current = null;
+      editor.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const widget = editor.current;
+    if (!widget) return;
+    if (activeId.current !== props.tabId) {
+      const previous = activeId.current ? models.current.get(activeId.current) : undefined;
+      if (previous) previous.view = widget.saveViewState();
+      let next = models.current.get(props.tabId);
+      if (!next) {
+        next = { model: monaco.editor.createModel(props.text, 'sql'), view: null };
+        models.current.set(props.tabId, next);
+      }
+      activeId.current = props.tabId;
+      widget.setModel(next.model);
+      if (next.view) widget.restoreViewState(next.view);
+    }
+    for (const [id, entry] of models.current) {
+      if (!props.tabIds.includes(id)) { entry.model.dispose(); models.current.delete(id); }
+    }
+  }, [props.tabId, props.tabIds, props.text]);
+
+  useEffect(() => { monaco.editor.setTheme(`rowquill-${props.theme}`); }, [props.theme]);
+  useEffect(() => {
+    const model = editor.current?.getModel();
+    const range = props.span && model ? monaco.Range.fromPositions(model.getPositionAt(props.span.startUtf16), model.getPositionAt(props.span.endUtf16)) : null;
+    decorations.current?.set(range ? [{ range, options: { inlineClassName: 'statement-highlight' } }] : []);
+  }, [props.span, props.tabId]);
+
+  useEffect(() => {
+    const widget = editor.current;
+    const model = widget?.getModel();
+    if (!widget || !model) return;
+    if (!props.issue) { monaco.editor.setModelMarkers(model, 'rowquill-query', []); return; }
+    const position = model.getPositionAt(props.issue.offset);
+    monaco.editor.setModelMarkers(model, 'rowquill-query', [{
+      ...monaco.Range.fromPositions(position, model.getPositionAt(props.issue.offset + 1)),
+      message: props.issue.message, severity: monaco.MarkerSeverity.Error,
+    }]);
+    widget.setPosition(position);
+    widget.revealPositionInCenterIfOutsideViewport(position);
+  }, [props.issue, props.tabId]);
+
+  return <div className="sql-editor-host" ref={host} />;
+}

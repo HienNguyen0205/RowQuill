@@ -1,0 +1,13 @@
+import { spawnSync } from 'node:child_process';
+
+if (!process.env.ROWQUILL_TEST_PG_URL) {
+  console.error('ROWQUILL_TEST_PG_URL must point to a test PostgreSQL server.');
+  process.exit(1);
+}
+
+const child = spawnSync('cargo', [
+  'test', '--locked', '--no-default-features', '--manifest-path', 'src-tauri/Cargo.toml',
+  '--test', 'profiles_pg', '--test', 'query_pg', '--', '--nocapture',
+], { stdio: 'inherit', shell: false });
+if (child.error) console.error(child.error.message);
+process.exit(child.status ?? 1);

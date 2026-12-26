@@ -1,0 +1,4 @@
+[
+  { "name": "nested comment and dollar body", "text": "/* outer /* ; */ */ SELECT $$a;b$$;\nSELECT 2;", "first": "SELECT $$a;b$$;" },
+  { "name": "quoted identifiers and escape strings", "text": "SELECT \"a;b\", E'a\\'b;c'; SELECT 2;", "first": "SELECT \"a;b\", E'a\\'b;c';" }
+]

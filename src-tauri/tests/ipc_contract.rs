@@ -1,0 +1,35 @@
+use rowquill::query::{QueryEvent, RunStatus};
+
+#[test]
+fn rust_events_match_the_frontend_fixture() {
+    let events = vec![
+        QueryEvent::ResultStarted {
+            run_id: "fixture".into(),
+            result_index: 0,
+            columns: vec!["value".into(), "value".into()],
+        },
+        QueryEvent::Rows {
+            run_id: "fixture".into(),
+            result_index: 0,
+            batch_seq: 0,
+            rows: vec![vec![Some("9223372036854775807".into()), None]],
+        },
+        QueryEvent::Message {
+            run_id: "fixture".into(),
+            message: "fixture notice".into(),
+        },
+        QueryEvent::Finished {
+            run_id: "fixture".into(),
+            status: RunStatus::Succeeded,
+            elapsed_ms: 12,
+            truncated: false,
+            displayed_rows: 1,
+            affected_rows: Some("1".into()),
+            error: None,
+            session_closed: false,
+        },
+    ];
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/ipc/query-events.json")).unwrap();
+    assert_eq!(serde_json::to_value(events).unwrap(), expected);
+}
