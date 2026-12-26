@@ -8,12 +8,13 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from '@playwright/test';
 
-const [executable, fixtureUrl, fixtureCa, count] = process.argv.slice(2);
+const [executable, fixtureUrl, fixtureCa, count, profileMode = 'persistent'] = process.argv.slice(2);
 const fixture = new URL(fixtureUrl);
 if (fixture.protocol !== 'postgres:' || fixture.password || !['localhost', '127.0.0.1'].includes(fixture.hostname)) {
   throw new Error('The benchmark expects a passwordless disposable PostgreSQL fixture on loopback.');
 }
-const migration = await readFile(new URL('../src-tauri/migrations/001_init.sql', import.meta.url), 'utf8');
+const migrations = await Promise.all(['001_init.sql', '002_workspace.sql'].map(name =>
+  readFile(new URL(`../src-tauri/migrations/${name}`, import.meta.url), 'utf8')));
 const profile = { id: randomUUID(), label: 'Benchmark PostgreSQL', host: fixture.hostname, port: Number(fixture.port || 5432), database: decodeURIComponent(fixture.pathname.slice(1)), user: decodeURIComponent(fixture.username), environment: 'local', saveHistory: false, tls: { mode: 'verifyFull', caPem: await readFile(fixtureCa, 'utf8') } };
 const sql = await readFile(new URL('../tests/fixtures/postgres/large-result.sql', import.meta.url), 'utf8');
 const thresholdsMs = { startup: 2500, firstRow: 300, scrolling: 25 };
@@ -39,21 +40,34 @@ async function connect(port, processState) {
   throw new Error('Could not attach to the Rowquill benchmark WebView');
 }
 
+async function waitForWebviewExit(port) {
+  const endpoint = `http://127.0.0.1:${port}/json/version`;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    await sleep(150);
+    if (!(await fetch(endpoint, { signal: AbortSignal.timeout(350) }).catch(() => null))) return;
+  }
+  throw new Error(`The previous benchmark WebView is still listening on port ${port}`);
+}
+
 function p95(values) {
   const sorted = [...values].sort((a, b) => a - b);
   return Math.round(sorted[Math.ceil(sorted.length * 0.95) - 1] * 10) / 10;
 }
 
-for (let iteration = 0; iteration < Number(count); iteration++) {
-  const workspace = await mkdtemp(join(temporaryRoot, 'rowquill-benchmark-'));
+async function runIteration(benchmarkRoot) {
+  const workspace = await mkdtemp(join(benchmarkRoot, 'run-'));
   const database = new DatabaseSync(join(workspace, 'workspace.sqlite'));
-  database.exec(migration);
-  database.prepare('INSERT INTO profiles (id, label, profile_json) VALUES (?, ?, ?)').run(profile.id, profile.label, JSON.stringify(profile));
-  database.close();
+  try {
+    for (const migration of migrations) database.exec(migration);
+    database.prepare('INSERT INTO profiles (id, label, profile_json) VALUES (?, ?, ?)').run(profile.id, profile.label, JSON.stringify(profile));
+  } finally {
+    database.close();
+  }
+  const webviewProfile = join(profileMode === 'fresh' ? workspace : benchmarkRoot, 'webview');
   const port = await freePort();
   const launch = Date.now();
   const app = spawn(executable, [], { windowsHide: true, stdio: 'inherit', env: {
-    ...process.env, ROWQUILL_ACCEPTANCE_WORKSPACE: workspace, WEBVIEW2_USER_DATA_FOLDER: join(workspace, 'webview'),
+    ...process.env, ROWQUILL_ACCEPTANCE_WORKSPACE: workspace, WEBVIEW2_USER_DATA_FOLDER: webviewProfile,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port}`,
   } });
   let browser;
@@ -89,15 +103,23 @@ for (let iteration = 0; iteration < Number(count); iteration++) {
       }
       return samples;
     });
-    samples.push({ startup, startupTiming, firstRow, frames });
+    return { startup, startupTiming, firstRow, frames };
   } finally {
     app.kill();
     await browser?.close().catch(() => {});
-    await sleep(300);
-    const target = await realpath(workspace);
-    if (dirname(target) === temporaryRoot && basename(target).startsWith('rowquill-benchmark-')) {
-      await rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(error => console.warn(`Could not remove test workspace ${target}: ${error.code}`));
-    }
+    await waitForWebviewExit(port);
+  }
+}
+
+const benchmarkRoot = await mkdtemp(join(temporaryRoot, 'rowquill-benchmark-'));
+try {
+  for (let iteration = 0; iteration < Number(count); iteration++) {
+    samples.push(await runIteration(benchmarkRoot));
+  }
+} finally {
+  const target = await realpath(benchmarkRoot);
+  if (dirname(target) === temporaryRoot && basename(target).startsWith('rowquill-benchmark-')) {
+    await rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(error => console.warn(`Could not remove test workspace ${target}: ${error.code}`));
   }
 }
 
@@ -107,5 +129,5 @@ const metrics = {
   scrolling: p95(samples.flatMap(sample => sample.frames)),
 };
 const passed = samples.length >= 20 && Object.keys(thresholdsMs).every(metric => metrics[metric] <= thresholdsMs[metric]);
-console.log(JSON.stringify({ p95Ms: metrics, thresholdsMs, passed, samples }, null, 2));
+console.log(JSON.stringify({ configuration: { webviewProfile: profileMode, newProcessPerSample: true }, p95Ms: metrics, thresholdsMs, passed, samples }, null, 2));
 if (!passed) process.exitCode = 1;

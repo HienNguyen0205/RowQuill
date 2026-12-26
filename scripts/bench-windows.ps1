@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$FixtureUrl,
     [Parameter(Mandatory)][string]$FixtureCa,
     [ValidateRange(1, 100)][int]$Iterations = 20,
+    [switch]$FreshWebViewProfile,
     [switch]$DisposableWorkspace
 )
 
@@ -24,5 +25,6 @@ $rowquillCpu = Get-CimInstance Win32_Processor
     iterations = $Iterations
 } | ConvertTo-Json -Compress
 
-& node (Join-Path $PSScriptRoot 'bench-windows.mjs') $rowquillExecutable $FixtureUrl (Resolve-Path -LiteralPath $FixtureCa).Path $Iterations
+$profileMode = if ($FreshWebViewProfile) { 'fresh' } else { 'persistent' }
+& node (Join-Path $PSScriptRoot 'bench-windows.mjs') $rowquillExecutable $FixtureUrl (Resolve-Path -LiteralPath $FixtureCa).Path $Iterations $profileMode
 exit $LASTEXITCODE
