@@ -1,0 +1,203 @@
+use crate::{error::AppError, query::QueryEvent};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    io::{self, BufWriter, Write},
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+#[derive(Default, Clone)]
+pub struct ResultData {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSpec {
+    pub run_id: String,
+    pub result_index: u32,
+    pub row_ids: Vec<usize>,
+    pub column_ids: Vec<usize>,
+    pub neutralize_formulas: bool,
+    pub null_marker: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExportReport {
+    pub rows: usize,
+}
+
+struct Capture {
+    run_id: String,
+    data: Arc<ResultData>,
+    finished: bool,
+}
+
+#[derive(Default)]
+pub struct ResultCache(Mutex<HashMap<(String, String), Capture>>);
+
+impl ResultCache {
+    fn captures(&self) -> MutexGuard<'_, HashMap<(String, String), Capture>> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn begin(&self, owner: &str, tab_id: &str, run_id: &str) {
+        self.captures().insert(
+            (owner.into(), tab_id.into()),
+            Capture {
+                run_id: run_id.into(),
+                data: Arc::default(),
+                finished: false,
+            },
+        );
+    }
+
+    pub fn observe(&self, owner: &str, tab_id: &str, run_id: &str, event: &QueryEvent) {
+        let mut captures = self.captures();
+        let Some(capture) = captures
+            .get_mut(&(owner.into(), tab_id.into()))
+            .filter(|capture| capture.run_id == run_id)
+        else {
+            return;
+        };
+        match event {
+            QueryEvent::ResultStarted { columns, .. } => {
+                Arc::make_mut(&mut capture.data).columns.clone_from(columns)
+            }
+            QueryEvent::Rows { rows, .. } => Arc::make_mut(&mut capture.data)
+                .rows
+                .extend_from_slice(rows),
+            QueryEvent::Finished { .. } => capture.finished = true,
+            QueryEvent::Message { .. } => (),
+        }
+    }
+
+    pub fn forget(&self, owner: &str, tab_id: &str, run_id: Option<&str>) {
+        let mut captures = self.captures();
+        let key = (owner.into(), tab_id.into());
+        if captures
+            .get(&key)
+            .is_some_and(|capture| run_id.is_none_or(|run| run == capture.run_id))
+        {
+            captures.remove(&key);
+        }
+    }
+
+    pub fn snapshot(&self, owner: &str, spec: &ExportSpec) -> Result<Arc<ResultData>, AppError> {
+        let captures = self.captures();
+        let capture = captures.iter().find_map(|((window, _), capture)| {
+            (window == owner
+                && capture.run_id == spec.run_id
+                && capture.finished
+                && !capture.data.columns.is_empty())
+            .then_some(capture)
+        });
+        let capture = capture.ok_or_else(|| {
+            AppError::new(
+                "result_unavailable",
+                "This result is no longer available to export. Run the statement again.",
+                true,
+            )
+        })?;
+        validate(&capture.data, spec)?;
+        Ok(capture.data.clone())
+    }
+}
+
+fn validate(data: &ResultData, spec: &ExportSpec) -> Result<(), AppError> {
+    let valid = spec.result_index == 0
+        && spec.null_marker.len() <= 256
+        && !spec.column_ids.is_empty()
+        && spec.row_ids.len() <= data.rows.len()
+        && spec.column_ids.len() <= data.columns.len()
+        && spec.row_ids.iter().all(|&row| row < data.rows.len())
+        && spec
+            .column_ids
+            .iter()
+            .all(|&column| column < data.columns.len())
+        && spec.row_ids.iter().collect::<HashSet<_>>().len() == spec.row_ids.len()
+        && spec.column_ids.iter().collect::<HashSet<_>>().len() == spec.column_ids.len();
+    if !valid {
+        return Err(AppError::new(
+            "export_selection",
+            "The rows or columns selected for export are no longer valid.",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+pub fn export_csv(
+    data: &ResultData,
+    spec: &ExportSpec,
+    path: Option<&Path>,
+) -> Result<Option<ExportReport>, AppError> {
+    let Some(path) = path else { return Ok(None) };
+    validate(data, spec)?;
+    write_csv(data, spec, path).map_err(|_| AppError::new("csv_write", "Could not save the CSV. Verify that the destination is writable and is not open in another app.", true))?;
+    Ok(Some(ExportReport {
+        rows: spec.row_ids.len(),
+    }))
+}
+
+fn write_csv(data: &ResultData, spec: &ExportSpec, path: &Path) -> io::Result<()> {
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    {
+        let mut output = BufWriter::new(temporary.as_file_mut());
+        write_row(
+            &mut output,
+            spec.column_ids
+                .iter()
+                .map(|&column| data.columns[column].as_str()),
+            spec.neutralize_formulas,
+        )?;
+        for &id in &spec.row_ids {
+            let row = &data.rows[id];
+            write_row(
+                &mut output,
+                spec.column_ids.iter().map(|&column| {
+                    row.get(column)
+                        .and_then(Option::as_deref)
+                        .unwrap_or(&spec.null_marker)
+                }),
+                spec.neutralize_formulas,
+            )?;
+        }
+        output.flush()?;
+    }
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|problem| problem.error)?;
+    Ok(())
+}
+
+fn write_row<'a>(
+    output: &mut impl Write,
+    fields: impl Iterator<Item = &'a str>,
+    neutralize: bool,
+) -> io::Result<()> {
+    for (index, value) in fields.enumerate() {
+        if index > 0 {
+            output.write_all(b",")?;
+        }
+        let prefix = neutralize
+            && (value.starts_with(['\t', '\r', '\n'])
+                || value.trim_start().starts_with(['=', '+', '-', '@']));
+        let quote = value.contains([',', '"', '\r', '\n']);
+        if quote {
+            output.write_all(b"\"")?;
+        }
+        if prefix {
+            output.write_all(b"'")?;
+        }
+        if quote {
+            output.write_all(value.replace('"', "\"\"").as_bytes())?;
+            output.write_all(b"\"")?;
+        } else {
+            output.write_all(value.as_bytes())?;
+        }
+    }
+    output.write_all(b"\r\n")
+}

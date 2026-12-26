@@ -6,7 +6,7 @@ edition = "2024"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tempfile"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog"]
 
 [[bin]]
 name = "rowquill"
@@ -14,7 +14,7 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [build-dependencies]
-tauri-build = { version = "2", optional = true }
+tauri-build = { version = "2", optional = true , features = [] }
 
 [dependencies]
 futures-util = "0.3"
@@ -24,9 +24,9 @@ rustls-native-certs = "0.8"
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", optional = true }
+tauri = { version = "2", optional = true , features = [] }
 tauri-plugin-dialog = { version = "2", optional = true }
-tempfile = { version = "3", optional = true }
+tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "fs"] }
 tokio-postgres = "0.7"
 tokio-postgres-rustls = "0.13"
@@ -35,6 +35,3 @@ zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", features = ["windows-native"] }
-
-[dev-dependencies]
-tempfile = "3"

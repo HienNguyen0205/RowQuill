@@ -7,6 +7,9 @@
     "core:default", "allow-app-info", "allow-list-profiles", "allow-save-profile",
     "allow-test-connection", "allow-resolve-statement", "allow-open-sql-file",
     "allow-save-sql-file", "allow-open-ca-file", "allow-open-session", "allow-close-session",
-    "allow-start-query", "allow-ack-rows", "allow-cancel-query"
+    "allow-start-query", "allow-ack-rows", "allow-cancel-query",
+    "allow-list-children", "allow-search-objects", "allow-preview-object",
+    "allow-export-result-csv", "allow-release-result", "allow-save-workspace", "allow-restore-workspace",
+    "allow-list-history", "allow-clear-history", "core:window:allow-destroy"
   ]
 }

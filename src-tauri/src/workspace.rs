@@ -1,0 +1,163 @@
+use crate::{
+    error::AppError,
+    profiles::ConnectionProfile,
+    sql_span::TextSelection,
+    storage::{self, sqlite_error},
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::Path,
+    sync::{Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSnapshot {
+    pub active_id: String,
+    pub tabs: Vec<Draft>,
+    pub layout: Layout,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Draft {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    pub saved_text: String,
+    pub connection_id: String,
+    pub selection: TextSelection,
+    pub eol: String,
+    pub path: Option<String>,
+    #[serde(default)]
+    pub preview: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Layout {
+    pub explorer_width: u32,
+    pub results_height: u32,
+    pub explorer_hidden: bool,
+    pub theme: String,
+    pub density: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryItem {
+    pub id: i64,
+    pub connection_id: String,
+    pub connection_label: String,
+    pub sql: String,
+    pub started_at: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPage {
+    pub items: Vec<HistoryItem>,
+    pub next_cursor: Option<i64>,
+}
+
+pub struct Workspace(Mutex<Connection>);
+
+fn invalid_workspace() -> AppError {
+    AppError::new(
+        "workspace",
+        "The workspace could not be saved or restored.",
+        true,
+    )
+}
+
+impl Workspace {
+    pub fn open(path: &Path) -> Result<Self, AppError> {
+        Ok(Self(Mutex::new(storage::open(path)?)))
+    }
+
+    fn db(&self) -> Result<MutexGuard<'_, Connection>, AppError> {
+        self.0.lock().map_err(|_| invalid_workspace())
+    }
+
+    pub fn save(&self, snapshot: &WorkspaceSnapshot) -> Result<(), AppError> {
+        if snapshot.tabs.is_empty() || !snapshot.tabs.iter().any(|tab| tab.id == snapshot.active_id)
+        {
+            return Err(invalid_workspace());
+        }
+        let serialized = serde_json::to_string(snapshot).map_err(|_| invalid_workspace())?;
+        self.db()?.execute("INSERT INTO workspace (singleton, snapshot) VALUES (1, ?1) ON CONFLICT(singleton) DO UPDATE SET snapshot = excluded.snapshot", [serialized]).map_err(sqlite_error)?;
+        Ok(())
+    }
+
+    pub fn restore(&self) -> Result<Option<WorkspaceSnapshot>, AppError> {
+        let text: Option<String> = self
+            .db()?
+            .query_row(
+                "SELECT snapshot FROM workspace WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite_error)?;
+        text.map(|text| serde_json::from_str(&text).map_err(|_| invalid_workspace()))
+            .transpose()
+    }
+
+    pub fn record(&self, profile: &ConnectionProfile, sql: &str) -> Result<(), AppError> {
+        if !profile.save_history {
+            return Ok(());
+        }
+        let started_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        self.db()?.execute("INSERT INTO query_history (connection_id, connection_label, sql, started_at) VALUES (?1, ?2, ?3, ?4)", params![profile.id, profile.label, sql, started_at]).map_err(sqlite_error)?;
+        Ok(())
+    }
+
+    pub fn history(
+        &self,
+        connection_id: Option<&str>,
+        cursor: Option<i64>,
+        query: &str,
+    ) -> Result<HistoryPage, AppError> {
+        let database = self.db()?;
+        let mut statement = database
+            .prepare(
+                "SELECT id, connection_id, connection_label, sql, started_at FROM query_history
+            WHERE (?1 IS NULL OR connection_id = ?1) AND (?2 IS NULL OR id < ?2)
+            AND (?3 = '' OR instr(lower(sql), lower(?3)) > 0) ORDER BY id DESC LIMIT 51",
+            )
+            .map_err(sqlite_error)?;
+        let mut items = statement
+            .query_map(params![connection_id, cursor, query.trim()], |row| {
+                Ok(HistoryItem {
+                    id: row.get(0)?,
+                    connection_id: row.get(1)?,
+                    connection_label: row.get(2)?,
+                    sql: row.get(3)?,
+                    started_at: row.get(4)?,
+                })
+            })
+            .map_err(sqlite_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sqlite_error)?;
+        let next_cursor = (items.len() > 50).then(|| {
+            items.truncate(50);
+            items[49].id
+        });
+        Ok(HistoryPage { items, next_cursor })
+    }
+
+    pub fn clear_history(&self, connection_id: Option<&str>) -> Result<(), AppError> {
+        self.db()?
+            .execute(
+                "DELETE FROM query_history WHERE (?1 IS NULL OR connection_id = ?1)",
+                [connection_id],
+            )
+            .map_err(sqlite_error)?;
+        Ok(())
+    }
+}

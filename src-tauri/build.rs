@@ -15,6 +15,15 @@ fn main() {
             "start_query",
             "ack_rows",
             "cancel_query",
+            "list_children",
+            "search_objects",
+            "preview_object",
+            "export_result_csv",
+            "release_result",
+            "save_workspace",
+            "restore_workspace",
+            "list_history",
+            "clear_history",
         ]),
     ))
     .expect("build Rowquill desktop permissions");

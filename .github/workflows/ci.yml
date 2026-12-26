@@ -16,10 +16,17 @@ jobs:
           components: rustfmt, clippy
       - run: npm ci
       - run: npm run check
-      - run: npm run build
+      - run: npx playwright install chromium
+      - run: npm run test:e2e
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test sql_span --test ipc_contract
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test sql_span --test ipc_contract --test export --test workspace
+      - run: npm run tauri build -- --bundles msi -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rowquill-windows-x64
+          path: src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
   postgres:
     runs-on: ubuntu-latest
     strategy:

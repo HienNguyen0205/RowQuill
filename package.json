@@ -9,9 +9,11 @@
     "test": "vitest run",
     "check": "tsc --noEmit && vitest run",
     "test:pg": "node scripts/test-pg.mjs",
+    "test:e2e": "playwright test",
     "tauri": "tauri"
   },
   "dependencies": {
+    "@tanstack/react-virtual": "^3.15.4",
     "@tauri-apps/api": "^2.8.0",
     "lucide-react": "^0.468.0",
     "monaco-editor": "^0.52.2",
@@ -19,6 +21,7 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tauri-apps/cli": "^2.8.0",
     "@testing-library/react": "^16.3.0",
     "@testing-library/user-event": "^14.6.1",

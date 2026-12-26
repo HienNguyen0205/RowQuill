@@ -13,6 +13,7 @@ fn rust_events_match_the_frontend_fixture() {
             result_index: 0,
             batch_seq: 0,
             rows: vec![vec![Some("9223372036854775807".into()), None]],
+            emitted_at_ms: None,
         },
         QueryEvent::Message {
             run_id: "fixture".into(),

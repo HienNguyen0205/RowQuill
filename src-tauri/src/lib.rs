@@ -1,4 +1,6 @@
+pub mod catalog;
 pub mod error;
+pub mod export;
 pub mod postgres;
 pub mod profiles;
 pub mod query;
@@ -6,6 +8,7 @@ pub mod secrets;
 pub mod session;
 pub mod sql_span;
 mod storage;
+pub mod workspace;
 
 #[cfg(feature = "desktop")]
 mod ipc;
@@ -18,7 +21,20 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let data = app.path().app_local_data_dir()?;
+            let data = match std::env::var_os("ROWQUILL_ACCEPTANCE_WORKSPACE") {
+                Some(path) => {
+                    let path = std::path::PathBuf::from(path);
+                    if !path.is_absolute() || !path.is_dir() {
+                        return Err(Box::new(error::AppError::new(
+                            "acceptance_workspace",
+                            "Choose an existing absolute directory for the acceptance workspace.",
+                            false,
+                        )));
+                    }
+                    path
+                }
+                None => app.path().app_local_data_dir()?,
+            };
             std::fs::create_dir_all(&data)?;
             #[cfg(windows)]
             let secrets = Arc::new(secrets::WindowsSecrets);
@@ -29,6 +45,9 @@ pub fn run() {
                 secrets,
             )?));
             app.manage(Arc::new(session::Sessions::default()));
+            app.manage(catalog::Catalog::default());
+            app.manage(workspace::Workspace::open(&data.join("workspace.sqlite"))?);
+            app.manage(Arc::new(export::ResultCache::default()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -45,6 +64,15 @@ pub fn run() {
             ipc::start_query,
             ipc::ack_rows,
             ipc::cancel_query,
+            ipc::list_children,
+            ipc::search_objects,
+            ipc::preview_object,
+            ipc::export_result_csv,
+            ipc::release_result,
+            ipc::save_workspace,
+            ipc::restore_workspace,
+            ipc::list_history,
+            ipc::clear_history,
         ])
         .run(tauri::generate_context!())
         .expect("run Rowquill desktop application");

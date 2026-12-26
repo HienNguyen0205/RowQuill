@@ -11,6 +11,8 @@ export interface ResultState {
   displayedRows?: number;
   truncated?: boolean;
   sessionClosed?: boolean;
+  batchSeq?: number;
+  firstBatchSentAt?: number;
 }
 
 export const emptyResult: ResultState = { status: 'idle', columns: [], rows: [], messages: [] };
@@ -18,7 +20,8 @@ export const emptyResult: ResultState = { status: 'idle', columns: [], rows: [],
 export function updateResult(result: ResultState, event: QueryEvent): ResultState {
   switch (event.type) {
     case 'resultStarted': return { ...result, columns: event.columns };
-    case 'rows': return { ...result, rows: [...result.rows, ...event.rows] };
+    case 'rows': return { ...result, rows: [...result.rows, ...event.rows], batchSeq: event.batchSeq,
+      firstBatchSentAt: result.firstBatchSentAt ?? event.emittedAtMs };
     case 'message': return { ...result, messages: [...result.messages.slice(-499), event.message] };
     case 'finished': return { ...result, status: event.status, error: event.error ?? undefined,
       elapsedMs: event.elapsedMs, truncated: event.truncated, displayedRows: event.displayedRows,

@@ -1,0 +1,93 @@
+import type { Page } from '@playwright/test';
+
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean } = {}) {
+  await page.addInitScript(({ large, empty }) => {
+    const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
+    const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
+    const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
+    const schema = { ...database, name: 'public', kind: 'schema', schema: 'public' };
+    const table = { ...schema, name: 'orders', kind: 'table' };
+    const column = { ...table, name: 'customer', kind: 'column', relation: 'orders', dataType: 'text' };
+    let generation = 0;
+    const loaded = new Set<string>();
+    let callbackId = 0;
+    let historyId = 0;
+    const callbacks = new Map<number, (payload: unknown) => void>();
+    const events = new Map<string, number>();
+    const pending = new Map<string, () => void>();
+    const exports: unknown[] = [];
+    const history: unknown[] = [];
+    const invocations: string[] = [];
+    let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : [example]));
+    const host = window as unknown as Record<string, unknown>;
+    host.isTauri = true;
+    host.__rowquillFixture = { exports, invocations, close: () => {
+      const id = events.get('tauri://close-requested');
+      return id === undefined ? undefined : callbacks.get(id)?.({ event: 'tauri://close-requested', id, payload: null });
+    } };
+    host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+    host.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
+      transformCallback(callback: (payload: unknown) => void) { const id = ++callbackId; callbacks.set(id, callback); return id; },
+      unregisterCallback(id: number) { callbacks.delete(id); },
+      async invoke(command: string, args: Record<string, unknown> = {}) {
+        invocations.push(command);
+        switch (command) {
+          case 'plugin:event|listen': events.set(String(args.event), Number(args.handler)); return Number(args.handler);
+          case 'plugin:event|unlisten': case 'plugin:window|destroy': return;
+          case 'list_profiles': return profiles;
+          case 'save_profile': profiles = [args.profile]; localStorage.setItem('rowquill.fixture.profiles', JSON.stringify(profiles)); return args.profile;
+          case 'test_connection': return { database: 'postgres', serverVersion: '16.16' };
+          case 'restore_workspace': return JSON.parse(localStorage.getItem('rowquill.fixture.workspace') ?? 'null');
+          case 'save_workspace': localStorage.setItem('rowquill.fixture.workspace', JSON.stringify(args.snapshot)); return;
+          case 'list_children': {
+            const parent = args.parent as typeof schema;
+            if (parent.kind === 'schema') loaded.add(parent.connectionId);
+            const children = parent.kind === 'database' ? [schema] : parent.kind === 'schema' ? [table] : [column];
+            return { parent, generation: ++generation, objects: children.map(object => ({ ...object, connectionId: parent.connectionId })) };
+          }
+          case 'search_objects': return (args.connectionIds as string[]).filter(id => loaded.has(id))
+            .flatMap(connectionId => [schema, table, column].map(object => ({ ...object, connectionId })))
+            .filter(object => `${object.schema} ${object.name}`.includes(String(args.query).toLowerCase()));
+          case 'preview_object': return 'SELECT *\nFROM "public"."orders"\nLIMIT 200;';
+          case 'resolve_statement': return { startUtf16: 0, endUtf16: String(args.text).length };
+          case 'open_session': return crypto.randomUUID();
+          case 'close_session': case 'release_result': case 'cancel_query': return;
+          case 'ack_rows': pending.get(String(args.runId))?.(); return;
+          case 'start_query': {
+            const { runId, sql } = args.request as { runId: string; sql: string };
+            const deliver = (args.channel as { onmessage: (message: unknown) => void }).onmessage;
+            const columns = large ? ['n', 'customer', ...Array.from({ length: 10 }, (_, index) => `column_${index + 3}`)] : ['n', 'customer'];
+            const count = large ? 10000 : 2;
+            let offset = 0;
+            let batchSeq = 0;
+            history.unshift({ id: ++historyId, connectionId: id, connectionLabel: example.label, sql, startedAt: Date.now() });
+            deliver({ type: 'resultStarted', runId, resultIndex: 0, columns });
+            function next() {
+              if (offset >= count) {
+                pending.delete(runId);
+                deliver({ type: 'finished', runId, status: 'succeeded', elapsedMs: 420, truncated: !!large, displayedRows: count, affectedRows: String(large ? 100000 : count), error: null, sessionClosed: false });
+                return;
+              }
+              const size = Math.min(offset === 0 ? 1 : 256, count - offset);
+              const rows = Array.from({ length: size }, (_, index) => {
+                const n = offset + index;
+                return [n === 0 ? '9223372036854775807' : String(n + 1), n === 0 ? 'Sài Gòn' : 'Đà Nẵng', ...columns.slice(2).map(name => `${name}:${n}`)];
+              });
+              offset += size;
+              deliver({ type: 'rows', runId, resultIndex: 0, batchSeq: batchSeq++, rows });
+            }
+            pending.set(runId, next);
+            window.setTimeout(next, 20);
+            return;
+          }
+          case 'list_history': return { items: history, nextCursor: null };
+          case 'clear_history': history.splice(0); return;
+          case 'export_result_csv': exports.push(args.spec); return { rows: (args.spec as { rowIds: number[] }).rowIds.length };
+          default: throw new Error(`Unexpected fixture command ${command}`);
+        }
+      },
+    };
+  }, options);
+  await page.goto('/');
+}

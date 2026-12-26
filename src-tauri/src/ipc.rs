@@ -1,4 +1,7 @@
+use crate::catalog::{Catalog, CatalogPage, ObjectRef};
+use crate::export::{self, ExportReport, ExportSpec, ResultCache};
 use crate::sql_span::{self, StatementSpan, TextSelection};
+use crate::workspace::{HistoryPage, Workspace, WorkspaceSnapshot};
 use crate::{
     error::AppError,
     postgres::connection,
@@ -44,6 +47,7 @@ pub(crate) fn list_profiles(
 #[tauri::command]
 pub(crate) fn save_profile(
     profiles: State<'_, Arc<Profiles>>,
+    catalog: State<'_, Catalog>,
     profile: ConnectionProfile,
     credential: CredentialInput,
 ) -> Result<ConnectionProfile, AppError> {
@@ -55,7 +59,46 @@ pub(crate) fn save_profile(
             remember,
         },
     };
-    profiles.save(profile, credential)
+    let saved = profiles.save(profile, credential)?;
+    catalog.clear(&saved.id);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub(crate) async fn list_children(
+    profiles: State<'_, Arc<Profiles>>,
+    catalog: State<'_, Catalog>,
+    parent: ObjectRef,
+    refresh: bool,
+) -> Result<CatalogPage, AppError> {
+    let profile = profiles.get(&parent.connection_id)?;
+    let password = profiles.password(&parent.connection_id)?;
+    catalog
+        .list_children(
+            &profile,
+            password.as_deref().map(String::as_str),
+            parent,
+            refresh,
+        )
+        .await
+}
+
+#[tauri::command]
+pub(crate) fn search_objects(
+    catalog: State<'_, Catalog>,
+    connection_ids: Vec<String>,
+    query: String,
+) -> Vec<ObjectRef> {
+    catalog.search(&connection_ids, &query)
+}
+
+#[tauri::command]
+pub(crate) fn preview_object(
+    profiles: State<'_, Arc<Profiles>>,
+    catalog: State<'_, Catalog>,
+    object: ObjectRef,
+) -> Result<String, AppError> {
+    catalog.preview_sql(&profiles.get(&object.connection_id)?, &object)
 }
 
 #[tauri::command]
@@ -142,6 +185,7 @@ pub(crate) fn resolve_statement(
 pub(crate) struct SqlFile {
     name: String,
     text: String,
+    path: String,
 }
 
 #[tauri::command]
@@ -153,6 +197,7 @@ pub(crate) async fn open_sql_file(app: AppHandle) -> Result<Option<SqlFile>, App
     Ok(Some(SqlFile {
         name: filename(&path),
         text: text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned(),
+        path: path.to_string_lossy().into_owned(),
     }))
 }
 
@@ -163,12 +208,18 @@ fn filename(path: &std::path::Path) -> String {
         .to_owned()
 }
 
+#[derive(Serialize)]
+pub(crate) struct SavedSqlFile {
+    name: String,
+    path: String,
+}
+
 #[tauri::command]
 pub(crate) async fn save_sql_file(
     app: AppHandle,
     name: String,
     text: String,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<SavedSqlFile>, AppError> {
     if text.len() > 8 * 1024 * 1024 {
         return Err(file_error("SQL files must be at most 8 MiB."));
     }
@@ -191,11 +242,15 @@ pub(crate) async fn save_sql_file(
         .into_path()
         .map_err(|_| file_error("Choose a local file."))?;
     let name = filename(&path);
+    let display_path = path.to_string_lossy().into_owned();
     tokio::task::spawn_blocking(move || write_sql_file(&path, &text))
         .await
         .map_err(|_| file_error("Rowquill could not save the selected file."))?
         .map_err(|_| file_error("Rowquill could not save the selected file."))?;
-    Ok(Some(name))
+    Ok(Some(SavedSqlFile {
+        name,
+        path: display_path,
+    }))
 }
 
 fn write_sql_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
@@ -214,14 +269,16 @@ pub(crate) async fn open_session(
     sessions: State<'_, Arc<Sessions>>,
     profiles: State<'_, Arc<Profiles>>,
     connection_id: String,
+    preview: Option<bool>,
 ) -> Result<String, AppError> {
     let profile = profiles.get(&connection_id)?;
     let password = profiles.password(&connection_id)?;
     sessions
-        .open(
+        .open_with_mode(
             window.label(),
             &profile,
             password.as_deref().map(String::as_str),
+            preview.unwrap_or_default(),
         )
         .await
 }
@@ -239,18 +296,137 @@ pub(crate) fn close_session(
 pub(crate) async fn start_query(
     window: WebviewWindow,
     sessions: State<'_, Arc<Sessions>>,
-    session_id: String,
-    run_id: String,
-    sql: String,
+    results: State<'_, Arc<ResultCache>>,
+    profiles: State<'_, Arc<Profiles>>,
+    workspace: State<'_, Workspace>,
+    request: QueryStart,
     channel: Channel<QueryEvent>,
 ) -> Result<(), AppError> {
-    sessions.inner().start(
+    let QueryStart {
+        session_id,
+        run_id,
+        tab_id,
+        sql,
+    } = request;
+    if uuid::Uuid::parse_str(&tab_id).is_err() || uuid::Uuid::parse_str(&run_id).is_err() {
+        return Err(AppError::new(
+            "invalid_run",
+            "Invalid console or query ID.",
+            false,
+        ));
+    }
+    let owner = window.label().to_owned();
+    let profile = profiles.get(&sessions.profile_id(&owner, &session_id)?)?;
+    let history_sql = profile.save_history.then(|| sql.clone());
+    let cache = results.inner().clone();
+    cache.begin(&owner, &tab_id, &run_id);
+    let (event_owner, event_tab, event_run, event_cache) =
+        (owner.clone(), tab_id.clone(), run_id.clone(), cache.clone());
+    let started = sessions.inner().start(
         window.label(),
         &session_id,
-        run_id,
+        run_id.clone(),
         sql,
-        Box::new(move |event| channel.send(event).is_ok()),
-    )
+        Box::new(move |event| {
+            event_cache.observe(&event_owner, &event_tab, &event_run, &event);
+            if channel.send(event).is_ok() {
+                true
+            } else {
+                event_cache.forget(&event_owner, &event_tab, Some(&event_run));
+                false
+            }
+        }),
+    );
+    if started.is_err() {
+        cache.forget(&owner, &tab_id, Some(&run_id));
+    } else if let Some(sql) = history_sql
+        && workspace.record(&profile, &sql).is_err()
+    {
+        eprintln!("Rowquill could not write query history.");
+    }
+    started
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QueryStart {
+    session_id: String,
+    run_id: String,
+    tab_id: String,
+    sql: String,
+}
+
+#[tauri::command]
+pub(crate) fn save_workspace(
+    workspace: State<'_, Workspace>,
+    snapshot: WorkspaceSnapshot,
+) -> Result<(), AppError> {
+    workspace.save(&snapshot)
+}
+
+#[tauri::command]
+pub(crate) fn restore_workspace(
+    workspace: State<'_, Workspace>,
+) -> Result<Option<WorkspaceSnapshot>, AppError> {
+    workspace.restore()
+}
+
+#[tauri::command]
+pub(crate) fn list_history(
+    workspace: State<'_, Workspace>,
+    connection_id: Option<String>,
+    cursor: Option<i64>,
+    query: String,
+) -> Result<HistoryPage, AppError> {
+    workspace.history(connection_id.as_deref(), cursor, &query)
+}
+
+#[tauri::command]
+pub(crate) fn clear_history(
+    workspace: State<'_, Workspace>,
+    connection_id: Option<String>,
+) -> Result<(), AppError> {
+    workspace.clear_history(connection_id.as_deref())
+}
+
+#[tauri::command]
+pub(crate) fn release_result(
+    window: WebviewWindow,
+    results: State<'_, Arc<ResultCache>>,
+    tab_id: String,
+) {
+    results.forget(window.label(), &tab_id, None);
+}
+
+#[tauri::command]
+pub(crate) async fn export_result_csv(
+    app: AppHandle,
+    window: WebviewWindow,
+    results: State<'_, Arc<ResultCache>>,
+    spec: ExportSpec,
+) -> Result<Option<ExportReport>, AppError> {
+    let data = results.snapshot(window.label(), &spec)?;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Export query results")
+        .set_file_name("query-results.csv")
+        .add_filter("CSV file", &["csv"])
+        .save_file(move |selected| {
+            let _ = send.send(selected);
+        });
+    let Some(selected) = receive
+        .await
+        .map_err(|_| file_error("The CSV file picker closed unexpectedly."))?
+    else {
+        return Ok(None);
+    };
+    let path = selected
+        .into_path()
+        .map_err(|_| file_error("Choose a local CSV file."))?;
+    tokio::task::spawn_blocking(move || export::export_csv(&data, &spec, Some(&path)))
+        .await
+        .map_err(|_| file_error("Could not write the CSV."))?
 }
 
 #[tauri::command]

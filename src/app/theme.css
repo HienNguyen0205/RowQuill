@@ -174,3 +174,47 @@ dialog.connection-dialog::backdrop { background: #080d16a0; }
 .table-no-rows { padding-inline: 12px; }
 .grid-footer { min-height: 28px; display: flex; align-items: center; justify-content: space-between; color: var(--muted); padding-inline: 10px; border-top: 1px solid var(--line); }
 .grid-footer button { min-height: 24px; }
+.explorer-heading h2 { flex: 1; }
+.explorer-heading { gap: 4px; position: sticky; top: 0; background: var(--panel); z-index: 3; }
+.tree-filter { display: flex; align-items: center; gap: 7px; margin: 9px 10px 6px; padding: 0 7px; min-height: 27px; color: var(--muted); border: 1px solid var(--line); border-radius: 5px; background: var(--editor); }
+.tree-filter input { width: 100%; min-width: 0; background: transparent; border: 0; }
+.database-tree { padding: 1px 5px 8px; }
+.tree-node { position: relative; }
+.tree-item { display: flex; align-items: center; gap: 6px; min-height: 29px; border-radius: 5px; padding-inline-end: 4px; color: var(--text); cursor: default; }
+.tree-item:hover { background: var(--hover); }
+.tree-item.tree-current, .tree-item:focus-visible { background: var(--accent-soft); }
+.tree-item:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.tree-source > .tree-label { font-weight: 650; }
+.tree-label { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; }
+.tree-label small { color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; }
+.tree-chevron { display: grid; place-items: center; padding: 0; width: 16px; flex: none; height: 23px; border: 0; background: transparent; color: var(--subtle); }
+.tree-chevron:disabled { cursor: default; }
+.object-icon { color: var(--subtle); }
+.object-icon.database, .object-icon.schema { color: var(--accent); }
+.object-icon.view { color: var(--warning); }
+.tree-menu { margin-left: auto; width: 23px; min-height: 23px; }
+.tree-feedback { font-size: 11px; margin: 6px 10px; color: var(--muted); }
+.tree-feedback.notice-error { color: var(--danger); }
+.tree-popup { position: absolute; inset-inline-end: 4px; top: 100%; z-index: 4; display: grid; padding: 4px; border: 1px solid var(--line); border-radius: 6px; box-shadow: var(--modal-shadow); background: var(--panel); }
+.tree-popup button { display: flex; align-items: center; gap: 7px; padding: 6px; border: 0; border-radius: 4px; background: transparent; text-align: left; }
+.tree-popup button:hover, .tree-popup button:focus-visible { background: var(--hover); }
+.finder-scope { display: flex; justify-content: space-between; padding: 7px 11px; font-size: 11px; color: var(--muted); align-items: center; }
+.finder-scope select { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; max-width: 200px; }
+.finder-match { display: flex; align-items: center; gap: 8px; font-family: var(--mono); }
+.object-finder[open] { position: fixed; margin: auto; }
+.object-finder::backdrop { background: #080d16a0; }
+.object-finder [aria-selected='true'] { background: var(--accent-soft); }
+.preview-label { color: var(--accent); font-size: 11px; white-space: nowrap; }
+.workspace-loading { height: 100dvh; display: grid; place-items: center; color: var(--muted); }
+.restored-tab { color: var(--subtle); }
+.history-controls { display: flex; gap: 8px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.history-controls .grid-filter { flex: 1; }
+.history-list { list-style: none; padding: 5px; margin: 0; max-height: 47vh; overflow-y: auto; }
+.history-item { width: 100%; background: transparent; padding: 8px 11px; border: 0; border-radius: 6px; text-align: start; }
+.history-item:hover, .history-item:focus-visible { background: var(--hover); }
+.history-item > span { display: flex; align-items: baseline; justify-content: space-between; gap: 7px; }
+.history-item code { display: block; margin-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px var(--mono); }
+.history-item time, .history-message { color: var(--muted); font-size: 11px; }
+.history-message, .history-confirm { padding: 8px 16px; }
+.history-confirm { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
+.history-confirm span { margin-inline-end: auto; }

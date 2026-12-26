@@ -1,0 +1,201 @@
+import { ChevronDown, ChevronRight, Columns3, Copy, Database, Eye, Folder, LoaderCircle, MoreHorizontal, Plus, RefreshCw, Search, Table2 } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import * as ipc from '../../ipc/client';
+import { errorMessage, type CatalogPage, type ConnectionProfile, type ObjectRef } from '../../ipc/contracts';
+import { databaseRef, isInScope, objectKey, qualifiedName, withCatalogPage } from './objectSearch';
+
+interface NodeState { object: ObjectRef; page?: CatalogPage; expanded: boolean; error?: string; request?: number }
+interface VisibleNode { object: ObjectRef; key: string; level: number; parent?: string; title: string; profile: ConnectionProfile }
+interface Props {
+  profiles: ConnectionProfile[]; activeId?: string; searchOpen: boolean;
+  onCloseSearch: () => void; onOpenSearch: () => void;
+  onAdd: () => void; onEdit: (profile: ConnectionProfile) => void;
+  onActivate: (connectionId: string) => void; onPreview: (object: ObjectRef) => void;
+}
+
+const icons = { database: Database, schema: Folder, table: Table2, view: Eye, column: Columns3 };
+const canPreview = (object: ObjectRef) => object.kind === 'table' || object.kind === 'view';
+const groupName = (profile: ConnectionProfile) => profile.group || 'Saved connections';
+
+export function Explorer(props: Props) {
+  const [nodes, setNodes] = useState<Record<string, NodeState>>({});
+  const [current, setCurrent] = useState('');
+  const [menu, setMenu] = useState('');
+  const [notice, setNotice] = useState('');
+  const [filter, setFilter] = useState('');
+  const sequence = useRef(0);
+  const tree = useRef<HTMLDivElement>(null);
+  const rows = useMemo(() => {
+    const flat: VisibleNode[] = [];
+    for (const profile of [...props.profiles].sort((a, b) => groupName(a).localeCompare(groupName(b)) || a.label.localeCompare(b.label))) {
+      function push(object: ObjectRef, level: number, parent?: string) {
+        const key = objectKey(object);
+        flat.push({ object, key, level, parent, title: level === 1 ? profile.label : object.name, profile });
+        if (nodes[key]?.expanded) nodes[key].page?.objects.forEach(child => push(child, level + 1, key));
+      }
+      push(databaseRef(profile), 1);
+    }
+    const needle = filter.trim().toLowerCase();
+    if (!needle) return flat;
+    const visible = new Set<string>();
+    const byKey = new Map(flat.map(row => [row.key, row]));
+    for (const row of flat) {
+      if (`${row.title} ${qualifiedName(row.object)}`.toLowerCase().includes(needle)) {
+        let match: VisibleNode | undefined = row;
+        while (match) { visible.add(match.key); match = match.parent ? byKey.get(match.parent) : undefined; }
+      }
+    }
+    return flat.filter(row => visible.has(row.key));
+  }, [nodes, props.profiles, filter]);
+
+  function load(object: ObjectRef, refresh = false) {
+    const key = objectKey(object);
+    const request = ++sequence.current;
+    setNodes(all => {
+      const copy = refresh ? Object.fromEntries(Object.entries(all).filter(([, entry]) => !isInScope(object, entry.object))) : { ...all };
+      copy[key] = { ...all[key], object, expanded: true, request, error: undefined, page: refresh ? undefined : all[key]?.page };
+      return copy;
+    });
+    void ipc.listChildren(object, refresh).then(page => setNodes(all => {
+      const previous = all[key];
+      return previous?.request === request ? { ...all, [key]: { ...previous, request: undefined, page: withCatalogPage(previous.page, page) } } : all;
+    })).catch(error => setNodes(all => {
+      const previous = all[key];
+      return previous?.request === request ? { ...all, [key]: { ...previous, request: undefined, error: errorMessage(error) } } : all;
+    }));
+  }
+
+  function toggle(object: ObjectRef) {
+    if (object.kind === 'column') return;
+    const key = objectKey(object);
+    const state = nodes[key];
+    if (state?.expanded || state?.page) {
+      setNodes(all => ({ ...all, [key]: { ...all[key], expanded: !all[key].expanded } }));
+    } else load(object);
+  }
+
+  function focus(key: string) {
+    setCurrent(key);
+    const element = [...(tree.current?.querySelectorAll<HTMLElement>('[data-tree-key]') ?? [])].find(item => item.dataset.treeKey === key);
+    element?.focus();
+  }
+
+  function activate(row: VisibleNode) {
+    if (canPreview(row.object)) props.onPreview(row.object);
+    else {
+      if (row.level === 1) props.onActivate(row.profile.id);
+      toggle(row.object);
+    }
+  }
+
+  function keyDown(event: KeyboardEvent<HTMLDivElement>, row: VisibleNode, index: number) {
+    const key = event.key;
+    if (key === 'Escape' && menu) { event.preventDefault(); setMenu(''); focus(row.key); return; }
+    if (key === 'ContextMenu' || (event.shiftKey && key === 'F10')) { event.preventDefault(); setMenu(row.key); return; }
+    if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End', 'Enter', ' '].includes(key)) return;
+    event.preventDefault();
+    if (key === 'Enter') { activate(row); return; }
+    if (key === ' ') { toggle(row.object); return; }
+    if (key === 'ArrowRight') {
+      if (!nodes[row.key]?.expanded) toggle(row.object);
+      else if (rows[index + 1]?.parent === row.key) focus(rows[index + 1].key);
+      return;
+    }
+    if (key === 'ArrowLeft') {
+      if (nodes[row.key]?.expanded) toggle(row.object);
+      else if (row.parent) focus(row.parent);
+      return;
+    }
+    const next = key === 'Home' ? 0 : key === 'End' ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, index + (key === 'ArrowUp' ? -1 : 1)));
+    if (rows[next]) focus(rows[next].key);
+  }
+
+  function copy(object: ObjectRef) {
+    void navigator.clipboard.writeText(qualifiedName(object)).then(() => setNotice('Qualified name copied.')).catch(error => setNotice(errorMessage(error)));
+  }
+
+  const roving = rows.some(row => row.key === current) ? current : rows[0]?.key;
+  return <>
+    <div className="explorer-heading"><h2>Database explorer</h2><button className="icon-button" onClick={props.onOpenSearch} disabled={!props.profiles.length} aria-label="Find database object" title="Find database object (Ctrl+P)"><Search size={15} /></button><button className="icon-button" onClick={props.onAdd} disabled={!ipc.desktopAvailable} aria-label="New connection" title="New connection"><Plus size={16} /></button></div>
+    {props.profiles.length ? <>
+      <div className="tree-filter"><Search size={13} /><input value={filter} onChange={event => setFilter(event.target.value)} aria-label="Filter expanded tree" placeholder="Filter expanded tree" /></div>
+      <div className="database-tree" ref={tree} role="tree" aria-label="Database objects">
+        {rows.map((row, index) => {
+          const node = nodes[row.key]; const Icon = icons[row.object.kind];
+          const showGroup = row.level === 1 && props.profiles.some(profile => profile.group) && (index === 0 || groupName(rows[index - 1].profile) !== groupName(row.profile));
+          return <Fragment key={row.key}>
+            {showGroup && <div aria-hidden="true" className="tree-feedback">{groupName(row.profile)}</div>}
+            <div className="tree-node">
+            <div className={`tree-item${row.key === current ? ' tree-current' : ''}${row.level === 1 && row.profile.id === props.activeId ? ' tree-source' : ''}`} role="treeitem" aria-level={row.level} aria-selected={row.key === roving} aria-expanded={row.object.kind === 'column' ? undefined : !!node?.expanded} tabIndex={row.key === roving ? 0 : -1} data-tree-key={row.key}
+              aria-label={row.title} title={row.level === 1 ? `${row.object.database} · ${row.profile.host}` : qualifiedName(row.object)} style={{ paddingInlineStart: 7 + (row.level - 1) * 15 }}
+              onFocus={() => setCurrent(row.key)} onKeyDown={event => keyDown(event, row, index)} onDoubleClick={() => { if (canPreview(row.object)) props.onPreview(row.object); }} onContextMenu={event => { event.preventDefault(); focus(row.key); setMenu(row.key); }}>
+              <button type="button" tabIndex={-1} aria-hidden="true" className="tree-chevron" disabled={row.object.kind === 'column'} onClick={() => { focus(row.key); toggle(row.object); }}>{row.object.kind !== 'column' && (node?.expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}</button>
+              <Icon size={15} className={`object-icon ${row.object.kind}`} />
+              <span className="tree-label" onClick={() => { focus(row.key); if (row.level === 1) { props.onActivate(row.profile.id); if (!node?.expanded) toggle(row.object); } }}>
+                {row.title}{row.level === 1 && <small>{row.object.database}</small>}{row.object.dataType && <small>{row.object.dataType}</small>}
+              </span>
+              {node?.request && <LoaderCircle size={12} className="spin" aria-label="Loading objects" />}
+              <button className="icon-button tree-menu" type="button" tabIndex={-1} aria-label={`Actions for ${row.title}`} onClick={() => setMenu(menu === row.key ? '' : row.key)}><MoreHorizontal size={15} /></button>
+            </div>
+            {menu === row.key && <div className="tree-popup" role="group" aria-label={`Actions for ${row.title}`} onKeyDown={event => { if (event.key === 'Escape') { setMenu(''); focus(row.key); } }}>
+              {canPreview(row.object) && <button autoFocus onClick={() => { props.onPreview(row.object); setMenu(''); }}>Open data preview</button>}
+              <button autoFocus={!canPreview(row.object)} onClick={() => { copy(row.object); setMenu(''); focus(row.key); }}><Copy size={13} />Copy qualified name</button>
+              {row.object.kind !== 'column' && <button onClick={() => { load(row.object, true); setMenu(''); focus(row.key); }}><RefreshCw size={13} />Refresh</button>}
+              {row.level === 1 && <button onClick={() => { props.onEdit(row.profile); setMenu(''); }}>Edit connection</button>}
+            </div>}
+            {node?.expanded && node.error && <div className="tree-feedback notice-error" role="alert">{node.error} <button className="quiet-button" onClick={() => load(row.object, true)}>Retry</button></div>}
+            {node?.expanded && node.page?.objects.length === 0 && <div className="tree-feedback">No visible objects</div>}
+            </div>
+          </Fragment>;
+        })}
+      </div>
+      {!rows.length && <p className="tree-feedback">No matches in the expanded tree.</p>}
+    </> : <div className="source-empty"><span className="section-icon"><Database size={19} /></span><h3>No connections yet</h3><p>{ipc.desktopAvailable ? 'Add a PostgreSQL connection to browse its schemas.' : 'Open the desktop app to connect to PostgreSQL.'}</p><button className="quiet-button" disabled={!ipc.desktopAvailable} onClick={props.onAdd}><Plus size={14} />New connection</button></div>}
+    {notice && <p className="tree-feedback" role="status">{notice}</p>}
+    {props.searchOpen && <ObjectFinder profiles={props.profiles} activeId={props.activeId} onClose={props.onCloseSearch} onPick={object => {
+      if (canPreview(object)) props.onPreview(object);
+      else if (object.kind === 'column') copy(object);
+      else {
+        const profile = props.profiles.find(item => item.id === object.connectionId);
+        if (profile) { setFilter(''); load(databaseRef(profile)); load(object); setCurrent(objectKey(object)); }
+      }
+      props.onCloseSearch();
+    }} />}
+  </>;
+}
+
+function ObjectFinder({ profiles, activeId, onClose, onPick }: { profiles: ConnectionProfile[]; activeId?: string; onClose: () => void; onPick: (object: ObjectRef) => void }) {
+  const [query, setQuery] = useState('');
+  const [scope, setScope] = useState(activeId ?? '');
+  const [items, setItems] = useState<ObjectRef[]>([]);
+  const [current, setCurrent] = useState(0);
+  const [error, setError] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  const previous = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    previous.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const element = dialog.current;
+    if (element?.showModal) element.showModal(); else element?.setAttribute('open', '');
+    element?.querySelector('input')?.focus();
+    return () => { element?.close?.(); previous.current?.focus(); };
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    const token = window.setTimeout(() => void ipc.searchObjects(scope ? [scope] : profiles.map(profile => profile.id), query).then(found => {
+      if (alive) { setItems(found); setCurrent(0); setError(''); }
+    }).catch(reason => { if (alive) setError(errorMessage(reason)); }), 80);
+    return () => { alive = false; window.clearTimeout(token); };
+  }, [query, scope, profiles]);
+  useEffect(() => { dialog.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }); }, [current]);
+  return <dialog className="palette object-finder" ref={dialog} aria-label="Find database object" onCancel={event => { event.preventDefault(); onClose(); }}>
+    <div className="palette-search"><Search size={16} /><input aria-label="Search database objects" value={query} placeholder="Find schema, table, view or column" onChange={event => { setQuery(event.target.value); setItems([]); }} onKeyDown={event => {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setCurrent(index => Math.max(0, Math.min(items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))); }
+      if (event.key === 'Enter' && items[current]) { event.preventDefault(); onPick(items[current]); }
+    }} /><button className="quiet-button" onClick={onClose}>Close <kbd>Esc</kbd></button></div>
+    <div className="finder-scope"><span>Loaded catalog only</span><select aria-label="Search connection" value={scope} onChange={event => { setScope(event.target.value); setItems([]); }}><option value="">All connections</option>{profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.label}</option>)}</select></div>
+    <div className="palette-list" role="listbox" aria-label="Matching database objects">
+      {!items.length && <p>{error || 'No matches. Expand a schema to make its objects searchable.'}</p>}
+      {items.map((object, index) => { const Icon = icons[object.kind]; return <button key={objectKey(object)} className="palette-action" role="option" aria-selected={index === current} onClick={() => onPick(object)}><span className="finder-match"><Icon size={15} />{qualifiedName(object)}</span><small>{profiles.find(profile => profile.id === object.connectionId)?.label} · {object.kind}</small></button>; })}
+    </div>
+  </dialog>;
+}

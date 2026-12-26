@@ -2,9 +2,11 @@ import { useEffect, useRef } from 'react';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
 import 'monaco-editor/esm/vs/editor/contrib/find/browser/findController';
 import 'monaco-editor/esm/vs/editor/contrib/hover/browser/hoverContribution';
+import 'monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController';
 import 'monaco-editor/esm/vs/basic-languages/sql/sql.contribution';
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import type { StatementSpan, TextSelection } from '../../ipc/contracts';
+import { registerCompletion } from './completion';
 
 const environment = globalThis as typeof globalThis & { MonacoEnvironment?: { getWorker: () => Worker } };
 environment.MonacoEnvironment = { getWorker: () => new EditorWorker() };
@@ -26,7 +28,9 @@ interface Props {
   tabId: string;
   tabIds: readonly string[];
   text: string;
+  selection: TextSelection;
   theme: 'light' | 'dark';
+  connectionId?: string;
   span?: StatementSpan;
   issue?: { offset: number; message: string };
   onEdit: (id: string, text: string) => void;
@@ -54,6 +58,7 @@ export default function SqlEditor(props: Props) {
     editor.current = widget;
     decorations.current = widget.createDecorationsCollection();
     const subscriptions = [
+      registerCompletion(monaco, () => callbacks.current.connectionId),
       widget.onDidChangeModelContent(() => {
         if (activeId.current) callbacks.current.onEdit(activeId.current, widget.getValue());
       }),
@@ -91,12 +96,19 @@ export default function SqlEditor(props: Props) {
       }
       activeId.current = props.tabId;
       widget.setModel(next.model);
+      if (!performance.getEntriesByName('rowquill.editorReady').length) performance.mark('rowquill.editorReady');
       if (next.view) widget.restoreViewState(next.view);
+      else {
+        const anchor = next.model.getPositionAt(props.selection.anchorUtf16);
+        const focus = next.model.getPositionAt(props.selection.focusUtf16);
+        widget.setSelection(monaco.Selection.fromPositions(anchor, focus));
+        widget.revealPositionInCenterIfOutsideViewport(focus);
+      }
     }
     for (const [id, entry] of models.current) {
       if (!props.tabIds.includes(id)) { entry.model.dispose(); models.current.delete(id); }
     }
-  }, [props.tabId, props.tabIds, props.text]);
+  }, [props.tabId, props.tabIds, props.text, props.selection]);
 
   useEffect(() => { monaco.editor.setTheme(`rowquill-${props.theme}`); }, [props.theme]);
   useEffect(() => {

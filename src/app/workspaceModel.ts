@@ -1,0 +1,32 @@
+import type { WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/contracts';
+
+export const defaultLayout: WorkspaceLayout = { explorerWidth: 260, resultsHeight: 265, explorerHidden: false, theme: 'dark', density: 'normal' };
+
+export function draftOf(tab: WorkspaceDraft): WorkspaceDraft {
+  const { id, title, connectionId, savedText, text, eol, selection, path, preview } = tab;
+  return { id, title, connectionId, savedText, text, eol, selection, path, preview };
+}
+
+export function sameWorkspace(a: WorkspaceSnapshot | undefined, b: WorkspaceSnapshot) {
+  return a?.activeId === b.activeId && a.tabs.length === b.tabs.length &&
+    Object.entries(b.layout).every(([key, value]) => a.layout[key as keyof WorkspaceLayout] === value) &&
+    b.tabs.every((right, index) => {
+      const left = a.tabs[index];
+      return left.id === right.id && left.title === right.title && left.connectionId === right.connectionId &&
+        left.text === right.text && left.savedText === right.savedText && left.path === right.path && left.eol === right.eol && left.preview === right.preview &&
+        left.selection.anchorUtf16 === right.selection.anchorUtf16 && left.selection.focusUtf16 === right.selection.focusUtf16;
+    });
+}
+
+export function workspaceWriter(save: (snapshot: WorkspaceSnapshot) => Promise<void>) {
+  let tail = Promise.resolve();
+  return (snapshot: WorkspaceSnapshot) => {
+    tail = tail.catch(() => {}).then(() => save(snapshot));
+    return tail;
+  };
+}
+
+export function normalizeLayout(layout: WorkspaceLayout): WorkspaceLayout {
+  return { ...defaultLayout, ...layout, explorerWidth: Math.max(200, Math.min(400, layout.explorerWidth)),
+    resultsHeight: Math.max(155, Math.min(480, layout.resultsHeight)) };
+}

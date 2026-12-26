@@ -1,0 +1,40 @@
+.result-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.grid-tools { display: flex; align-items: center; gap: 7px; padding: 5px 9px; border-bottom: 1px solid var(--line); background: var(--panel-low); }
+.grid-filter { display: flex; align-items: center; gap: 6px; min-width: 100px; width: 230px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--editor); color: var(--muted); }
+.grid-filter input { width: 100%; min-width: 0; border: 0; background: transparent; }
+.grid-tools select, .export-fields input:not([type='checkbox']) { background: var(--editor); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; }
+.grid-actions { margin-inline-start: auto; display: flex; align-items: center; gap: 6px; }
+.grid-column-tools { position: relative; }
+.grid-columns { position: absolute; z-index: 5; top: 100%; inset-inline-start: 0; display: grid; min-width: 150px; max-width: 280px; max-height: 210px; overflow: auto; padding: 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); box-shadow: var(--modal-shadow); }
+.grid-columns label { padding: 4px; }
+.grid-columns input, .export-fields input[type='checkbox'] { accent-color: var(--accent); }
+.grid-body { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; }
+.grid-viewport { position: relative; flex: 1; overflow: auto; min-width: 0; font: 12px var(--mono); outline-offset: -2px; }
+.grid-viewport:focus-visible { outline: 1px solid var(--accent); }
+.grid-canvas { position: relative; min-width: 100%; }
+.grid-header { height: 32px; position: sticky; top: 0; z-index: 2; background: var(--panel); color: var(--muted); }
+.grid-column, .grid-cell, .grid-number { height: 100%; display: flex; align-items: center; border: 0; border-bottom: 1px solid var(--line); border-inline-end: 1px solid var(--line); white-space: nowrap; padding: 0 9px; text-align: start; overflow: hidden; }
+.grid-column, .grid-cell { position: absolute; top: 0; }
+.grid-column { justify-content: space-between; gap: 5px; background: var(--panel); color: var(--text); }
+.grid-column:hover { background: var(--hover); }
+.grid-column span { overflow: hidden; text-overflow: ellipsis; }
+.grid-row { position: absolute; top: 0; width: 100%; }
+.grid-row:hover .grid-cell:not(.grid-selected) { background: var(--hover); }
+.grid-cell { display: block; text-overflow: ellipsis; align-content: center; cursor: cell; }
+.grid-cell.numeric-cell { text-align: end; font-variant-numeric: tabular-nums; }
+.grid-cell.null-cell { color: var(--muted); font-style: italic; }
+.grid-number { position: sticky; left: 0; justify-content: flex-end; color: var(--muted); z-index: 1; background: var(--panel); }
+.grid-selected { background: var(--accent-soft); }
+.grid-active { box-shadow: inset 0 0 0 1px var(--accent); }
+.grid-footer { gap: 10px; padding-inline: 9px; min-height: 24px; font-size: 11px; }
+.grid-error { margin: 2px 8px; }
+.cell-inspector { display: flex; flex-direction: column; min-height: 0; width: min(320px, 36%); border-inline-start: 1px solid var(--line); background: var(--panel); }
+.cell-inspector header { display: flex; align-items: center; gap: 3px; padding: 6px; border-bottom: 1px solid var(--line); }
+.cell-inspector header div { flex: 1; overflow: hidden; }
+.cell-inspector header strong, .cell-inspector header small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.cell-inspector small { color: var(--muted); }
+.cell-inspector:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.cell-inspector pre { flex: 1; overflow: auto; margin: 0; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px var(--mono); }
+.export-fields { display: grid; gap: 10px; padding: 14px 18px; }
+.export-fields p { margin-block: 0; }
+@media (max-width: 1120px) { .cell-inspector { position: absolute; z-index: 4; inset-block: 0; inset-inline-end: 0; width: min(310px, 65%); box-shadow: var(--modal-shadow); } }

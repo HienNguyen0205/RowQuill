@@ -1,0 +1,38 @@
+import { expect, test } from '@playwright/test';
+import { mountFixture } from './mvpFixture';
+
+test('connect_browse_run_export_restore', async ({ page }) => {
+  await mountFixture(page, { empty: true });
+  await expect(page.getByRole('heading', { name: 'Database explorer' })).toBeVisible();
+  await page.keyboard.press('Control+Shift+n');
+  const connection = page.getByRole('dialog', { name: 'New connection' });
+  await expect(connection).toBeVisible();
+  await connection.getByRole('button', { name: 'Test connection' }).press('Enter');
+  await expect(connection.getByText(/PostgreSQL 16/)).toBeVisible();
+  await connection.getByRole('button', { name: 'Save connection' }).press('Enter');
+  const database = page.getByRole('treeitem', { name: 'Local PostgreSQL' });
+  await database.press('ArrowRight');
+  const schema = page.getByRole('treeitem', { name: 'public' });
+  await expect(schema).toBeVisible();
+  await schema.press('ArrowRight');
+  const table = page.getByRole('treeitem', { name: 'orders' });
+  await expect(table).toBeVisible();
+  await table.press('Enter');
+  await expect(page.getByRole('tab', { name: 'orders' })).toBeVisible();
+  await expect(page.getByRole('gridcell', { name: 'Sài Gòn' })).toBeVisible();
+  await page.getByRole('button', { name: 'Export CSV' }).press('Enter');
+  await page.getByRole('button', { name: 'Choose file…' }).press('Enter');
+  await expect(page.getByText('2 rows exported')).toBeVisible();
+  await page.keyboard.press('Control+p');
+  await page.getByRole('textbox', { name: 'Search database objects' }).fill('orders');
+  await expect(page.getByRole('option', { name: /orders/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+Alt+h');
+  await expect(page.getByRole('dialog', { name: 'Query history' })).toContainText('LIMIT 200;');
+  await page.keyboard.press('Escape');
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('rowquill.fixture.workspace'))).toContain('LIMIT 200;');
+  await page.reload();
+  await expect(page.getByRole('tab', { name: /orders/ })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'SQL editor' })).toContainText('LIMIT');
+  await expect(page.getByText(/No active session/)).toBeVisible();
+});

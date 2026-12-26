@@ -1,5 +1,6 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
-import type { AppInfo, ConnectionProfile, ConnectionTest, CredentialChange, QueryEvent, RunId, SessionId, SqlFile, StatementSpan, TextSelection } from './contracts';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
 
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
@@ -9,12 +10,22 @@ export const saveProfile = (profile: ConnectionProfile, credential: CredentialCh
 export const testConnection = (profile: ConnectionProfile, password?: string) =>
   invoke<ConnectionTest>('test_connection', { profile, password });
 export const openCaFile = () => invoke<string | null>('open_ca_file');
+export const listChildren = (parent: ObjectRef, refresh = false) => invoke<CatalogPage>('list_children', { parent, refresh });
+export const searchObjects = (connectionIds: string[], query: string) => invoke<ObjectRef[]>('search_objects', { connectionIds, query });
+export const previewObject = (object: ObjectRef) => invoke<string>('preview_object', { object });
 export const resolveStatement = (text: string, selection: TextSelection) => invoke<StatementSpan>('resolve_statement', { text, selection });
 export const openSqlFile = () => invoke<SqlFile | null>('open_sql_file');
-export const saveSqlFile = (name: string, text: string) => invoke<string | null>('save_sql_file', { name, text });
-export const openSession = (connectionId: string) => invoke<SessionId>('open_session', { connectionId });
+export const saveSqlFile = (name: string, text: string) => invoke<SavedSqlFile | null>('save_sql_file', { name, text });
+export const openSession = (connectionId: string, preview = false) => invoke<SessionId>('open_session', { connectionId, preview });
 export const closeSession = (sessionId: SessionId) => invoke<void>('close_session', { sessionId });
 export const cancelQuery = (runId: RunId) => invoke<void>('cancel_query', { runId });
 export const ackRows = (runId: RunId, batchSeq: number) => invoke<void>('ack_rows', { runId, batchSeq });
-export const startQuery = (sessionId: SessionId, runId: RunId, sql: string, onEvent: (event: QueryEvent) => void) =>
-  invoke<void>('start_query', { sessionId, runId, sql, channel: new Channel<QueryEvent>(onEvent) });
+export const startQuery = (sessionId: SessionId, runId: RunId, tabId: string, sql: string, onEvent: (event: QueryEvent) => void) =>
+  invoke<void>('start_query', { request: { sessionId, runId, tabId, sql }, channel: new Channel<QueryEvent>(onEvent) });
+export const releaseResult = (tabId: string) => invoke<void>('release_result', { tabId });
+export const exportResult = (spec: ExportSpec) => invoke<ExportReport | null>('export_result_csv', { spec });
+export const restoreWorkspace = () => invoke<WorkspaceSnapshot | null>('restore_workspace');
+export const saveWorkspace = (snapshot: WorkspaceSnapshot) => invoke<void>('save_workspace', { snapshot });
+export const onWindowClose = (handler: (event: { preventDefault(): void }) => Promise<void>) => getCurrentWindow().onCloseRequested(handler);
+export const listHistory = (connectionId?: string, cursor?: number, query = '') => invoke<HistoryPage>('list_history', { connectionId, cursor, query });
+export const clearHistory = (connectionId?: string) => invoke<void>('clear_history', { connectionId });

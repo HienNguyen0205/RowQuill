@@ -1,4 +1,6 @@
 export const strings = {
+  findObject: 'Find database object',
+  history: 'Open query history',
   brand: 'Rowquill', workspace: 'SQL workspace', connections: 'Connections', editor: 'SQL editor',
   results: 'Query results', palette: 'Command palette', search: 'Search commands',
   noCommands: 'No matching commands', run: 'Run statement', stop: 'Cancel query',

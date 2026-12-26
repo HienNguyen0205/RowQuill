@@ -50,6 +50,8 @@ pub enum QueryEvent {
         result_index: u32,
         batch_seq: u32,
         rows: Vec<Vec<Option<String>>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        emitted_at_ms: Option<u64>,
     },
     Message {
         run_id: String,
@@ -147,6 +149,12 @@ impl Run {
             result_index: 0,
             batch_seq: sequence,
             rows,
+            emitted_at_ms: (sequence == 0).then(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64
+            }),
         })
     }
 }

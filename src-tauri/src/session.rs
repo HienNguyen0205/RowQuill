@@ -22,6 +22,7 @@ struct Registry {
 
 struct Session {
     owner: String,
+    profile_id: String,
     connection: Arc<PgConnection>,
     active: Option<String>,
 }
@@ -45,12 +46,41 @@ impl Sessions {
         profile: &ConnectionProfile,
         password: Option<&str>,
     ) -> Result<String, AppError> {
+        self.open_with_mode(owner, profile, password, false).await
+    }
+
+    pub async fn open_with_mode(
+        &self,
+        owner: &str,
+        profile: &ConnectionProfile,
+        password: Option<&str>,
+        preview: bool,
+    ) -> Result<String, AppError> {
         let connection = Arc::new(connect(profile, password).await?);
+        if preview {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                connection
+                    .client
+                    .batch_execute("SET default_transaction_read_only = on"),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| {
+                AppError::new(
+                    "preview_session",
+                    "Could not start a read-only preview session.",
+                    true,
+                )
+            })?;
+        }
         let id = Uuid::new_v4().to_string();
         self.registry().sessions.insert(
             id.clone(),
             Session {
                 owner: owner.into(),
+                profile_id: profile.id.clone(),
                 connection,
                 active: None,
             },
@@ -129,6 +159,15 @@ impl Sessions {
         {
             run.ack(sequence);
         }
+    }
+
+    pub fn profile_id(&self, owner: &str, session_id: &str) -> Result<String, AppError> {
+        self.registry()
+            .sessions
+            .get(session_id)
+            .filter(|session| session.owner == owner)
+            .map(|session| session.profile_id.clone())
+            .ok_or_else(session_missing)
     }
 
     pub fn cancel(&self, owner: &str, run_id: &str) -> Result<(), AppError> {
