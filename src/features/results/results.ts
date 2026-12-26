@@ -13,15 +13,25 @@ export interface ResultState {
   sessionClosed?: boolean;
   batchSeq?: number;
   firstBatchSentAt?: number;
+  sets?: Record<number, ResultSet>;
 }
+
+interface ResultSet { columns: string[]; rows: Row[]; affectedRows?: string; firstBatchSentAt?: number }
 
 export const emptyResult: ResultState = { status: 'idle', columns: [], rows: [], messages: [] };
 
 export function updateResult(result: ResultState, event: QueryEvent): ResultState {
   switch (event.type) {
-    case 'resultStarted': return { ...result, columns: event.columns };
-    case 'rows': return { ...result, rows: [...result.rows, ...event.rows], batchSeq: event.batchSeq,
-      firstBatchSentAt: result.firstBatchSentAt ?? event.emittedAtMs };
+    case 'resultStarted':
+    case 'rows':
+    case 'resultCompleted': {
+      const current = result.sets?.[event.resultIndex] ?? { columns: [], rows: [] };
+      const next = event.type === 'resultStarted' ? { ...current, columns: event.columns }
+        : event.type === 'rows' ? { ...current, rows: [...current.rows, ...event.rows], firstBatchSentAt: current.firstBatchSentAt ?? event.emittedAtMs }
+          : { ...current, affectedRows: event.affectedRows };
+      return { ...result, ...(event.resultIndex === 0 ? next : {}), sets: { ...result.sets, [event.resultIndex]: next },
+        batchSeq: event.type === 'rows' ? event.batchSeq : result.batchSeq };
+    }
     case 'message': return { ...result, messages: [...result.messages.slice(-499), event.message] };
     case 'finished': return { ...result, status: event.status, error: event.error ?? undefined,
       elapsedMs: event.elapsedMs, truncated: event.truncated, displayedRows: event.displayedRows,

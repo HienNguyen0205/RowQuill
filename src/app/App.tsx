@@ -3,13 +3,15 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 're
 import { ConnectionDialog } from '../features/connections/ConnectionDialog';
 import { connectionRequiresReconnect, environmentLabels } from '../features/connections/connections';
 import { exportSqlText, importSqlText } from '../features/editor/sqlText';
+import { sessionLabels, TransactionControls } from '../features/editor/TransactionControls';
+import { ExplainConfirmation } from '../features/explain/ExplainPanel';
 import { Explorer } from '../features/explorer/Explorer';
 import { HistoryPanel } from '../features/history/HistoryPanel';
 import { ResultsPreview } from '../features/results/ResultsPreview';
 import { TableTab } from '../features/table/TableTab';
 import { emptyResult, updateResult, type ResultState } from '../features/results/results';
 import * as ipc from '../ipc/client';
-import { errorMessage, type AppError, type ConnectionProfile, type HistoryItem, type ObjectRef, type QueryEvent, type StatementSpan, type TextSelection, type WorkspaceDraft, type WorkspaceSnapshot } from '../ipc/contracts';
+import { errorMessage, type AppError, type ConnectionProfile, type ExplainMode, type ExplainPlan, type HistoryItem, type ObjectRef, type QueryEvent, type QueryMode, type SessionStatus, type StatementSpan, type TextSelection, type TransactionAction, type WorkspaceDraft, type WorkspaceSnapshot } from '../ipc/contracts';
 import { ActionRegistry } from './actions';
 import { WorkspaceShell } from './Shell';
 import { strings } from './strings';
@@ -26,6 +28,9 @@ interface ConsoleTab extends WorkspaceDraft {
   issue?: { offset: number; message: string };
   preview?: boolean;
   restored?: boolean;
+  status?: SessionStatus;
+  plan?: ExplainPlan;
+  runningTool?: boolean;
 }
 
 interface ActiveRun { id: string; started: boolean; cancelled: boolean; closed?: boolean }
@@ -47,6 +52,7 @@ export function App() {
   const [ready, setReady] = useState(!ipc.desktopAvailable);
   const [notice, setNotice] = useState('');
   const [dirtyTables, setDirtyTables] = useState<string[]>([]);
+  const [explainConfirm, setExplainConfirm] = useState<{ tab: ConsoleTab; sql: string }>();
   const [highlight, setHighlight] = useState<{ tabId: string; span: StatementSpan }>();
   const tabCounter = useRef(1);
   const sessions = useRef(new Map<string, string>());
@@ -57,6 +63,7 @@ export function App() {
   const canPersist = useRef(true);
   const tableEdits = useRef(new Set<string>());
   const tableWrites = useRef(new Set<string>());
+  const sessionTools = useRef(new Set<string>());
   const writeWorkspace = useRef(workspaceWriter(ipc.saveWorkspace));
   const tab = tabs.find(item => item.id === activeId) ?? tabs[0];
   const profile = profiles.find(item => item.id === tab.connectionId);
@@ -81,7 +88,7 @@ export function App() {
     }).catch(error => { if (active) { canPersist.current = false; setNotice(errorMessage(error)); } })
       .finally(() => { if (active) setReady(true); });
     const listener = ipc.onWindowClose(async event => {
-      if (tableWrites.current.size) { event.preventDefault(); setNotice('Wait for table transactions to finish before closing.'); return; }
+      if (tableWrites.current.size || sessionTools.current.size) { event.preventDefault(); setNotice('Wait for active transactions or SQL tools to finish before closing.'); return; }
       if (tableEdits.current.size && !window.confirm('Close Rowquill and discard unapplied table changes?')) { event.preventDefault(); return; }
       window.clearTimeout(workspaceTimer.current);
       try { if (canPersist.current && latestSnapshot.current) await writeWorkspace.current(latestSnapshot.current); }
@@ -142,9 +149,11 @@ export function App() {
     const current = sessions.current.get(id);
     sessions.current.delete(id);
     if (current) void ipc.closeSession(current).catch(error => setNotice(errorMessage(error)));
+    changeTab(id, item => ({ ...item, status: undefined }));
   }
 
   function closeTab(closing: ConsoleTab) {
+    if (sessionTools.current.has(closing.id)) { setNotice('Wait for the console tool to finish.'); return; }
     if (tableWrites.current.has(closing.id)) { setNotice('Wait for the table transaction to finish.'); return; }
     if (tableEdits.current.has(closing.id) && !window.confirm(`Close ${closing.title} and discard unapplied table changes?`)) return;
     if (closing.text !== closing.savedText && !window.confirm(`Close ${closing.title} and discard unsaved changes?`)) return;
@@ -162,20 +171,20 @@ export function App() {
   }
 
   function assignConnection(connectionId: string) {
-    if (connectionId === tab.connectionId || tab.preview || tab.table || runs.current.has(tab.id)) return;
+    if (connectionId === tab.connectionId || tab.preview || tab.table || runs.current.has(tab.id) || sessionTools.current.has(tab.id)) return;
     forgetSession(tab.id);
     changeTab(tab.id, item => ({ ...item, connectionId }));
   }
 
-  async function runStatement(requested = tab) {
+  async function runStatement(requested = tab, mode: QueryMode = 'statement') {
     const profile = profiles.find(item => item.id === requested.connectionId);
-    if (!ipc.desktopAvailable || !profile || !requested.text.trim() || runs.current.has(requested.id)) return;
+    if (!ipc.desktopAvailable || !profile || requested.table || !requested.text.trim() || runs.current.has(requested.id) || sessionTools.current.has(requested.id)) return;
     const context: ActiveRun = { id: crypto.randomUUID(), started: false, cancelled: false };
     const snapshot = { ...requested };
     const source = `${profile.label} / ${profile.database}`;
     if (snapshot.resultId) acknowledgements.current.delete(snapshot.resultId);
     runs.current.set(snapshot.id, context);
-    changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, resultId: context.id, resultSource: source, issue: undefined }));
+    changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, resultId: context.id, resultSource: source, issue: undefined, plan: undefined }));
 
     function handle(event: QueryEvent, span: StatementSpan) {
       if (event.runId !== context.id || runs.current.get(snapshot.id) !== context) return;
@@ -187,14 +196,14 @@ export function App() {
         if (item.resultId !== event.runId) return item;
         const result = updateResult(item.result, event);
         const offset = event.type === 'finished' ? event.error?.sqlPosition : undefined;
-        return { ...item, result, issue: offset !== undefined && snapshot.text === item.text
+        return { ...item, result, status: event.type === 'finished' ? event.sessionStatus ?? (event.sessionClosed ? 'disconnected' : 'idle') : item.status, issue: offset !== undefined && snapshot.text === item.text
           ? { offset: span.startUtf16 + offset, message: result.error!.message } : item.issue };
       });
     }
 
     function abandoned() { return runs.current.get(snapshot.id) !== context || context.cancelled; }
     try {
-      const span = await ipc.resolveStatement(snapshot.text, snapshot.selection);
+      const span = mode === 'script' ? { startUtf16: 0, endUtf16: snapshot.text.length } : await ipc.resolveStatement(snapshot.text, snapshot.selection);
       if (abandoned()) return;
       let session = sessions.current.get(snapshot.id);
       if (!session) {
@@ -203,7 +212,7 @@ export function App() {
         sessions.current.set(snapshot.id, session);
       }
       context.started = true;
-      await ipc.startQuery(session, context.id, snapshot.id, snapshot.text.slice(span.startUtf16, span.endUtf16), event => handle(event, span));
+      await ipc.startQuery(session, context.id, snapshot.id, snapshot.text.slice(span.startUtf16, span.endUtf16), event => handle(event, span), mode);
       if (context.closed) { await ipc.releaseResult(snapshot.id); return; }
       if (context.cancelled && runs.current.get(snapshot.id) === context) await ipc.cancelQuery(context.id);
     } catch (error) {
@@ -218,6 +227,69 @@ export function App() {
         changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'cancelled' } }));
       }
     }
+  }
+
+  async function consoleTool(requested: ConsoleTab, useSession: (sessionId: string) => Promise<void>) {
+    if (!requested.connectionId || runs.current.has(requested.id) || sessionTools.current.has(requested.id)) return;
+    sessionTools.current.add(requested.id);
+    changeTab(requested.id, item => ({ ...item, runningTool: true }));
+    setNotice('');
+    try {
+      let sessionId = sessions.current.get(requested.id);
+      if (!sessionId) {
+        sessionId = await ipc.openSession(requested.connectionId, requested.preview);
+        sessions.current.set(requested.id, sessionId);
+      }
+      await useSession(sessionId);
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && ['session_closed', 'explain_timeout', 'explain_connection'].includes(String(error.code))) {
+        forgetSession(requested.id);
+        changeTab(requested.id, item => ({ ...item, status: 'disconnected' }));
+      }
+      setNotice(errorMessage(error));
+    } finally {
+      sessionTools.current.delete(requested.id);
+      changeTab(requested.id, item => ({ ...item, runningTool: false }));
+    }
+  }
+
+  async function transaction(action: TransactionAction) {
+    const requested = tab;
+    let confirmed = false;
+    if (action === 'commit' && requested.status === 'unknown') {
+      if (!window.confirm('The transaction state could not be verified. Send COMMIT to PostgreSQL?')) return;
+      confirmed = true;
+    }
+    await consoleTool(requested, async sessionId => {
+      let outcome;
+      try { outcome = await ipc.transactionAction(sessionId, action, confirmed); }
+      catch (error) {
+        if (action !== 'commit' || !(error && typeof error === 'object' && 'code' in error && error.code === 'transaction_unknown')) throw error;
+        changeTab(requested.id, item => ({ ...item, status: 'unknown' }));
+        if (!window.confirm('The transaction state could not be verified. Send COMMIT to PostgreSQL?')) return;
+        outcome = await ipc.transactionAction(sessionId, action, true);
+      }
+      if (outcome.sessionClosed) sessions.current.delete(requested.id);
+      changeTab(requested.id, item => ({ ...item, status: outcome.status }));
+      if (outcome.error) setNotice(outcome.error.message);
+    });
+  }
+
+  function executeExplain(requested: ConsoleTab, sql: string, mode: ExplainMode, confirmed = false) {
+    void consoleTool(requested, async sessionId => {
+      const plan = await ipc.explainQuery(sessionId, sql, mode, confirmed);
+      changeTab(requested.id, item => ({ ...item, plan, status: plan.sessionStatus }));
+    });
+  }
+
+  async function prepareExplain(mode: ExplainMode) {
+    try {
+      const requested = tab;
+      const span = await ipc.resolveStatement(requested.text, requested.selection);
+      const sql = requested.text.slice(span.startUtf16, span.endUtf16);
+      if (mode === 'analyze') setExplainConfirm({ tab: requested, sql });
+      else executeExplain(requested, sql, mode);
+    } catch (error) { setNotice(errorMessage(error)); }
   }
 
   async function openPreview(object: ObjectRef) {
@@ -268,7 +340,7 @@ export function App() {
   async function saveConnection(connection: ConnectionProfile, credential: Parameters<typeof ipc.saveProfile>[1]) {
     const previous = form?.profile;
     const reconnect = previous && (connectionRequiresReconnect(previous, connection) || credential.kind !== 'keep');
-    if (reconnect && tabs.some(item => item.connectionId === connection.id && runs.current.has(item.id))) {
+    if (reconnect && tabs.some(item => item.connectionId === connection.id && (runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id)))) {
       throw new Error('Wait for queries on this connection to finish before changing its connection settings.');
     }
     const saved = await ipc.saveProfile(connection, credential);
@@ -285,11 +357,14 @@ export function App() {
     }
   }
 
-  const busy = tab.result.status === 'running' || tab.result.status === 'cancelling';
+  const busy = tab.result.status === 'running' || tab.result.status === 'cancelling' || !!tab.runningTool;
   const runReason = tab.table ? 'Open a SQL console to run a statement.' : !ipc.desktopAvailable ? 'Available in the Rowquill desktop app.' : !profile ? strings.connectFirst
     : busy ? strings.runInProgress : !tab.text.trim() ? strings.statementFirst : '';
   const actions = new ActionRegistry();
   actions.register({ id: 'run', labelKey: 'run', shortcut: 'Ctrl+Enter', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void runStatement() });
+  actions.register({ id: 'run-script', labelKey: 'runScript', shortcut: 'Ctrl+Shift+Enter', isEnabled: () => !runReason && !tab.preview, disabledReason: () => runReason || 'Open a regular SQL console to run a script.', run: () => void runStatement(tab, 'script') });
+  actions.register({ id: 'explain', labelKey: 'explain', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void prepareExplain('plan') });
+  actions.register({ id: 'analyze', labelKey: 'analyze', isEnabled: () => !runReason && !tab.preview, disabledReason: () => runReason, run: () => void prepareExplain('analyze') });
   actions.register({ id: 'stop', labelKey: 'stop', shortcut: 'Ctrl+Shift+F2', isEnabled: () => tab.result.status === 'running', disabledReason: () => strings.noRun, run: cancelStatement });
   actions.register({ id: 'console', labelKey: 'newConsole', shortcut: 'Ctrl+T', isEnabled: () => true, run: () => createConsole() });
   actions.register({ id: 'connection', labelKey: 'newConnection', shortcut: 'Ctrl+Shift+N', isEnabled: () => ipc.desktopAvailable, run: () => setForm({ profile: null }) });
@@ -326,21 +401,26 @@ export function App() {
         <button className="icon-button close-tab" aria-label={`Close ${item.title}`} title={`Close ${item.title}`} onClick={() => closeTab(item)}><X size={13} /></button>
       </div>)}</div><button className="icon-button add-tab" aria-label={strings.newConsole} title={`${strings.newConsole} (Ctrl+T)`} onClick={() => createConsole()}><Plus size={16} /></button></div>}
       toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (Ctrl+Enter)`} disabled={!!runReason} onClick={() => void runStatement()}><Play size={14} fill="currentColor" />Run <kbd>Ctrl Enter</kbd></button><button className="icon-button stop-button" aria-label={strings.stop} title={`${strings.stop} (Ctrl+Shift+F2)`} disabled={tab.result.status !== 'running'} onClick={cancelStatement}><Square size={14} /></button>
-        <div className="run-divider" /><Database size={15} className="toolbar-db" /><select className="profile-select" aria-label="Console connection" value={tab.connectionId} disabled={busy || !profiles.length || tab.preview} onChange={event => assignConnection(event.target.value)}><option value="">Select connection</option>{profiles.map(item => <option key={item.id} value={item.id}>{item.label} / {item.database}</option>)}</select>{tab.preview && <span className="preview-label">Read-only preview</span>}<div className="run-spacer" />
+        <div className="run-divider" /><Database size={15} className="toolbar-db" /><select className="profile-select" aria-label="Console connection" value={tab.connectionId} disabled={busy || !profiles.length || tab.preview} onChange={event => assignConnection(event.target.value)}><option value="">Select connection</option>{profiles.map(item => <option key={item.id} value={item.id}>{item.label} / {item.database}</option>)}</select>{tab.preview && <span className="preview-label">Read-only preview</span>}
+        {!tab.preview && <TransactionControls status={tab.status ?? 'disconnected'} disabled={!profile || busy} onAction={action => void transaction(action)} />}
+        <details className="sql-tools-menu"><summary>SQL tools</summary><div className="sql-tools-popover"><button disabled={!!runReason || tab.preview} onClick={() => void runStatement(tab, 'script')}>Run entire script <kbd>Ctrl Shift Enter</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>Explain</button><button disabled={!!runReason || tab.preview} onClick={() => void prepareExplain('analyze')}>Explain analyze…</button></div></details><div className="run-spacer" />
         <button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.openFile} title={`${strings.openFile} (Ctrl+O)`} onClick={() => void openFile()}><FolderOpen size={17} /></button><button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.saveFile} title={`${strings.saveFile} (Ctrl+S)`} onClick={() => void saveFile()}><Save size={16} /></button></div>}
         {notice && <div className="workspace-notice" role="alert"><CircleAlert size={15} />{notice}<button className="icon-button" aria-label="Dismiss notice" onClick={() => setNotice('')}><X size={14} /></button></div>}</>}
       editor={<Suspense fallback={<div className="editor-loading">Loading SQL editor…</div>}><SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} connectionId={profile?.id}
         span={highlight?.tabId === tab.id ? highlight.span : undefined} issue={tab.issue} selection={tab.selection}
         onEdit={(id, text) => changeTab(id, item => ({ ...item, text, issue: undefined, restored: false }))}
         onSelection={(id, selection) => changeTab(id, item => ({ ...item, selection }))} /></Suspense>}
-      results={<ResultsPreview key={`${tab.id}:${tab.resultId ?? ''}`} result={tab.result} source={tab.resultSource} runId={tab.resultId} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
+      results={<ResultsPreview key={`${tab.id}:${tab.resultId ?? ''}`} result={tab.result} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
       dataActive={!!tab.table} dataTabs={tabs.filter(item => item.table).map(item => <div key={item.id} className="data-tab-panel" tabIndex={-1} hidden={item.id !== tab.id} onFocus={event => {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
       }}><TableTab object={item.table!} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} locked={profiles.find(value => value.id === item.connectionId)?.gridReadOnly}
         onDirty={dirty => markTableDirty(item.id, dirty)} onApplying={pending => { if (pending) tableWrites.current.add(item.id); else tableWrites.current.delete(item.id); }} /></div>)}
-      status={<><span><span className={`connection-dot ${sessions.current.has(tab.id) ? 'local' : 'unassigned'}`} />{sessions.current.has(tab.id) ? 'Session open' : 'No active session'}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>PostgreSQL <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> Switch panel</span></>}
+      status={<><span><span className={`connection-dot ${sessions.current.has(tab.id) ? 'local' : 'unassigned'}`} />{tab.status === 'unknown' ? sessionLabels.unknown : sessions.current.has(tab.id) ? sessionLabels[tab.status ?? 'idle'] : 'No active session'}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>PostgreSQL <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> Switch panel</span></>}
     />
     {form && <ConnectionDialog profile={form.profile} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} />}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
+    {explainConfirm && <ExplainConfirmation sql={explainConfirm.sql} onCancel={() => setExplainConfirm(undefined)} onConfirm={() => {
+      executeExplain(explainConfirm.tab, explainConfirm.sql, 'analyze', true); setExplainConfirm(undefined);
+    }} />}
   </>;
 }

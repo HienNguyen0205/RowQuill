@@ -55,6 +55,16 @@ export interface HistoryPage { items: HistoryItem[]; nextCursor: number | null }
 export type RunId = string;
 export type SessionId = string;
 export type RunStatus = 'succeeded' | 'failed' | 'cancelled' | 'disconnected';
+export type QueryMode = 'statement' | 'script';
+export type SessionStatus = 'idle' | 'inTransaction' | 'failedTransaction' | 'unknown' | 'disconnected';
+export type TransactionAction = 'begin' | 'commit' | 'rollback';
+export interface TransactionReport { status: SessionStatus; error: AppError | null; sessionClosed: boolean }
+export type ExplainMode = 'plan' | 'analyze';
+export interface PlanNode {
+  nodeType: string; relationName?: string | null; indexName?: string | null; startupCost?: number | null; totalCost?: number | null;
+  planRows?: number | null; actualRows?: number | null; actualTotalTime?: number | null; actualLoops?: number | null; children: PlanNode[];
+}
+export interface ExplainPlan { root: PlanNode; analyzed: boolean; planningTime?: number | null; executionTime?: number | null; sessionStatus: SessionStatus }
 export type Row = (string | null)[];
 export interface ExportSpec { runId: RunId; resultIndex: number; rowIds: number[]; columnIds: number[]; neutralizeFormulas: boolean; nullMarker: string }
 export interface ExportReport { rows: number }
@@ -62,8 +72,9 @@ export type QueryEvent =
   | { type: 'resultStarted'; runId: RunId; resultIndex: number; columns: string[] }
   | { type: 'rows'; runId: RunId; resultIndex: number; batchSeq: number; rows: Row[]; emittedAtMs?: number }
   | { type: 'message'; runId: RunId; message: string }
+  | { type: 'resultCompleted'; runId: RunId; resultIndex: number; affectedRows: string }
   | { type: 'finished'; runId: RunId; status: RunStatus; elapsedMs: number; truncated: boolean;
-      displayedRows: number; affectedRows: string | null; error: AppError | null; sessionClosed: boolean };
+      displayedRows: number; affectedRows: string | null; error: AppError | null; sessionClosed: boolean; sessionStatus?: SessionStatus };
 
 export function errorMessage(error: unknown): string {
   if (typeof error === 'string') return error;

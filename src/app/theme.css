@@ -54,6 +54,23 @@ kbd { font: 11px var(--mono); padding: 3px 5px; border: 1px solid var(--line); b
 .console-area { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
 .sql-workspace, .table-workspace, .data-tab-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .sql-workspace[hidden], .table-workspace[hidden], .data-tab-panel[hidden] { display: none; }
+.sql-tools-menu { position: relative; flex: none; }
+.sql-tools-menu summary { display: flex; gap: 5px; align-items: center; cursor: pointer; color: var(--muted); padding: 6px 7px; border: 1px solid var(--line); border-radius: 5px; list-style: none; }
+.sql-tools-menu summary:focus-visible, .plan-node summary:focus-visible { outline: 2px solid var(--accent); }
+.sql-tools-popover { position: absolute; z-index: 9; inset-inline-end: 0; top: calc(100% + 4px); min-width: 170px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: var(--modal-shadow); }
+.sql-tools-popover button { display: flex; gap: 8px; align-items: center; justify-content: space-between; width: 100%; text-align: start; white-space: nowrap; padding: 6px 8px; border: 0; background: transparent; border-radius: 4px; }
+.sql-tools-popover button:hover:enabled { background: var(--hover); }
+.result-set-picker { align-self: center; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
+.plan-panel { padding: 8px 12px; overflow: auto; min-height: 0; flex: 1; }
+.plan-panel > header, .plan-node summary { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.plan-panel > header { color: var(--accent); margin-bottom: 8px; }
+.plan-node { padding: 3px 6px 3px 10px; border-inline-start: 1px solid var(--line); }
+.plan-node summary { cursor: pointer; padding: 4px; border-radius: 4px; list-style: none; }
+.plan-node summary::before { content: '▸'; color: var(--accent); }
+.plan-node[open] > summary::before { content: '▾'; }
+.plan-node summary:hover { background: var(--hover); }
+.plan-node summary span, .plan-panel header span { font: 12px var(--mono); color: var(--muted); }
+.plan-sql { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px var(--mono); }
 .editor-panel { background: var(--editor); min-height: 110px; flex: 1; position: relative; }
 .results-panel { flex: 0 1 var(--results-height); min-height: 155px; overflow: hidden; background: var(--panel-low); }
 .splitter { background: var(--line); touch-action: none; z-index: 1; }

@@ -28,6 +28,7 @@ fn rust_events_match_the_frontend_fixture() {
             affected_rows: Some("1".into()),
             error: None,
             session_closed: false,
+            session_status: None,
         },
     ];
     let expected: serde_json::Value =

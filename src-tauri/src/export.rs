@@ -31,7 +31,7 @@ pub struct ExportReport {
 
 struct Capture {
     run_id: String,
-    data: Arc<ResultData>,
+    results: HashMap<u32, Arc<ResultData>>,
     finished: bool,
 }
 
@@ -48,7 +48,7 @@ impl ResultCache {
             (owner.into(), tab_id.into()),
             Capture {
                 run_id: run_id.into(),
-                data: Arc::default(),
+                results: HashMap::new(),
                 finished: false,
             },
         );
@@ -63,14 +63,20 @@ impl ResultCache {
             return;
         };
         match event {
-            QueryEvent::ResultStarted { columns, .. } => {
-                Arc::make_mut(&mut capture.data).columns.clone_from(columns)
-            }
-            QueryEvent::Rows { rows, .. } => Arc::make_mut(&mut capture.data)
+            QueryEvent::ResultStarted {
+                columns,
+                result_index,
+                ..
+            } => Arc::make_mut(capture.results.entry(*result_index).or_default())
+                .columns
+                .clone_from(columns),
+            QueryEvent::Rows {
+                rows, result_index, ..
+            } => Arc::make_mut(capture.results.entry(*result_index).or_default())
                 .rows
                 .extend_from_slice(rows),
             QueryEvent::Finished { .. } => capture.finished = true,
-            QueryEvent::Message { .. } => (),
+            QueryEvent::Message { .. } | QueryEvent::ResultCompleted { .. } => (),
         }
     }
 
@@ -87,28 +93,30 @@ impl ResultCache {
 
     pub fn snapshot(&self, owner: &str, spec: &ExportSpec) -> Result<Arc<ResultData>, AppError> {
         let captures = self.captures();
-        let capture = captures.iter().find_map(|((window, _), capture)| {
-            (window == owner
-                && capture.run_id == spec.run_id
-                && capture.finished
-                && !capture.data.columns.is_empty())
-            .then_some(capture)
+        let data = captures.iter().find_map(|((window, _), capture)| {
+            if window == owner && capture.run_id == spec.run_id && capture.finished {
+                capture
+                    .results
+                    .get(&spec.result_index)
+                    .filter(|data| !data.columns.is_empty())
+            } else {
+                None
+            }
         });
-        let capture = capture.ok_or_else(|| {
+        let data = data.ok_or_else(|| {
             AppError::new(
                 "result_unavailable",
                 "This result is no longer available to export. Run the statement again.",
                 true,
             )
         })?;
-        validate(&capture.data, spec)?;
-        Ok(capture.data.clone())
+        validate(data, spec)?;
+        Ok(data.clone())
     }
 }
 
 fn validate(data: &ResultData, spec: &ExportSpec) -> Result<(), AppError> {
-    let valid = spec.result_index == 0
-        && spec.null_marker.len() <= 256
+    let valid = spec.null_marker.len() <= 256
         && !spec.column_ids.is_empty()
         && spec.row_ids.len() <= data.rows.len()
         && spec.column_ids.len() <= data.columns.len()

@@ -240,3 +240,25 @@ pub fn validate_single_query(sql: &str) -> Result<(), AppError> {
     }
     Ok(())
 }
+
+pub(crate) fn script_ranges(sql: &str) -> Result<Vec<Range<usize>>, AppError> {
+    let ranges = statements(sql, None, false)?;
+    if ranges.is_empty() {
+        return Err(empty());
+    }
+    if ranges.len() > 200 {
+        return Err(AppError::new(
+            "script_size",
+            "Run up to 200 SQL statements at a time.",
+            false,
+        ));
+    }
+    if sql.contains('\\') && statements(sql, None, true).is_ok_and(|legacy| legacy != ranges) {
+        return Err(AppError::new(
+            "ambiguous_statement",
+            "Use explicit E-prefixed or dollar-quoted strings to disambiguate script boundaries.",
+            false,
+        ));
+    }
+    Ok(ranges)
+}

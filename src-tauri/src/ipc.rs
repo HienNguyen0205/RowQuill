@@ -11,7 +11,11 @@ use crate::{
     postgres::connection,
     profiles::{ConnectionProfile, CredentialChange, Profiles},
 };
-use crate::{query::QueryEvent, session::Sessions};
+use crate::{
+    postgres::explain::{ExplainMode, ExplainPlan},
+    query::{QueryEvent, QueryMode},
+    session::{Sessions, TransactionAction, TransactionReport},
+};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
 use tauri::{AppHandle, State};
@@ -339,6 +343,7 @@ pub(crate) async fn start_query(
         run_id,
         tab_id,
         sql,
+        mode,
     } = request;
     if uuid::Uuid::parse_str(&tab_id).is_err() || uuid::Uuid::parse_str(&run_id).is_err() {
         return Err(AppError::new(
@@ -354,11 +359,12 @@ pub(crate) async fn start_query(
     cache.begin(&owner, &tab_id, &run_id);
     let (event_owner, event_tab, event_run, event_cache) =
         (owner.clone(), tab_id.clone(), run_id.clone(), cache.clone());
-    let started = sessions.inner().start(
+    let started = sessions.inner().start_mode(
         window.label(),
         &session_id,
         run_id.clone(),
         sql,
+        mode,
         Box::new(move |event| {
             event_cache.observe(&event_owner, &event_tab, &event_run, &event);
             if channel.send(event).is_ok() {
@@ -386,6 +392,35 @@ pub(crate) struct QueryStart {
     run_id: String,
     tab_id: String,
     sql: String,
+    #[serde(default)]
+    mode: QueryMode,
+}
+
+#[tauri::command]
+pub(crate) async fn transaction_action(
+    window: WebviewWindow,
+    sessions: State<'_, Arc<Sessions>>,
+    session_id: String,
+    action: TransactionAction,
+    confirm_unknown: bool,
+) -> Result<TransactionReport, AppError> {
+    sessions
+        .transaction_action(window.label(), &session_id, action, confirm_unknown)
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn explain_query(
+    window: WebviewWindow,
+    sessions: State<'_, Arc<Sessions>>,
+    session_id: String,
+    sql: String,
+    mode: ExplainMode,
+    analyze_confirmed: bool,
+) -> Result<ExplainPlan, AppError> {
+    sessions
+        .explain(window.label(), &session_id, &sql, mode, analyze_confirmed)
+        .await
 }
 
 #[tauri::command]

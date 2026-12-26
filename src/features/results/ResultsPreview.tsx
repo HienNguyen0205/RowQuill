@@ -1,12 +1,17 @@
-import { Braces, CircleAlert, CircleCheck, Grid2X2, LoaderCircle, MessageSquareText, Terminal } from 'lucide-react';
-import { useState } from 'react';
+import { Braces, CircleAlert, CircleCheck, Grid2X2, LoaderCircle, MessageSquareText, Terminal, Workflow } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import type { ExplainPlan } from '../../ipc/contracts';
+import { ExplainPanel } from '../explain/ExplainPanel';
 import type { ResultState } from './results';
 
 import { ResultGrid } from './ResultGrid';
 import type { Density } from './gridModel';
 
-export function ResultsPreview({ result, source, runId, density = 'normal', onDensity = () => {} }: { result: ResultState; source?: string; runId?: string; density?: Density; onDensity?: (density: Density) => void }) {
-  const [view, setView] = useState<'rows' | 'messages'>('rows');
+export function ResultsPreview({ result, source, runId, plan, density = 'normal', onDensity = () => {} }: { result: ResultState; source?: string; runId?: string; plan?: ExplainPlan; density?: Density; onDensity?: (density: Density) => void }) {
+  const [view, setView] = useState<'rows' | 'messages' | 'plan'>(plan ? 'plan' : 'rows');
+  const [index, setIndex] = useState(0);
+  useEffect(() => { if (plan) setView('plan'); }, [plan]);
+  const current = result.sets?.[index] ?? result;
   const working = result.status === 'running' || result.status === 'cancelling';
   const messagesAvailable = result.messages.length > 0 || !!result.error;
   return <div className="results-view">
@@ -14,18 +19,22 @@ export function ResultsPreview({ result, source, runId, density = 'normal', onDe
       <div className="result-switch" role="group" aria-label="Result view">
         <button className={view === 'rows' ? 'selected' : ''} aria-pressed={view === 'rows'} onClick={() => setView('rows')}><Grid2X2 size={14} /> Results</button>
         <button className={view === 'messages' ? 'selected' : ''} aria-pressed={view === 'messages'} onClick={() => setView('messages')}><MessageSquareText size={14} /> Messages{messagesAvailable && <span className="message-dot" />}</button>
+        {plan && <button className={view === 'plan' ? 'selected' : ''} aria-pressed={view === 'plan'} onClick={() => setView('plan')}><Workflow size={14} /> Plan</button>}
+        {view === 'rows' && result.sets && Object.keys(result.sets).length > 1 && <select className="result-set-picker" aria-label="Statement result" value={index} onChange={event => setIndex(Number(event.target.value))}>
+          {Object.keys(result.sets).map(key => <option key={key} value={key}>Statement {Number(key) + 1}</option>)}
+        </select>}
       </div>
       <div className="result-meta">{source && <span className="result-source">{source}</span>}{result.truncated && <span title="Only the retained preview rows are shown" className="notice-warning">Truncated</span>}{result.elapsedMs !== undefined && <span>{result.elapsedMs.toLocaleString()} ms</span>}</div>
     </div>
     {result.error && <div role="alert" className="result-alert"><CircleAlert size={15} /><span>{result.error.message}</span>{result.error.details && <small>{result.error.details}</small>}</div>}
     {result.sessionClosed && <div className="result-warning"><CircleAlert size={15} /> Session closed. The next run will open a new session.</div>}
-    {view === 'messages' ? <div className="messages-view" tabIndex={0}>
+    {view === 'plan' && plan ? <ExplainPanel plan={plan} /> : view === 'messages' ? <div className="messages-view" tabIndex={0}>
       {result.error && <p className="notice-error">{result.error.message}</p>}
       {result.messages.map((message, index) => <p key={index}>{message}</p>)}
       {!messagesAvailable && <p>No database messages.</p>}
-    </div> : result.columns.length > 0 ? <ResultGrid rows={result.rows} columns={result.columns} runId={runId} firstBatchSentAt={result.firstBatchSentAt} truncated={!!result.truncated} running={working} density={density} onDensity={onDensity} /> : <div className="results-empty" role="status">
+    </div> : current.columns.length > 0 ? <ResultGrid key={index} rows={current.rows} columns={current.columns} runId={runId} resultIndex={index} firstBatchSentAt={current.firstBatchSentAt} truncated={!!result.truncated} running={working} density={density} onDensity={onDensity} /> : <div className="results-empty" role="status">
       {working ? <><span className="section-icon"><LoaderCircle size={22} className="spin" /></span><strong>{result.status === 'cancelling' ? 'Cancelling query' : 'Running query'}</strong><span>Waiting for PostgreSQL</span></> :
-        result.status === 'succeeded' ? <><span className="section-icon"><CircleCheck size={22} /></span><strong>Statement completed</strong><span>{result.affectedRows ?? '0'} affected rows</span></> :
+        result.status === 'succeeded' || current.affectedRows !== undefined ? <><span className="section-icon"><CircleCheck size={22} /></span><strong>Statement completed</strong><span>{current.affectedRows ?? '0'} affected rows</span></> :
           result.status === 'failed' || result.status === 'disconnected' || result.status === 'cancelled' ? <><span className="section-icon"><Terminal size={21} /></span><strong>{result.status === 'cancelled' ? 'Query cancelled' : result.status === 'disconnected' ? 'Session disconnected' : 'Query failed'}</strong><span>SQL is still available in the editor.</span></> :
             <><span className="section-icon"><Braces size={22} /></span><strong>Query results appear here</strong><span>Run the current statement with <kbd>Ctrl Enter</kbd></span></>}
     </div>}

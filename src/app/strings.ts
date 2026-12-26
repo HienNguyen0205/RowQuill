@@ -9,6 +9,7 @@ export const strings = {
   toggleExplorer: 'Toggle connections panel', closeTab: 'Close console', connectFirst: 'Choose a connection to run SQL.',
   statementFirst: 'Place the cursor in a SQL statement or select one.',
   runInProgress: 'This console already has a query in progress.', noRun: 'There is no running query in this console.',
+  runScript: 'Run entire SQL script', explain: 'Explain statement', analyze: 'Explain analyze statement',
 } as const;
 
 export type StringKey = keyof typeof strings;

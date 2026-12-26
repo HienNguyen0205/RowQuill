@@ -1,15 +1,19 @@
 use crate::{
     error::AppError,
     postgres::connection::{PgConnection, connect},
+    postgres::explain::{self, ExplainMode, ExplainPlan},
     profiles::ConnectionProfile,
-    query::{self, EventSink, Run, Stop},
+    query::{self, EventSink, QueryEvent, QueryMode, Run, SessionStatus, Stop},
     sql_span,
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 #[derive(Default)]
 pub struct Sessions(Mutex<Registry>);
@@ -24,7 +28,92 @@ struct Session {
     owner: String,
     profile_id: String,
     connection: Arc<PgConnection>,
+    observer: Arc<SessionObserver>,
     active: Option<String>,
+}
+
+struct SessionObserver {
+    profile: ConnectionProfile,
+    password: Option<Zeroizing<String>>,
+    identity: Option<(i32, String)>,
+    connection: tokio::sync::Mutex<Option<PgConnection>>,
+}
+
+impl SessionObserver {
+    async fn status(&self, target: &PgConnection) -> SessionStatus {
+        if target.client.is_closed() {
+            return SessionStatus::Disconnected;
+        }
+        let Some((pid, started)) = &self.identity else {
+            return SessionStatus::Unknown;
+        };
+        let state = tokio::time::timeout(Duration::from_secs(4), async {
+            let mut observer = self.connection.lock().await;
+            if observer.as_ref().is_none_or(|conn| conn.client.is_closed()) {
+                *observer = connect(&self.profile, self.password.as_deref().map(String::as_str)).await.ok();
+            }
+            let client = &observer.as_ref()?.client;
+            // CommandComplete can arrive before ReadyForQuery. Poll briefly for an idle state.
+            for _ in 0..8 {
+                let row = client.query_opt("SELECT state FROM pg_catalog.pg_stat_activity WHERE pid = $1 AND backend_start = $2::text::timestamptz AND datname = current_database()", &[pid, started]).await.ok()??;
+                match row.get::<_, Option<String>>(0).as_deref() {
+                    Some("idle") => return Some(SessionStatus::Idle),
+                    Some("idle in transaction") => return Some(SessionStatus::InTransaction),
+                    Some("idle in transaction (aborted)") => return Some(SessionStatus::FailedTransaction),
+                    Some("active") => tokio::time::sleep(Duration::from_millis(20)).await,
+                    _ => return None,
+                }
+            }
+            None
+        }).await.ok().flatten();
+        state.unwrap_or_else(|| {
+            if target.client.is_closed() {
+                SessionStatus::Disconnected
+            } else {
+                SessionStatus::Unknown
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransactionAction {
+    Begin,
+    Commit,
+    Rollback,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionReport {
+    pub status: SessionStatus,
+    pub error: Option<AppError>,
+    pub session_closed: bool,
+}
+
+struct SessionCommand<'a> {
+    sessions: &'a Sessions,
+    id: &'a str,
+    token: String,
+    connection: Arc<PgConnection>,
+    observer: Arc<SessionObserver>,
+    retire: bool,
+}
+
+impl Drop for SessionCommand<'_> {
+    fn drop(&mut self) {
+        let mut registry = self.sessions.registry();
+        if let Some(session) = registry.sessions.get_mut(self.id)
+            && session.active.as_ref() == Some(&self.token)
+        {
+            if self.retire {
+                registry.sessions.remove(self.id);
+            } else {
+                session.active = None;
+            }
+        }
+    }
 }
 
 fn session_missing() -> AppError {
@@ -76,12 +165,23 @@ impl Sessions {
             })?;
         }
         let id = Uuid::new_v4().to_string();
+        let identity = tokio::time::timeout(Duration::from_secs(1), connection.client.query_opt(
+            "SELECT pid, backend_start::text FROM pg_catalog.pg_stat_activity WHERE pid = pg_backend_pid()", &[]))
+            .await.ok().and_then(Result::ok).flatten()
+            .and_then(|row| Some((row.get(0), row.get::<_, Option<String>>(1)?)));
+        let observer = Arc::new(SessionObserver {
+            profile: profile.clone(),
+            password: password.map(|value| Zeroizing::new(value.to_owned())),
+            identity,
+            connection: Default::default(),
+        });
         self.registry().sessions.insert(
             id.clone(),
             Session {
                 owner: owner.into(),
                 profile_id: profile.id.clone(),
                 connection,
+                observer,
                 active: None,
             },
         );
@@ -96,6 +196,18 @@ impl Sessions {
         sql: String,
         send: EventSink,
     ) -> Result<(), AppError> {
+        self.start_mode(owner, session_id, run_id, sql, QueryMode::Statement, send)
+    }
+
+    pub fn start_mode(
+        self: &Arc<Self>,
+        owner: &str,
+        session_id: &str,
+        run_id: String,
+        sql: String,
+        mode: QueryMode,
+        send: EventSink,
+    ) -> Result<(), AppError> {
         if Uuid::parse_str(&run_id).is_err() || sql.len() > 8 * 1024 * 1024 {
             return Err(AppError::new(
                 "invalid_run",
@@ -103,8 +215,14 @@ impl Sessions {
                 false,
             ));
         }
-        sql_span::validate_single_query(&sql)?;
-        let (connection, run) = {
+        let ranges = match mode {
+            QueryMode::Statement => {
+                sql_span::validate_single_query(&sql)?;
+                std::iter::once(0..sql.len()).collect()
+            }
+            QueryMode::Script => sql_span::script_ranges(&sql)?,
+        };
+        let (connection, observer, run) = {
             let mut registry = self.registry();
             if registry.runs.contains_key(&run_id) {
                 return Err(AppError::new(
@@ -127,14 +245,30 @@ impl Sessions {
             }
             session.active = Some(run_id.clone());
             let connection = session.connection.clone();
+            let observer = session.observer.clone();
             let run = Arc::new(Run::new(run_id.clone(), owner.to_owned(), send));
             registry.runs.insert(run_id.clone(), run.clone());
-            (connection, run)
+            (connection, observer, run)
         };
         let session_id = session_id.to_owned();
         let sessions = self.clone();
         tokio::spawn(async move {
-            let (finished, close) = query::execute(&connection, &run, &sql).await;
+            let (mut finished, close) = query::execute(&connection, &run, &sql, &ranges).await;
+            let state = if close {
+                SessionStatus::Disconnected
+            } else {
+                observer.status(&connection).await
+            };
+            let close = close || state == SessionStatus::Disconnected;
+            if let QueryEvent::Finished {
+                session_status,
+                session_closed,
+                ..
+            } = &mut finished
+            {
+                *session_status = Some(state);
+                *session_closed = close;
+            }
             {
                 let mut registry = sessions.registry();
                 registry.runs.remove(&run_id);
@@ -148,6 +282,131 @@ impl Sessions {
             run.emit(finished);
         });
         Ok(())
+    }
+
+    fn reserve<'a>(&'a self, owner: &str, id: &'a str) -> Result<SessionCommand<'a>, AppError> {
+        let mut registry = self.registry();
+        let session = registry
+            .sessions
+            .get_mut(id)
+            .filter(|session| session.owner == owner)
+            .ok_or_else(session_missing)?;
+        if session.active.is_some() {
+            return Err(AppError::new(
+                "session_busy",
+                "Wait for the current query to finish.",
+                true,
+            ));
+        }
+        let token = Uuid::new_v4().to_string();
+        session.active = Some(token.clone());
+        Ok(SessionCommand {
+            sessions: self,
+            id,
+            token,
+            connection: session.connection.clone(),
+            observer: session.observer.clone(),
+            retire: true,
+        })
+    }
+
+    pub async fn transaction_action(
+        &self,
+        owner: &str,
+        id: &str,
+        action: TransactionAction,
+        confirm_unknown: bool,
+    ) -> Result<TransactionReport, AppError> {
+        let mut command = self.reserve(owner, id)?;
+        if matches!(action, TransactionAction::Commit) {
+            let error = match command.observer.status(&command.connection).await {
+                SessionStatus::Unknown if !confirm_unknown => Some(AppError::new(
+                    "transaction_unknown",
+                    "Confirm committing a transaction whose state could not be verified.",
+                    false,
+                )),
+                SessionStatus::FailedTransaction => Some(AppError::new(
+                    "transaction_failed",
+                    "Roll back the failed transaction before starting a new one.",
+                    false,
+                )),
+                _ => None,
+            };
+            if let Some(error) = error {
+                command.retire = false;
+                return Err(error);
+            }
+        }
+        let sql = match action {
+            TransactionAction::Begin => "BEGIN",
+            TransactionAction::Commit => "COMMIT",
+            TransactionAction::Rollback => "ROLLBACK",
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            command.connection.client.simple_query(sql),
+        )
+        .await;
+        let (status, error) = match result {
+            Ok(Ok(_)) => (command.observer.status(&command.connection).await, None),
+            Ok(Err(error)) if error.as_db_error().is_some() && !error.is_closed() => (
+                command.observer.status(&command.connection).await,
+                Some(crate::postgres::table::table_error(error)),
+            ),
+            _ if matches!(action, TransactionAction::Commit) => (
+                SessionStatus::Unknown,
+                Some(AppError::new(
+                    "commit_unknown",
+                    "PostgreSQL did not confirm the commit. Verify the database before retrying.",
+                    false,
+                )),
+            ),
+            _ => (SessionStatus::Disconnected, Some(session_missing())),
+        };
+        let closed = error
+            .as_ref()
+            .is_some_and(|error| error.code == "commit_unknown")
+            || status == SessionStatus::Disconnected;
+        command.retire = closed;
+        Ok(TransactionReport {
+            status,
+            error,
+            session_closed: closed,
+        })
+    }
+
+    pub async fn explain(
+        &self,
+        owner: &str,
+        id: &str,
+        sql: &str,
+        mode: ExplainMode,
+        confirmed: bool,
+    ) -> Result<ExplainPlan, AppError> {
+        let sql = explain::explain_sql(sql, mode, confirmed)?;
+        let mut command = self.reserve(owner, id)?;
+        match tokio::time::timeout(
+            Duration::from_secs(120),
+            explain::query_plan(&command.connection.client, &sql, mode),
+        )
+        .await
+        {
+            Ok(result) => {
+                command.retire = command.connection.client.is_closed();
+                let mut plan = result?;
+                plan.session_status = command.observer.status(&command.connection).await;
+                Ok(plan)
+            }
+            Err(_) => {
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(5), command.connection.cancel()).await;
+                Err(AppError::new(
+                    "explain_timeout",
+                    "The execution plan timed out. The session was closed.",
+                    true,
+                ))
+            }
+        }
     }
 
     pub fn ack(&self, owner: &str, run_id: &str, sequence: u32) {

@@ -7,7 +7,7 @@ if (!process.env.ROWQUILL_TEST_PG_URL) {
 
 const child = spawnSync('cargo', [
   'test', '--locked', '--no-default-features', '--manifest-path', 'src-tauri/Cargo.toml',
-  '--test', 'profiles_pg', '--test', 'query_pg', '--test', 'catalog_pg', '--', '--nocapture',
+  '--test', 'profiles_pg', '--test', 'query_pg', '--test', 'catalog_pg', '--test', 'table_edits_pg', '--test', 'script_pg', '--', '--nocapture',
 ], { stdio: 'inherit', shell: false });
 if (child.error) console.error(child.error.message);
 process.exit(child.status ?? 1);

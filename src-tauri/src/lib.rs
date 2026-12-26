@@ -62,6 +62,8 @@ pub fn run() {
             ipc::open_session,
             ipc::close_session,
             ipc::start_query,
+            ipc::transaction_action,
+            ipc::explain_query,
             ipc::ack_rows,
             ipc::cancel_query,
             ipc::list_children,

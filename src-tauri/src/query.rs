@@ -1,8 +1,9 @@
 use crate::{error::AppError, postgres::connection::PgConnection, sql_span::editor_position};
 use futures_util::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
+    ops::Range,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -33,6 +34,24 @@ pub enum RunStatus {
     Disconnected,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueryMode {
+    #[default]
+    Statement,
+    Script,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionStatus {
+    Idle,
+    InTransaction,
+    FailedTransaction,
+    Unknown,
+    Disconnected,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(
     tag = "type",
@@ -57,6 +76,11 @@ pub enum QueryEvent {
         run_id: String,
         message: String,
     },
+    ResultCompleted {
+        run_id: String,
+        result_index: u32,
+        affected_rows: String,
+    },
     Finished {
         run_id: String,
         status: RunStatus,
@@ -66,6 +90,8 @@ pub enum QueryEvent {
         affected_rows: Option<String>,
         error: Option<AppError>,
         session_closed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_status: Option<SessionStatus>,
     },
 }
 
@@ -132,7 +158,7 @@ impl Run {
         }
     }
 
-    async fn rows(&self, sequence: u32, rows: Vec<Vec<Option<String>>>) -> bool {
+    async fn rows(&self, result_index: u32, sequence: u32, rows: Vec<Vec<Option<String>>>) -> bool {
         let Ok(permit) = self.permits.clone().acquire_owned().await else {
             return false;
         };
@@ -146,7 +172,7 @@ impl Run {
         }
         self.emit(QueryEvent::Rows {
             run_id: self.id.clone(),
-            result_index: 0,
+            result_index,
             batch_seq: sequence,
             rows,
             emitted_at_ms: (sequence == 0).then(|| {
@@ -164,12 +190,15 @@ struct Progress {
     displayed: u32,
     truncated: bool,
     affected: Option<u64>,
+    sequence: u32,
+    bytes: usize,
 }
 
 async fn receive_query(
     connection: &PgConnection,
     run: &Run,
     sql: &str,
+    result_index: u32,
     progress: &mut Progress,
     dispatched: &AtomicBool,
 ) -> Result<(), tokio_postgres::Error> {
@@ -178,8 +207,8 @@ async fn receive_query(
     let stream = connection.client.simple_query_raw(sql).await?;
     tokio::pin!(stream);
     let mut batch = Vec::with_capacity(BATCH_ROWS);
-    let mut sequence = 0;
-    let mut bytes = 0usize;
+    let mut described = false;
+    let mut first = true;
     loop {
         tokio::select! {
             message = notices.recv() => {
@@ -187,10 +216,15 @@ async fn receive_query(
             }
             item = stream.next() => {
                 let Some(item) = item else { break };
-                match item? {
+                let item = match item {
+                    Ok(item) => item,
+                    Err(error) => { flush(run, &mut batch, result_index, progress).await; return Err(error); }
+                };
+                match item {
                     SimpleQueryMessage::RowDescription(columns) => {
                         let columns = columns.iter().map(|column| column.name().to_owned()).collect();
-                        run.emit(QueryEvent::ResultStarted { run_id: run.id.clone(), result_index: 0, columns });
+                        described = true;
+                        run.emit(QueryEvent::ResultStarted { run_id: run.id.clone(), result_index, columns });
                     }
                     SimpleQueryMessage::Row(row) => {
                         if progress.truncated || *run.stop.borrow() != Stop::None { continue; }
@@ -199,27 +233,35 @@ async fn receive_query(
                         // Each batch also includes the event envelope and separators between rows.
                         let row_bytes = serde_json::to_vec(&values).map_or(BYTE_LIMIT, |encoded| encoded.len() + 1);
                         let envelope = if batch.is_empty() { 160 } else { 0 };
-                        if bytes.saturating_add(row_bytes + envelope) > BYTE_LIMIT { progress.truncated = true; continue; }
-                        bytes += row_bytes + envelope;
+                        if progress.bytes.saturating_add(row_bytes + envelope) > BYTE_LIMIT { progress.truncated = true; continue; }
+                        progress.bytes += row_bytes + envelope;
                         batch.push(values);
-                        if sequence == 0 || batch.len() == BATCH_ROWS {
-                            flush(run, &mut batch, &mut sequence, progress).await;
+                        if first || batch.len() == BATCH_ROWS {
+                            flush(run, &mut batch, result_index, progress).await;
+                            first = false;
                         }
                     }
-                    SimpleQueryMessage::CommandComplete(affected) => progress.affected = Some(affected),
+                    SimpleQueryMessage::CommandComplete(affected) => {
+                        flush(run, &mut batch, result_index, progress).await;
+                        if !described {
+                            run.emit(QueryEvent::ResultStarted { run_id: run.id.clone(), result_index, columns: vec![] });
+                        }
+                        progress.affected = Some(affected);
+                        run.emit(QueryEvent::ResultCompleted { run_id: run.id.clone(), result_index, affected_rows: affected.to_string() });
+                    }
                     _ => (),
                 }
             }
         }
     }
-    flush(run, &mut batch, &mut sequence, progress).await;
+    flush(run, &mut batch, result_index, progress).await;
     Ok(())
 }
 
 async fn flush(
     run: &Run,
     batch: &mut Vec<Vec<Option<String>>>,
-    sequence: &mut u32,
+    result_index: u32,
     progress: &mut Progress,
 ) {
     if batch.is_empty() {
@@ -227,10 +269,10 @@ async fn flush(
     }
     let rows = std::mem::replace(batch, Vec::with_capacity(BATCH_ROWS));
     let count = rows.len() as u32;
-    if run.rows(*sequence, rows).await {
+    if run.rows(result_index, progress.sequence, rows).await {
         progress.displayed += count;
     }
-    *sequence += 1;
+    progress.sequence += 1;
 }
 
 fn sql_error(error: &tokio_postgres::Error, sql: &str) -> AppError {
@@ -249,13 +291,44 @@ fn sql_error(error: &tokio_postgres::Error, sql: &str) -> AppError {
     result
 }
 
-pub(crate) async fn execute(connection: &PgConnection, run: &Run, sql: &str) -> (QueryEvent, bool) {
+async fn receive_script(
+    connection: &PgConnection,
+    run: &Run,
+    sql: &str,
+    ranges: &[Range<usize>],
+    progress: &mut Progress,
+    dispatched: &AtomicBool,
+) -> Result<(), (tokio_postgres::Error, usize)> {
+    for (index, range) in ranges.iter().enumerate() {
+        if *run.stop.borrow() != Stop::None {
+            break;
+        }
+        receive_query(
+            connection,
+            run,
+            &sql[range.clone()],
+            index as u32,
+            progress,
+            dispatched,
+        )
+        .await
+        .map_err(|error| (error, index))?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn execute(
+    connection: &PgConnection,
+    run: &Run,
+    sql: &str,
+    ranges: &[Range<usize>],
+) -> (QueryEvent, bool) {
     let started = Instant::now();
     let mut progress = Progress::default();
     let mut signal = run.stop.subscribe();
     let dispatched = AtomicBool::new(false);
     let (status, error, closed) = {
-        let query = receive_query(connection, run, sql, &mut progress, &dispatched);
+        let query = receive_script(connection, run, sql, ranges, &mut progress, &dispatched);
         tokio::pin!(query);
         let event = tokio::select! {
             biased;
@@ -264,7 +337,10 @@ pub(crate) async fn execute(connection: &PgConnection, run: &Run, sql: &str) -> 
             _ = sleep(QUERY_TIMEOUT) => { run.stop(Stop::Timeout); Err(Stop::Timeout) }
         };
         match event {
-            Ok(result) => outcome(result, sql, connection.client.is_closed()),
+            Ok(Err((error, index))) => {
+                outcome(error, sql, &ranges[index], connection.client.is_closed())
+            }
+            Ok(Ok(())) => (RunStatus::Succeeded, None, connection.client.is_closed()),
             Err(Stop::Close) => {
                 if dispatched.load(Ordering::Relaxed) {
                     let _ = timeout(CANCEL_TIMEOUT, connection.cancel()).await;
@@ -277,7 +353,7 @@ pub(crate) async fn execute(connection: &PgConnection, run: &Run, sql: &str) -> 
                     timeout(CANCEL_TIMEOUT, connection.cancel()),
                     timeout(CANCEL_TIMEOUT, &mut query)
                 );
-                let confirmed = matches!(&result, Ok(Err(error)) if error.code() == Some(&SqlState::QUERY_CANCELED));
+                let confirmed = matches!(&result, Ok(Err((error, _))) if error.code() == Some(&SqlState::QUERY_CANCELED));
                 // The cancel socket has no acknowledgement. Even SQLSTATE 57014 can
                 // come from a timeout or another client, so retire this connection.
                 if *run.stop.borrow() == Stop::Close {
@@ -288,8 +364,10 @@ pub(crate) async fn execute(connection: &PgConnection, run: &Run, sql: &str) -> 
                         (stop == Stop::Timeout).then(timeout_error),
                         true,
                     )
-                } else if matches!(result, Ok(Ok(()))) {
+                } else if matches!(result, Ok(Ok(()))) && ranges.len() == 1 {
                     (RunStatus::Succeeded, None, true)
+                } else if matches!(result, Ok(Ok(()))) && stop == Stop::Cancel {
+                    (RunStatus::Cancelled, None, true)
                 } else if stop == Stop::Timeout {
                     (RunStatus::Failed, Some(timeout_error()), true)
                 } else {
@@ -321,17 +399,25 @@ fn timeout_error() -> AppError {
 }
 
 fn outcome(
-    result: Result<(), tokio_postgres::Error>,
+    error: tokio_postgres::Error,
     sql: &str,
+    range: &Range<usize>,
     closed: bool,
 ) -> (RunStatus, Option<AppError>, bool) {
-    match result {
-        Ok(()) => (RunStatus::Succeeded, None, closed),
-        Err(error) if closed || error.is_closed() => {
-            (RunStatus::Disconnected, Some(sql_error(&error, sql)), true)
-        }
-        Err(error) => (RunStatus::Failed, Some(sql_error(&error, sql)), false),
+    let closed = closed || error.is_closed();
+    let mut problem = sql_error(&error, &sql[range.clone()]);
+    if let Some(position) = &mut problem.sql_position {
+        *position += sql[..range.start].encode_utf16().count() as u32;
     }
+    (
+        if closed {
+            RunStatus::Disconnected
+        } else {
+            RunStatus::Failed
+        },
+        Some(problem),
+        closed,
+    )
 }
 
 fn finished(
@@ -351,5 +437,6 @@ fn finished(
         affected_rows: progress.affected.map(|value| value.to_string()),
         error,
         session_closed,
+        session_status: None,
     }
 }

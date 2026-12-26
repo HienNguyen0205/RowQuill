@@ -1,7 +1,7 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
-import type { EditBatch, EditReport, TableBrowseRequest, TablePage } from './contracts';
+import type { EditBatch, EditReport, ExplainMode, ExplainPlan, QueryMode, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
 
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
@@ -23,8 +23,12 @@ export const openSession = (connectionId: string, preview = false) => invoke<Ses
 export const closeSession = (sessionId: SessionId) => invoke<void>('close_session', { sessionId });
 export const cancelQuery = (runId: RunId) => invoke<void>('cancel_query', { runId });
 export const ackRows = (runId: RunId, batchSeq: number) => invoke<void>('ack_rows', { runId, batchSeq });
-export const startQuery = (sessionId: SessionId, runId: RunId, tabId: string, sql: string, onEvent: (event: QueryEvent) => void) =>
-  invoke<void>('start_query', { request: { sessionId, runId, tabId, sql }, channel: new Channel<QueryEvent>(onEvent) });
+export const startQuery = (sessionId: SessionId, runId: RunId, tabId: string, sql: string, onEvent: (event: QueryEvent) => void, mode: QueryMode = 'statement') =>
+  invoke<void>('start_query', { request: { sessionId, runId, tabId, sql, mode }, channel: new Channel<QueryEvent>(onEvent) });
+export const transactionAction = (sessionId: SessionId, action: TransactionAction, confirmUnknown = false) =>
+  invoke<TransactionReport>('transaction_action', { sessionId, action, confirmUnknown });
+export const explainQuery = (sessionId: SessionId, sql: string, mode: ExplainMode, analyzeConfirmed = false) =>
+  invoke<ExplainPlan>('explain_query', { sessionId, sql, mode, analyzeConfirmed });
 export const releaseResult = (tabId: string) => invoke<void>('release_result', { tabId });
 export const exportResult = (spec: ExportSpec) => invoke<ExportReport | null>('export_result_csv', { spec });
 export const restoreWorkspace = () => invoke<WorkspaceSnapshot | null>('restore_workspace');
