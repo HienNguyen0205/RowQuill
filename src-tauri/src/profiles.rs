@@ -45,6 +45,8 @@ pub struct ConnectionProfile {
     pub environment: Environment,
     pub group: Option<String>,
     pub save_history: bool,
+    #[serde(default)]
+    pub grid_read_only: bool,
 }
 
 pub enum CredentialChange {

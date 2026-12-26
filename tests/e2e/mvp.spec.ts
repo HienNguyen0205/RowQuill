@@ -17,7 +17,8 @@ test('connect_browse_run_export_restore', async ({ page }) => {
   await schema.press('ArrowRight');
   const table = page.getByRole('treeitem', { name: 'orders' });
   await expect(table).toBeVisible();
-  await table.press('Enter');
+  await table.press('Shift+F10');
+  await page.getByRole('button', { name: 'Open data preview' }).press('Enter');
   await expect(page.getByRole('tab', { name: 'orders' })).toBeVisible();
   await expect(page.getByRole('gridcell', { name: 'Sài Gòn' })).toBeVisible();
   await page.getByRole('button', { name: 'Export CSV' }).press('Enter');

@@ -1,0 +1,194 @@
+import { ChevronLeft, ChevronRight, Filter, Plus, RefreshCw, Shield, Table2 } from 'lucide-react';
+import { useEffect, useId, useMemo, useState } from 'react';
+import * as ipc from '../../ipc/client';
+import { errorMessage, type EditOperation, type EditReport, type EditValues, type ObjectRef, type TableBrowseRequest, type TableColumn, type TablePage } from '../../ipc/contracts';
+import { ResultGrid } from '../results/ResultGrid';
+import type { Density, SortOrder } from '../results/gridModel';
+import { EditDiff, TableDialog, type PendingEdit } from './EditDiff';
+import './table.css';
+
+function ValueInput({ column, value, onChange, label = 'Value' }: { column: TableColumn; value: string; onChange: (value: string) => void; label?: string }) {
+  if (column.inputType === 'bool') return <select aria-label={label} value={value} data-autofocus onChange={event => onChange(event.target.value)}><option value="">Select a value</option><option value="true">True</option><option value="false">False</option></select>;
+  if (['text', 'varchar', 'bpchar'].includes(column.inputType ?? '')) return <textarea aria-label={label} rows={3} data-autofocus value={value} onChange={event => onChange(event.target.value)} />;
+  return <input aria-label={label} data-autofocus value={value} onChange={event => onChange(event.target.value)} spellCheck={false} placeholder={column.dataType} />;
+}
+
+function CellEditor({ column, initial, onClose, onSave }: { column: TableColumn; initial: string | null; onClose: () => void; onSave: (value: string | null) => void }) {
+  const [isNull, setNull] = useState(initial === null);
+  const [value, setValue] = useState(initial ?? '');
+  return <TableDialog title={`Edit ${column.name}`} description={column.dataType} onClose={onClose}>
+    <form onSubmit={event => { event.preventDefault(); onSave(isNull ? null : value); }}>
+      <div className="table-dialog-content input-stack">{!isNull && <ValueInput column={column} value={value} onChange={setValue} />}
+        {column.nullable && <label><input type="checkbox" checked={isNull} onChange={event => setNull(event.target.checked)} /> Set NULL</label>}</div>
+      <footer className="dialog-footer"><button type="button" className="quiet-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={!isNull && column.inputType === 'bool' && !value}>Stage change</button></footer>
+    </form>
+  </TableDialog>;
+}
+
+function NewRow({ columns, onClose, onSave }: { columns: TableColumn[]; onClose: () => void; onSave: (values: EditValues) => void }) {
+  const [fields, setFields] = useState<Record<string, { mode: 'value' | 'null'; value: string }>>({});
+  return <TableDialog title="Insert row" description="Choose values or leave fields to PostgreSQL defaults." onClose={onClose}>
+    <form onSubmit={event => { event.preventDefault(); onSave(Object.fromEntries(Object.entries(fields).map(([key, input]) => [key, input.mode === 'null' ? null : input.value]))); }}>
+      <div className="table-dialog-content input-stack">{columns.filter(column => column.editable).map(column => <div className="insert-input" key={column.name}>
+        <label>{column.name} <small>{column.dataType}</small><select aria-label={`${column.name} input mode`} value={fields[column.name]?.mode ?? 'default'} onChange={event => {
+          const mode = event.target.value;
+          setFields(current => { const next = { ...current }; if (mode === 'default') delete next[column.name]; else next[column.name] = { mode: mode === 'null' ? 'null' : 'value', value: current[column.name]?.value ?? '' }; return next; });
+        }}><option value="default">{column.hasDefault ? 'Default' : 'Omit'}</option><option value="value">Value</option>{column.nullable && <option value="null">NULL</option>}</select></label>
+        {fields[column.name]?.mode === 'value' && <ValueInput column={column} label={column.name} value={fields[column.name]?.value ?? ''} onChange={value => setFields(current => ({ ...current, [column.name]: { mode: 'value', value } }))} />}
+      </div>)}</div>
+      <footer className="dialog-footer"><button type="button" className="quiet-button" onClick={onClose}>Cancel</button><button className="primary-button">Stage insert</button></footer>
+    </form>
+  </TableDialog>;
+}
+
+export function TableTab({ object, density, onDensity, onDirty, locked, onApplying }: {
+  object: ObjectRef; density: Density; onDensity: (density: Density) => void; onDirty: (dirty: boolean) => void;
+  locked?: boolean; onApplying?: (busy: boolean) => void;
+}) {
+  const id = useId();
+  const [request, setRequest] = useState<TableBrowseRequest>(() => ({ object, filters: [], sort: [], cursor: null, pageSize: 100 }));
+  const [page, setPage] = useState<TablePage>();
+  const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const [error, setError] = useState('');
+  const [report, setReport] = useState<EditReport>();
+  const [changes, setChanges] = useState<PendingEdit[]>([]);
+  const [cell, setCell] = useState<{ index: number; column: TableColumn; value: string | null }>();
+  const [insert, setInsert] = useState(false);
+  const [review, setReview] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [filterColumn, setFilterColumn] = useState('');
+  const [filterValue, setFilterValue] = useState('');
+  const [filterNull, setFilterNull] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setLoading(true);
+    setError('');
+    void ipc.browseTable(request).then(result => { if (live) setPage(result); })
+      .catch(problem => { if (live) { setPage(undefined); setError(errorMessage(problem)); } })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [request, revision]);
+
+  const display = useMemo(() => {
+    const rows = page?.rows.map(row => [...row.cells]) ?? [];
+    const displayIds = rows.map((_, index) => index);
+    const marks = new Map<number, { kind: EditOperation['kind']; columns: string[] }>();
+    if (!page) return { rows, marks, displayIds };
+    for (const { row, operation } of changes) {
+      const values = operation.kind === 'delete' ? {} : operation.values;
+      const displayRow = operation.kind === 'insert' ? rows.length : row;
+      marks.set(displayRow, { kind: operation.kind, columns: Object.keys(values) });
+      if (operation.kind === 'insert') {
+        rows.push(page.table.columns.map(column => values[column.name] ?? null));
+        displayIds.push(row);
+      } else if (operation.kind === 'update') {
+        page.table.columns.forEach((column, index) => { if (Object.hasOwn(values, column.name)) rows[row][index] = values[column.name]; });
+      }
+    }
+    return { rows, marks, displayIds };
+  }, [page, changes]);
+
+  function stage(next: PendingEdit[]) {
+    setChanges(next);
+    onDirty(next.length > 0);
+    if (report?.status !== 'unknown' && report?.status !== 'conflict') setReport(undefined);
+  }
+
+  function replace(row: number, operation?: EditOperation) {
+    const position = changes.findIndex(change => change.row === row);
+    if (position < 0) { if (operation) stage([...changes, { row, operation }]); return; }
+    stage(operation ? changes.map((change, index) => index === position ? { row, operation } : change) : changes.filter((_, index) => index !== position));
+  }
+
+  function discard() {
+    stage([]);
+    setReview(false);
+    setReport(undefined);
+    if (report?.status === 'conflict' || report?.status === 'unknown') setRevision(value => value + 1);
+  }
+
+  function refresh() {
+    if (changes.length && !window.confirm('Discard pending table edits and reload data?')) return;
+    if (changes.length) discard();
+    setRevision(value => value + 1);
+  }
+
+  const mutable = !!page?.editable && !locked && !loading && !applying && report?.status !== 'unknown';
+  function editCell(displayRow: number, index: number) {
+    const column = page?.table.columns[index];
+    const row = display.displayIds[displayRow];
+    const prior = changes.find(change => change.row === row)?.operation;
+    if (!mutable || !column?.editable || prior?.kind === 'delete' || (prior?.kind !== 'insert' && !page?.canUpdate)) return;
+    setCell({ index: row, column, value: display.rows[displayRow][index] });
+  }
+
+  function saveCell(value: string | null) {
+    if (!page || !cell || !mutable) return;
+    const prior = changes.find(change => change.row === cell.index)?.operation;
+    const values = { ...(!prior || prior.kind === 'delete' ? {} : prior.values), [cell.column.name]: value };
+    if (prior?.kind === 'insert') replace(cell.index, { kind: 'insert', values });
+    else {
+      const original = page.rows[cell.index];
+      if (original.cells[page.table.columns.indexOf(cell.column)] === value) delete values[cell.column.name];
+      if (original.identity) replace(cell.index, Object.keys(values).length ? { kind: 'update', identity: original.identity, values } : undefined);
+    }
+    setCell(undefined);
+  }
+
+  function stageDelete(displayRow: number) {
+    if (!mutable || !page) return;
+    const row = display.displayIds[displayRow];
+    const prior = changes.find(change => change.row === row)?.operation;
+    if (prior?.kind === 'insert' || prior?.kind === 'delete') { replace(row); return; }
+    const identity = page.rows[row]?.identity;
+    if (identity && page.canDelete) replace(row, { kind: 'delete', identity });
+  }
+
+  async function apply() {
+    if (!page || !mutable || !changes.length) return;
+    setApplying(true);
+    onApplying?.(true);
+    try {
+      const outcome = await ipc.applyTableEdits({ table: page.table, operations: changes.map(change => change.operation) });
+      setReport(outcome);
+      if (outcome.status === 'committed') { discard(); setRevision(value => value + 1); }
+    } catch (problem) {
+      setReport({ status: 'unknown', operationIndex: null, error: { code: 'edit_ipc', message: `${errorMessage(problem)} Verify the database before retrying.`, retryable: false } });
+    } finally { setApplying(false); onApplying?.(false); }
+  }
+
+  const columns = page?.table.columns ?? [];
+  const selectedSort = request.sort[0];
+  const allowNavigate = !loading && !changes.length;
+  const updateSort = (sort: SortOrder) => {
+    if (allowNavigate) setRequest(current => ({ ...current, cursor: null, sort: [{ column: columns[sort.column].name, descending: !sort.ascending }] }));
+  };
+  return <section className="table-tab" aria-label={`Data for ${object.name}`}>
+    <header className="table-tab-header"><Table2 size={20} /><div><span className="table-schema">{object.database} / {object.schema}</span><h2>{object.name}</h2></div>
+      <div className="table-tab-buttons"><button className="quiet-button" disabled={loading || applying} onClick={refresh}><RefreshCw size={14} /> Reload</button>
+        <button className="quiet-button" disabled={!mutable || !page?.canInsert} onClick={() => setInsert(true)}><Plus size={15} /> Insert row</button>
+        <button className="primary-button" disabled={!changes.length || applying} onClick={() => setReview(true)}>Review {changes.length || ''} {changes.length === 1 ? 'change' : 'changes'}</button></div>
+    </header>
+    <form className="table-filter" onSubmit={event => { event.preventDefault(); if (allowNavigate && filterColumn) setRequest(current => ({ ...current, cursor: null, filters: [{ column: filterColumn, value: filterNull ? null : filterValue }] })); }}>
+      <Filter size={15} /><select aria-label="Filter column" value={filterColumn} onChange={event => setFilterColumn(event.target.value)} disabled={!allowNavigate}><option value="">Filter on server</option>{columns.filter(column => column.inputType).map(column => <option key={column.name}>{column.name}</option>)}</select>
+      <input aria-label="Filter value" disabled={!allowNavigate || !filterColumn || filterNull} placeholder="Equals" value={filterValue} onChange={event => setFilterValue(event.target.value)} />
+      <label><input type="checkbox" checked={filterNull} disabled={!allowNavigate || !filterColumn} onChange={event => setFilterNull(event.target.checked)} /> NULL</label>
+      <button className="quiet-button" disabled={!allowNavigate || !filterColumn}>Filter</button>
+      {request.filters.length > 0 && <button className="quiet-button" type="button" disabled={!allowNavigate} onClick={() => setRequest(current => ({ ...current, cursor: null, filters: [] }))}>Clear filter</button>}
+    </form>
+    {error && <p className="table-banner notice-error" role="alert">{error}</p>}
+    {(locked || page?.readOnlyReason) && <p className="table-banner"><Shield size={14} />{locked ? 'Grid edits are disabled for this connection.' : page?.readOnlyReason}</p>}
+    {loading && <p className="table-banner" role="status">Loading table page…</p>}
+    {page && <ResultGrid key={`${revision}:${request.cursor}:${selectedSort?.column}:${selectedSort?.descending}:${JSON.stringify(request.filters)}`} rows={display.rows} columns={columns.map(column => column.name)} truncated={false} running={loading} density={density} onDensity={onDensity}
+      table={{ id, marks: display.marks, onSort: updateSort, onEdit: editCell, onDelete: stageDelete,
+        sort: selectedSort ? { column: columns.findIndex(column => column.name === selectedSort.column), ascending: !selectedSort.descending } : undefined }} />}
+    <footer className="table-paging"><span aria-live="polite">Page {Math.floor((request.cursor ?? 0) / request.pageSize) + 1}{changes.length > 0 && ' · Review or discard changes before navigating'}</span>
+      <div><button className="icon-button" aria-label="Previous page" disabled={!allowNavigate || !request.cursor} onClick={() => setRequest(current => ({ ...current, cursor: Math.max(0, (current.cursor ?? 0) - current.pageSize) }))}><ChevronLeft size={17} /></button>
+      <button className="icon-button" aria-label="Next page" disabled={!allowNavigate || page?.nextCursor == null} onClick={() => setRequest(current => ({ ...current, cursor: page?.nextCursor ?? null }))}><ChevronRight size={17} /></button></div>
+    </footer>
+    {cell && <CellEditor column={cell.column} initial={cell.value} onClose={() => setCell(undefined)} onSave={saveCell} />}
+    {insert && <NewRow columns={columns} onClose={() => setInsert(false)} onSave={values => { replace(Math.min(0, ...changes.map(change => change.row)) - 1, { kind: 'insert', values }); setInsert(false); }} />}
+    {review && page && <EditDiff page={page} changes={changes} report={report} applying={applying} onClose={() => setReview(false)} onApply={() => void apply()} onDiscard={discard} />}
+  </section>;
+}

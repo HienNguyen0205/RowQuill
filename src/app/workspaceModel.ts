@@ -3,8 +3,8 @@ import type { WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/
 export const defaultLayout: WorkspaceLayout = { explorerWidth: 260, resultsHeight: 265, explorerHidden: false, theme: 'dark', density: 'normal' };
 
 export function draftOf(tab: WorkspaceDraft): WorkspaceDraft {
-  const { id, title, connectionId, savedText, text, eol, selection, path, preview } = tab;
-  return { id, title, connectionId, savedText, text, eol, selection, path, preview };
+  const { id, title, connectionId, savedText, text, eol, selection, path, preview, table } = tab;
+  return { id, title, connectionId, savedText, text, eol, selection, path, preview, table };
 }
 
 export function sameWorkspace(a: WorkspaceSnapshot | undefined, b: WorkspaceSnapshot) {
@@ -13,7 +13,7 @@ export function sameWorkspace(a: WorkspaceSnapshot | undefined, b: WorkspaceSnap
     b.tabs.every((right, index) => {
       const left = a.tabs[index];
       return left.id === right.id && left.title === right.title && left.connectionId === right.connectionId &&
-        left.text === right.text && left.savedText === right.savedText && left.path === right.path && left.eol === right.eol && left.preview === right.preview &&
+        left.text === right.text && left.savedText === right.savedText && left.path === right.path && left.eol === right.eol && left.preview === right.preview && left.table === right.table &&
         left.selection.anchorUtf16 === right.selection.anchorUtf16 && left.selection.focusUtf16 === right.selection.focusUtf16;
     });
 }

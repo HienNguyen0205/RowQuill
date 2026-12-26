@@ -211,6 +211,7 @@ pub fn profile_from_url(
             environment: Environment::Local,
             group: None,
             save_history: false,
+            grid_read_only: false,
         },
         password,
     ))

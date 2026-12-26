@@ -11,6 +11,7 @@ interface Props {
   onCloseSearch: () => void; onOpenSearch: () => void;
   onAdd: () => void; onEdit: (profile: ConnectionProfile) => void;
   onActivate: (connectionId: string) => void; onPreview: (object: ObjectRef) => void;
+  onBrowse?: (object: ObjectRef) => void;
 }
 
 const icons = { database: Database, schema: Folder, table: Table2, view: Eye, column: Columns3 };
@@ -81,7 +82,7 @@ export function Explorer(props: Props) {
   }
 
   function activate(row: VisibleNode) {
-    if (canPreview(row.object)) props.onPreview(row.object);
+    if (canPreview(row.object)) (props.onBrowse ?? props.onPreview)(row.object);
     else {
       if (row.level === 1) props.onActivate(row.profile.id);
       toggle(row.object);
@@ -128,7 +129,7 @@ export function Explorer(props: Props) {
             <div className="tree-node">
             <div className={`tree-item${row.key === current ? ' tree-current' : ''}${row.level === 1 && row.profile.id === props.activeId ? ' tree-source' : ''}`} role="treeitem" aria-level={row.level} aria-selected={row.key === roving} aria-expanded={row.object.kind === 'column' ? undefined : !!node?.expanded} tabIndex={row.key === roving ? 0 : -1} data-tree-key={row.key}
               aria-label={row.title} title={row.level === 1 ? `${row.object.database} · ${row.profile.host}` : qualifiedName(row.object)} style={{ paddingInlineStart: 7 + (row.level - 1) * 15 }}
-              onFocus={() => setCurrent(row.key)} onKeyDown={event => keyDown(event, row, index)} onDoubleClick={() => { if (canPreview(row.object)) props.onPreview(row.object); }} onContextMenu={event => { event.preventDefault(); focus(row.key); setMenu(row.key); }}>
+              onFocus={() => setCurrent(row.key)} onKeyDown={event => keyDown(event, row, index)} onDoubleClick={() => { if (canPreview(row.object)) (props.onBrowse ?? props.onPreview)(row.object); }} onContextMenu={event => { event.preventDefault(); focus(row.key); setMenu(row.key); }}>
               <button type="button" tabIndex={-1} aria-hidden="true" className="tree-chevron" disabled={row.object.kind === 'column'} onClick={() => { focus(row.key); toggle(row.object); }}>{row.object.kind !== 'column' && (node?.expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}</button>
               <Icon size={15} className={`object-icon ${row.object.kind}`} />
               <span className="tree-label" onClick={() => { focus(row.key); if (row.level === 1) { props.onActivate(row.profile.id); if (!node?.expanded) toggle(row.object); } }}>
@@ -138,7 +139,8 @@ export function Explorer(props: Props) {
               <button className="icon-button tree-menu" type="button" tabIndex={-1} aria-label={`Actions for ${row.title}`} onClick={() => setMenu(menu === row.key ? '' : row.key)}><MoreHorizontal size={15} /></button>
             </div>
             {menu === row.key && <div className="tree-popup" role="group" aria-label={`Actions for ${row.title}`} onKeyDown={event => { if (event.key === 'Escape') { setMenu(''); focus(row.key); } }}>
-              {canPreview(row.object) && <button autoFocus onClick={() => { props.onPreview(row.object); setMenu(''); }}>Open data preview</button>}
+              {canPreview(row.object) && props.onBrowse && <button autoFocus onClick={() => { props.onBrowse?.(row.object); setMenu(''); }}>Open table data</button>}
+              {canPreview(row.object) && <button autoFocus={!props.onBrowse} onClick={() => { props.onPreview(row.object); setMenu(''); }}>Open data preview</button>}
               <button autoFocus={!canPreview(row.object)} onClick={() => { copy(row.object); setMenu(''); focus(row.key); }}><Copy size={13} />Copy qualified name</button>
               {row.object.kind !== 'column' && <button onClick={() => { load(row.object, true); setMenu(''); focus(row.key); }}><RefreshCw size={13} />Refresh</button>}
               {row.level === 1 && <button onClick={() => { props.onEdit(row.profile); setMenu(''); }}>Edit connection</button>}
@@ -153,7 +155,7 @@ export function Explorer(props: Props) {
     </> : <div className="source-empty"><span className="section-icon"><Database size={19} /></span><h3>No connections yet</h3><p>{ipc.desktopAvailable ? 'Add a PostgreSQL connection to browse its schemas.' : 'Open the desktop app to connect to PostgreSQL.'}</p><button className="quiet-button" disabled={!ipc.desktopAvailable} onClick={props.onAdd}><Plus size={14} />New connection</button></div>}
     {notice && <p className="tree-feedback" role="status">{notice}</p>}
     {props.searchOpen && <ObjectFinder profiles={props.profiles} activeId={props.activeId} onClose={props.onCloseSearch} onPick={object => {
-      if (canPreview(object)) props.onPreview(object);
+      if (canPreview(object)) (props.onBrowse ?? props.onPreview)(object);
       else if (object.kind === 'column') copy(object);
       else {
         const profile = props.profiles.find(item => item.id === object.connectionId);

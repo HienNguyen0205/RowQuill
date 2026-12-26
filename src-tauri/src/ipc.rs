@@ -1,5 +1,9 @@
 use crate::catalog::{Catalog, CatalogPage, ObjectRef};
 use crate::export::{self, ExportReport, ExportSpec, ResultCache};
+use crate::postgres::{
+    edits::{self, EditBatch, EditReport},
+    table::{self, TableBrowseRequest, TablePage},
+};
 use crate::sql_span::{self, StatementSpan, TextSelection};
 use crate::workspace::{HistoryPage, Workspace, WorkspaceSnapshot};
 use crate::{
@@ -99,6 +103,34 @@ pub(crate) fn preview_object(
     object: ObjectRef,
 ) -> Result<String, AppError> {
     catalog.preview_sql(&profiles.get(&object.connection_id)?, &object)
+}
+
+#[tauri::command]
+pub(crate) async fn browse_table(
+    profiles: State<'_, Arc<Profiles>>,
+    request: TableBrowseRequest,
+) -> Result<TablePage, AppError> {
+    let profile = profiles.get(&request.object.connection_id)?;
+    let password = profiles.password(&profile.id)?;
+    let connection = connection::connect(&profile, password.as_deref().map(String::as_str)).await?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        table::browse(&connection.client, &profile, &request),
+    )
+    .await
+    .map_err(|_| AppError::new("table_timeout", "Browsing this table timed out.", true))?
+}
+
+#[tauri::command]
+pub(crate) async fn apply_table_edits(
+    profiles: State<'_, Arc<Profiles>>,
+    request: EditBatch,
+) -> Result<EditReport, AppError> {
+    let profile = profiles.get(&request.table.object.connection_id)?;
+    let password = profiles.password(&profile.id)?;
+    let mut connection =
+        connection::connect(&profile, password.as_deref().map(String::as_str)).await?;
+    Ok(edits::apply(&mut connection.client, &profile, &request).await)
 }
 
 #[tauri::command]

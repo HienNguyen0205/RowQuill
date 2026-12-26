@@ -1,6 +1,7 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
+import type { EditBatch, EditReport, TableBrowseRequest, TablePage } from './contracts';
 
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
@@ -13,6 +14,8 @@ export const openCaFile = () => invoke<string | null>('open_ca_file');
 export const listChildren = (parent: ObjectRef, refresh = false) => invoke<CatalogPage>('list_children', { parent, refresh });
 export const searchObjects = (connectionIds: string[], query: string) => invoke<ObjectRef[]>('search_objects', { connectionIds, query });
 export const previewObject = (object: ObjectRef) => invoke<string>('preview_object', { object });
+export const browseTable = (request: TableBrowseRequest) => invoke<TablePage>('browse_table', { request });
+export const applyTableEdits = (request: EditBatch) => invoke<EditReport>('apply_table_edits', { request });
 export const resolveStatement = (text: string, selection: TextSelection) => invoke<StatementSpan>('resolve_statement', { text, selection });
 export const openSqlFile = () => invoke<SqlFile | null>('open_sql_file');
 export const saveSqlFile = (name: string, text: string) => invoke<SavedSqlFile | null>('save_sql_file', { name, text });

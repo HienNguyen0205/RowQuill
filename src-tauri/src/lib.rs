@@ -67,6 +67,8 @@ pub fn run() {
             ipc::list_children,
             ipc::search_objects,
             ipc::preview_object,
+            ipc::browse_table,
+            ipc::apply_table_edits,
             ipc::export_result_csv,
             ipc::release_result,
             ipc::save_workspace,

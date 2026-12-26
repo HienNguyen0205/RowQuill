@@ -14,6 +14,7 @@ export interface ConnectionProfile {
   environment: Environment;
   group?: string | null;
   saveHistory: boolean;
+  gridReadOnly?: boolean;
 }
 export type CredentialChange = { kind: 'keep' | 'forget' } | { kind: 'set'; remember: boolean; password: string };
 export interface ConnectionTest { serverVersion: string; database: string }
@@ -23,13 +24,29 @@ export interface ObjectRef {
   name: string; relation?: string | null; dataType?: string | null;
 }
 export interface CatalogPage { parent: ObjectRef; generation: number; objects: ObjectRef[] }
+export interface TableColumn { name: string; dataType: string; typeOid: number; inputType: string | null; nullable: boolean; editable: boolean; hasDefault: boolean }
+export interface TableRef { object: ObjectRef; oid: number; primaryKey: string[]; columns: TableColumn[] }
+export interface RowIdentity { originalPk: string[]; rowVersion: string }
+export interface TableRow { cells: Row; identity: RowIdentity | null }
+export interface TableBrowseRequest {
+  object: ObjectRef; filters: { column: string; value: string | null }[];
+  sort: { column: string; descending: boolean }[]; cursor: number | null; pageSize: number;
+}
+export interface TablePage {
+  table: TableRef; rows: TableRow[]; nextCursor: number | null; editable: boolean; readOnlyReason: string | null;
+  canInsert: boolean; canUpdate: boolean; canDelete: boolean;
+}
+export type EditValues = Record<string, string | null>;
+export type EditOperation = { kind: 'insert'; values: EditValues } | { kind: 'update'; identity: RowIdentity; values: EditValues } | { kind: 'delete'; identity: RowIdentity };
+export interface EditBatch { table: TableRef; operations: EditOperation[] }
+export interface EditReport { status: 'committed' | 'conflict' | 'failed' | 'unknown'; operationIndex: number | null; error: AppError | null }
 export interface TextSelection { anchorUtf16: number; focusUtf16: number }
 export interface StatementSpan { startUtf16: number; endUtf16: number }
 export interface SqlFile { name: string; text: string; path?: string }
 export interface SavedSqlFile { name: string; path: string }
 export interface WorkspaceDraft {
   id: string; title: string; text: string; savedText: string; connectionId: string;
-  selection: TextSelection; eol: '\n' | '\r\n'; path?: string | null; preview?: boolean;
+  selection: TextSelection; eol: '\n' | '\r\n'; path?: string | null; preview?: boolean; table?: ObjectRef;
 }
 export interface WorkspaceLayout { explorerWidth: number; resultsHeight: number; explorerHidden: boolean; theme: 'light' | 'dark'; density: 'compact' | 'normal' | 'comfortable' }
 export interface WorkspaceSnapshot { activeId: string; tabs: WorkspaceDraft[]; layout: WorkspaceLayout }

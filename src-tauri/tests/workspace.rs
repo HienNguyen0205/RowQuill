@@ -23,6 +23,7 @@ fn restores_unsaved_tabs_and_layout_without_restoring_session() {
             eol: "\n".into(),
             path: Some("C:/scratch/test.sql".into()),
             preview: false,
+            table: None,
         }],
         layout: Layout {
             explorer_width: 310,

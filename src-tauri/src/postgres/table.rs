@@ -1,0 +1,387 @@
+use crate::{
+    catalog::{ObjectKind, ObjectRef, quote_identifier as ident},
+    error::AppError,
+    profiles::ConnectionProfile,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use tokio_postgres::{GenericClient, types::ToSql};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableBrowseRequest {
+    pub object: ObjectRef,
+    pub filters: Vec<Filter>,
+    pub sort: Vec<Sort>,
+    pub cursor: Option<u32>,
+    pub page_size: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Filter {
+    pub column: String,
+    pub value: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Sort {
+    pub column: String,
+    pub descending: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableRef {
+    pub object: ObjectRef,
+    pub oid: u32,
+    pub primary_key: Vec<String>,
+    pub columns: Vec<Column>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Column {
+    pub name: String,
+    pub data_type: String,
+    pub type_oid: u32,
+    pub input_type: Option<String>,
+    pub nullable: bool,
+    pub editable: bool,
+    pub has_default: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowIdentity {
+    pub original_pk: Vec<String>,
+    pub row_version: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TableRow {
+    pub cells: Vec<Option<String>>,
+    pub identity: Option<RowIdentity>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TablePage {
+    pub table: TableRef,
+    pub rows: Vec<TableRow>,
+    pub next_cursor: Option<u32>,
+    pub editable: bool,
+    pub read_only_reason: Option<&'static str>,
+    pub can_insert: bool,
+    pub can_update: bool,
+    pub can_delete: bool,
+}
+
+pub(crate) struct TableMetadata {
+    pub table: TableRef,
+    pub qualified: String,
+    pub kind: String,
+    pub can_insert: bool,
+    pub can_update: bool,
+    pub can_delete: bool,
+}
+
+pub(crate) fn table_error(error: tokio_postgres::Error) -> AppError {
+    if let Some(error) = error.as_db_error() {
+        let mut problem = AppError::new("table_query", error.message(), false);
+        problem.details = Some(error.code().code().to_owned());
+        return problem;
+    }
+    AppError::new(
+        "table_connection",
+        "The PostgreSQL connection was interrupted.",
+        true,
+    )
+}
+
+pub(crate) fn qualified(
+    profile: &ConnectionProfile,
+    object: &ObjectRef,
+) -> Result<String, AppError> {
+    if let Some(schema) = &object.schema
+        && !schema.is_empty()
+        && !object.name.is_empty()
+        && object.connection_id == profile.id
+        && object.database == profile.database
+        && matches!(object.kind, ObjectKind::Table | ObjectKind::View)
+        && ![schema, &object.name]
+            .iter()
+            .any(|value| value.contains('\0') || value.len() > 512)
+    {
+        return Ok(format!("{}.{}", ident(schema), ident(&object.name)));
+    }
+    Err(AppError::new(
+        "table_object",
+        "Select a table or view in this database.",
+        false,
+    ))
+}
+
+pub(crate) async fn metadata(
+    client: &impl GenericClient,
+    profile: &ConnectionProfile,
+    object: &ObjectRef,
+) -> Result<TableMetadata, AppError> {
+    let qualified = qualified(profile, object)?;
+    let header = client.query_opt("SELECT c.oid, c.relkind::text, has_table_privilege(c.oid, 'INSERT'), has_table_privilege(c.oid, 'UPDATE'), has_table_privilege(c.oid, 'DELETE') FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r','p','v','m','f')", &[&object.schema.as_deref().unwrap_or_default(), &object.name]).await.map_err(table_error)?
+        .ok_or_else(|| AppError::new("table_object", "This relation was removed or renamed. Refresh the explorer.", true))?;
+    let oid = header.get::<_, u32>(0);
+    let kind = header.get::<_, String>(1);
+    let column_rows = client.query("SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.atttypid, a.attnotnull, a.attgenerated <> '' OR a.attidentity = 'a', a.atthasdef OR a.attidentity <> '', t.typname, tn.nspname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid = a.atttypid JOIN pg_catalog.pg_namespace tn ON tn.oid = t.typnamespace WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum", &[&oid]).await.map_err(table_error)?;
+    let columns = column_rows
+        .into_iter()
+        .map(|row| {
+            let name = row.get::<_, String>(6);
+            let namespace = row.get::<_, String>(7);
+            let input_type = (namespace == "pg_catalog"
+                && matches!(
+                    name.as_str(),
+                    "text"
+                        | "varchar"
+                        | "bpchar"
+                        | "bool"
+                        | "int2"
+                        | "int4"
+                        | "int8"
+                        | "numeric"
+                        | "date"
+                        | "time"
+                        | "timetz"
+                        | "timestamp"
+                        | "timestamptz"
+                        | "uuid"
+                ))
+            .then_some(name);
+            Column {
+                name: row.get(0),
+                data_type: row.get(1),
+                type_oid: row.get(2),
+                nullable: !row.get::<_, bool>(3),
+                editable: input_type.is_some() && !row.get::<_, bool>(4),
+                has_default: row.get(5),
+                input_type,
+            }
+        })
+        .collect();
+    let primary_key = client.query("SELECT a.attname FROM pg_catalog.pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, position) JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum WHERE i.indrelid = $1 AND i.indisprimary AND i.indisvalid AND k.position <= i.indnkeyatts ORDER BY k.position", &[&oid]).await.map_err(table_error)?.into_iter().map(|row| row.get(0)).collect();
+    let mut canonical = object.clone();
+    canonical.kind = if matches!(kind.as_str(), "v" | "m") {
+        ObjectKind::View
+    } else {
+        ObjectKind::Table
+    };
+    canonical.data_type = None;
+    canonical.relation = None;
+    Ok(TableMetadata {
+        table: TableRef {
+            object: canonical,
+            oid,
+            columns,
+            primary_key,
+        },
+        qualified,
+        kind,
+        can_insert: header.get(2),
+        can_update: header.get(3),
+        can_delete: header.get(4),
+    })
+}
+
+impl TableMetadata {
+    pub(crate) fn typed_pk(&self) -> bool {
+        matches!(self.kind.as_str(), "r" | "p")
+            && !self.table.primary_key.is_empty()
+            && self.table.primary_key.iter().all(|name| {
+                self.column(name)
+                    .is_ok_and(|column| column.input_type.is_some())
+            })
+    }
+
+    pub(crate) fn source(&self) -> String {
+        if self.kind == "r" {
+            format!("ONLY {}", self.qualified)
+        } else {
+            self.qualified.clone()
+        }
+    }
+
+    pub(crate) fn column(&self, name: &str) -> Result<&Column, AppError> {
+        self.table
+            .columns
+            .iter()
+            .find(|column| column.name == name)
+            .ok_or_else(|| {
+                AppError::new(
+                    "table_column",
+                    "This column does not belong to the table. Reload its data.",
+                    false,
+                )
+            })
+    }
+}
+
+pub(crate) fn parameter(position: usize, column: &Column) -> Result<String, AppError> {
+    let data_type = column.input_type.as_deref().ok_or_else(|| {
+        AppError::new(
+            "table_type",
+            "Actions on this column type are read-only.",
+            false,
+        )
+    })?;
+    Ok(format!(
+        "${position}::pg_catalog.text::pg_catalog.{}",
+        ident(data_type)
+    ))
+}
+
+pub async fn browse(
+    client: &impl GenericClient,
+    profile: &ConnectionProfile,
+    request: &TableBrowseRequest,
+) -> Result<TablePage, AppError> {
+    if !(1..=200).contains(&request.page_size)
+        || request.filters.len() > 16
+        || request.sort.len() > 16
+        || request.filters.iter().any(|filter| {
+            filter
+                .value
+                .as_ref()
+                .is_some_and(|value| value.len() > 65_536)
+        })
+    {
+        return Err(AppError::new(
+            "table_page",
+            "Choose a page of up to 200 rows and up to 16 filters and sort columns.",
+            false,
+        ));
+    }
+    let meta = metadata(client, profile, &request.object).await?;
+    let columns = &meta.table.columns;
+    let has_identity = meta.typed_pk();
+    let read_only_reason = if profile.grid_read_only {
+        Some("Grid edits are disabled for this connection.")
+    } else if !has_identity {
+        Some("This relation has no supported primary key for editing.")
+    } else if !(meta.can_insert || meta.can_update || meta.can_delete) {
+        Some("PostgreSQL grants no write privileges on this table.")
+    } else {
+        None
+    };
+    let editable = read_only_reason.is_none();
+    let mut fields: Vec<_> = columns
+        .iter()
+        .map(|column| format!("r.{}::pg_catalog.text", ident(&column.name)))
+        .collect();
+    if has_identity {
+        fields.push("r.xmin::pg_catalog.text".to_owned());
+    }
+    if fields.is_empty() {
+        fields.push("1".to_owned());
+    }
+
+    let mut predicates = Vec::new();
+    let mut params: Vec<&(dyn ToSql + Sync)> = Vec::new();
+    for filter in &request.filters {
+        let column = meta.column(&filter.column)?;
+        params.push(&filter.value);
+        predicates.push(format!(
+            "r.{} IS NOT DISTINCT FROM {}",
+            ident(&column.name),
+            parameter(params.len(), column)?
+        ));
+    }
+    let mut visited = HashSet::new();
+    let mut order = Vec::new();
+    for sort in &request.sort {
+        let column = meta.column(&sort.column)?;
+        if visited.insert(column.name.as_str()) {
+            let expression = if column.input_type.is_some() {
+                format!("r.{}", ident(&column.name))
+            } else {
+                format!("r.{}::pg_catalog.text COLLATE \"C\"", ident(&column.name))
+            };
+            order.push(format!(
+                "{expression} {} NULLS LAST",
+                if sort.descending { "DESC" } else { "ASC" }
+            ));
+        }
+    }
+    for key in &meta.table.primary_key {
+        if visited.insert(key) {
+            order.push(format!("r.{}", ident(key)));
+        }
+    }
+    if !has_identity {
+        match meta.kind.as_str() {
+            "r" | "p" | "m" => order.extend(["r.tableoid".into(), "r.ctid".into()]),
+            _ => order.extend(
+                fields
+                    .iter()
+                    .map(|field| format!("({field})::pg_catalog.text COLLATE \"C\"")),
+            ),
+        }
+    }
+    let mut sql = format!("SELECT {} FROM {} AS r", fields.join(", "), meta.source());
+    if !predicates.is_empty() {
+        sql.push_str(&format!(" WHERE {}", predicates.join(" AND ")));
+    }
+    if !order.is_empty() {
+        sql.push_str(&format!(" ORDER BY {}", order.join(", ")));
+    }
+    let start = request.cursor.unwrap_or_default();
+    let limit = i64::from(request.page_size) + 1;
+    let offset = i64::from(start);
+    sql.push_str(&format!(
+        " LIMIT ${} OFFSET ${}",
+        params.len() + 1,
+        params.len() + 2
+    ));
+    params.extend([&limit as &(dyn ToSql + Sync), &offset]);
+    let raw = client.query(&sql, &params).await.map_err(table_error)?;
+    let next_cursor = if raw.len() > request.page_size as usize {
+        start.checked_add(request.page_size)
+    } else {
+        None
+    };
+    let key_indices: Vec<_> = meta
+        .table
+        .primary_key
+        .iter()
+        .filter_map(|key| columns.iter().position(|column| &column.name == key))
+        .collect();
+    let mut size = 0;
+    let mut rows = Vec::new();
+    for row in raw.into_iter().take(request.page_size as usize) {
+        let cells: Vec<Option<String>> = (0..columns.len()).map(|index| row.get(index)).collect();
+        size += cells.iter().flatten().map(String::len).sum::<usize>();
+        if size > 32 * 1024 * 1024 {
+            return Err(AppError::new(
+                "table_page_size",
+                "This page is larger than 32 MiB. Choose a smaller page size.",
+                true,
+            ));
+        }
+        let identity = editable.then(|| RowIdentity {
+            original_pk: key_indices
+                .iter()
+                .map(|index| cells[*index].clone().unwrap_or_default())
+                .collect(),
+            row_version: row.get(columns.len()),
+        });
+        rows.push(TableRow { cells, identity });
+    }
+    Ok(TablePage {
+        table: meta.table,
+        rows,
+        next_cursor,
+        editable,
+        read_only_reason,
+        can_insert: editable && meta.can_insert,
+        can_update: editable && meta.can_update,
+        can_delete: editable && meta.can_delete,
+    })
+}

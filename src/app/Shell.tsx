@@ -12,6 +12,8 @@ interface Props {
   explorer: ReactNode;
   editor: ReactNode;
   results: ReactNode;
+  dataTabs?: ReactNode;
+  dataActive?: boolean;
   tabs?: ReactNode;
   toolbar?: ReactNode;
   status?: ReactNode;
@@ -26,6 +28,7 @@ export function WorkspaceShell(props: Props) {
   const explorer = useRef<HTMLElement>(null);
   const editor = useRef<HTMLElement>(null);
   const results = useRef<HTMLElement>(null);
+  const data = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const palette = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
@@ -76,8 +79,9 @@ export function WorkspaceShell(props: Props) {
         event.preventDefault();
         openPalette();
       } else if (event.key === 'F6') {
-        const inspector = results.current?.querySelector<HTMLElement>('[data-focus-inspector]');
-        const regions = [props.explorerHidden ? null : explorer.current, editor.current, results.current, inspector]
+        const activeResults = props.dataActive ? data.current?.querySelector<HTMLElement>('.data-tab-panel:not([hidden])') : results.current;
+        const inspector = activeResults?.querySelector<HTMLElement>('[data-focus-inspector]');
+        const regions = [props.explorerHidden ? null : explorer.current, props.dataActive ? null : editor.current, activeResults, inspector]
           .filter((node): node is HTMLElement => !!node);
         const current = inspector?.contains(document.activeElement) ? regions.length - 1
           : regions.findIndex(node => node.contains(document.activeElement));
@@ -92,7 +96,7 @@ export function WorkspaceShell(props: Props) {
     }
     window.addEventListener('keydown', keyDown, true);
     return () => window.removeEventListener('keydown', keyDown, true);
-  }, [paletteOpen, props.actions, props.explorerHidden]);
+  }, [paletteOpen, props.actions, props.explorerHidden, props.dataActive]);
 
   const layout = { '--explorer-width': `${explorerWidth}px`, '--results-height': `${resultsHeight}px` } as CSSProperties;
 
@@ -111,6 +115,8 @@ export function WorkspaceShell(props: Props) {
       <main className="console-area">
         {props.tabs}
         {props.toolbar}
+        <section ref={data} aria-label="Table workspace" className="table-workspace" hidden={!props.dataActive}>{props.dataTabs}</section>
+        <div className="sql-workspace" hidden={props.dataActive}>
         <section className="editor-panel" ref={editor} tabIndex={-1} aria-label={strings.editor} data-active-tab={props.activeTabId}
           onFocus={event => { if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLTextAreaElement>('.monaco-editor textarea')?.focus(); }}>{props.editor}</section>
         <div className="splitter horizontal" role="separator" aria-label="Results height" aria-orientation="horizontal" aria-valuemin={155} aria-valuemax={480} aria-valuenow={resultsHeight} tabIndex={0}
@@ -118,6 +124,7 @@ export function WorkspaceShell(props: Props) {
           onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resize({ resultsHeight: Math.min(480, Math.max(155, window.innerHeight - event.clientY - 28)) }); }} />
         <section className="results-panel" ref={results} tabIndex={-1} aria-label={strings.results}
           onFocus={event => { if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus(); }}>{props.results}</section>
+        </div>
       </main>
     </div>
     <footer className="statusbar">{props.status}</footer>

@@ -1,0 +1,30 @@
+.table-tab { display: flex; flex-direction: column; flex: 1; height: 100%; min-height: 0; min-width: 0; background: var(--editor); }
+.table-tab-header { display: flex; gap: 12px; padding: 12px 16px; align-items: center; background: var(--panel); border-bottom: 1px solid var(--line); }
+.table-tab-header > svg { color: var(--accent); }
+.table-tab-header h2 { margin: 2px 0 0; font: 600 16px var(--mono); overflow-wrap: anywhere; }
+.table-schema, .table-paging, .table-banner, .insert-input small { color: var(--muted); }
+.table-tab-buttons, .table-filter, .table-paging, .table-banner { display: flex; align-items: center; gap: 8px; }
+.table-tab-buttons { margin-inline-start: auto; flex-wrap: wrap; justify-content: end; }
+.table-filter { flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel-low); }
+.table-filter input:not([type='checkbox']), .table-filter select, .input-stack input:not([type='checkbox']), .input-stack select, .input-stack textarea { padding: 5px 8px; background: var(--editor); border: 1px solid var(--line); border-radius: 5px; }
+.table-filter input[type='checkbox'], .input-stack input[type='checkbox'] { accent-color: var(--accent); }
+.table-paging { margin-top: auto; justify-content: space-between; padding: 4px 12px; background: var(--panel); border-top: 1px solid var(--line); }
+.table-paging > div { display: flex; gap: 4px; }
+.table-banner { margin: 0; padding: 7px 12px; border-bottom: 1px solid var(--line); }
+.table-mark { margin-inline-start: auto; font-size: 8px; color: var(--warning); }
+.grid-cell[data-edit] { box-shadow: inset 2px 0 var(--accent); }
+.grid-cell[data-edit='delete'] { text-decoration: line-through; box-shadow: inset 2px 0 var(--danger); }
+.table-dialog { width: min(570px, calc(100vw - 40px)); }
+.table-dialog-content { padding: 12px 16px; max-height: 55dvh; overflow: auto; }
+.input-stack { display: grid; gap: 9px; }
+.input-stack textarea { resize: vertical; min-height: 56px; }
+.insert-input, .insert-input label { display: grid; gap: 5px; }
+.diff-list { display: grid; gap: 8px; }
+.diff-entry { background: var(--editor); border: 1px solid var(--line); padding: 9px 10px; border-radius: 5px; }
+.diff-entry.diff-error { border-color: var(--danger); }
+.diff-entry header, .diff-entry dd { display: flex; gap: 12px; flex-wrap: wrap; }
+.diff-entry dl { margin: 7px 0 0; }
+.diff-entry dl > div { display: grid; grid-template-columns: minmax(80px, 1fr) 3fr; padding-top: 4px; }
+.diff-entry dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); }
+.diff-entry del { color: var(--danger); }
+.diff-entry ins { text-decoration: none; color: var(--accent); }
