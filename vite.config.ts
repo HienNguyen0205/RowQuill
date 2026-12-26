@@ -4,5 +4,6 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  server: { watch: { ignored: ['**/src-tauri/**', '**/.superpowers/**'] } },
   test: { environment: 'jsdom', setupFiles: ['./src/test/setup.ts'] },
 });
