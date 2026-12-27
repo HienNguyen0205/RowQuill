@@ -60,7 +60,7 @@ impl From<CredentialInput> for CredentialChange {
     }
 }
 
-fn credentials<'a>(
+pub(crate) fn credentials<'a>(
     password: &'a Option<Zeroizing<String>>,
     ssh: &'a Option<Zeroizing<String>>,
     reuse_tunnel: bool,
@@ -302,7 +302,7 @@ fn file_error(message: &'static str) -> AppError {
     AppError::new("file", message, true)
 }
 
-async fn pick_file(
+pub(crate) async fn pick_file(
     app: &AppHandle,
     title: &str,
     filter: &str,

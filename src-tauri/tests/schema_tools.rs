@@ -1,0 +1,486 @@
+use std::collections::BTreeMap;
+
+use rowquill::{
+    catalog::{ObjectKind, ObjectRef},
+    data_tools::{ImportMapping, apply_import, compare_data, export_table, parse_import},
+    postgres::connection::{ConnectCredentials, connect, profile_from_url},
+    profiles::{ConnectionProfile, Engine},
+    query::{QueryEvent, RunStatus},
+    schema_tools::{ColumnShape, RelationShape, SchemaSnapshot, compare, load},
+    session::Sessions,
+};
+use serde_json::json;
+
+fn relation(schema: &str, name: &str, columns: &[&str]) -> RelationShape {
+    RelationShape {
+        object: ObjectRef {
+            connection_id: schema.into(),
+            database: "shop".into(),
+            schema: Some(schema.into()),
+            kind: ObjectKind::Table,
+            name: name.into(),
+            relation: None,
+            data_type: None,
+        },
+        columns: columns
+            .iter()
+            .map(|&name| ColumnShape {
+                name: name.into(),
+                data_type: "integer".into(),
+                nullable: true,
+                default_value: None,
+                special: None,
+                collation: None,
+            })
+            .collect(),
+        primary_key: Vec::new(),
+        foreign_keys: Vec::new(),
+        definitions: BTreeMap::new(),
+        plain_table: true,
+    }
+}
+
+fn snapshot(schema: &str, relations: Vec<RelationShape>) -> SchemaSnapshot {
+    SchemaSnapshot {
+        scope: ObjectRef {
+            connection_id: schema.into(),
+            database: "shop".into(),
+            schema: Some(schema.into()),
+            kind: ObjectKind::Schema,
+            name: schema.into(),
+            relation: None,
+            data_type: None,
+        },
+        engine: Engine::Postgres,
+        relations,
+    }
+}
+
+#[test]
+fn schema_diff_is_stable_and_migration_qualifies_the_destination() {
+    let source = snapshot(
+        "source",
+        vec![
+            relation("source", "order\"item", &["id", "quantity"]),
+            relation("source", "customer", &["id"]),
+        ],
+    );
+    let target = snapshot(
+        "target\"shop",
+        vec![
+            relation("target\"shop", "old", &["unused"]),
+            relation("target\"shop", "order\"item", &["id"]),
+        ],
+    );
+    let plan = compare(&source, &target).unwrap();
+    assert_eq!(plan.changes.len(), 3);
+    assert_eq!(
+        plan.changes
+            .iter()
+            .filter(|change| change.sql.is_some())
+            .count(),
+        2
+    );
+    assert!(
+        plan.changes.iter().any(
+            |change| change.sql.as_deref().is_some_and(|sql| sql.contains(
+                "ALTER TABLE \"target\"\"shop\".\"order\"\"item\" ADD COLUMN \"quantity\" integer"
+            ))
+        )
+    );
+    assert!(
+        plan.changes
+            .iter()
+            .any(|change| change.object == "old" && change.sql.is_none())
+    );
+    let mut reversed = source.clone();
+    reversed.relations.reverse();
+    assert_eq!(
+        serde_json::to_value(compare(&reversed, &target).unwrap()).unwrap(),
+        serde_json::to_value(plan).unwrap()
+    );
+}
+
+fn object(profile: &ConnectionProfile, schema: &str, name: &str, kind: ObjectKind) -> ObjectRef {
+    ObjectRef {
+        connection_id: profile.id.clone(),
+        database: profile.database.clone(),
+        schema: Some(schema.into()),
+        kind,
+        name: name.into(),
+        relation: None,
+        data_type: None,
+    }
+}
+
+fn mapping() -> Vec<ImportMapping> {
+    ["id", "note"]
+        .map(|name| ImportMapping {
+            source: name.into(),
+            target: name.into(),
+        })
+        .into()
+}
+
+async fn transfer(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    source: &ObjectRef,
+    target: &ObjectRef,
+) {
+    let bad = parse_import(b"id,note\r\n1,ok\r\n1,duplicate\r\n", "csv").unwrap();
+    let error = apply_import(profile, credentials, source, bad, mapping())
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("Input row 3"), "{error:?}");
+    let empty = compare_data(
+        (profile, credentials, source),
+        (profile, credentials, target),
+    )
+    .await
+    .unwrap();
+    assert_eq!(empty.added + empty.removed + empty.changed + empty.equal, 0);
+
+    let rows = parse_import(br#"[{"id":9007199254740993,"note":"first\nline"},{"id":2,"note":null},{"id":3,"note":""}]"#, "json").unwrap();
+    assert_eq!(
+        rows.preview().sample[0][0].as_deref(),
+        Some("9007199254740993")
+    );
+    assert_eq!(
+        apply_import(profile, credentials, source, rows, mapping())
+            .await
+            .unwrap()
+            .inserted,
+        3
+    );
+    let target_rows = parse_import(b"id,note\r\n2,\r\n3,\r\n4,target only\r\n", "csv").unwrap();
+    assert_eq!(
+        apply_import(profile, credentials, target, target_rows, mapping())
+            .await
+            .unwrap()
+            .inserted,
+        3
+    );
+    let diff = compare_data(
+        (profile, credentials, source),
+        (profile, credentials, target),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (diff.added, diff.changed, diff.removed, diff.equal),
+        (1, 1, 1, 1)
+    );
+    assert_eq!(
+        diff.changes
+            .iter()
+            .find(|change| change.kind == "changed")
+            .unwrap()
+            .after
+            .as_ref()
+            .unwrap()[1]
+            .value,
+        None
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let csv = directory.path().join("data.csv");
+    assert_eq!(
+        export_table(profile, credentials, source, &csv, false)
+            .await
+            .unwrap()
+            .rows,
+        3
+    );
+    let exported = std::fs::read_to_string(csv).unwrap();
+    assert!(exported.contains("2,\\N\r\n"));
+    assert!(exported.contains("9007199254740993,\"first\nline\""));
+}
+
+#[test]
+fn import_preview_reports_row_width_and_nested_json_without_losing_decimal_precision() {
+    let csv = parse_import(
+        b"id,note\r\n1,\"first\nline\"\r\n2,extra,field\r\n3,\\N\r\n4,\\\\N\r\n",
+        "csv",
+    )
+    .unwrap()
+    .preview();
+    assert_eq!(csv.sample[0][1].as_deref(), Some("first\nline"));
+    assert_eq!(csv.issues[0].line, 4);
+    assert_eq!(csv.sample[1][1], None);
+    assert_eq!(csv.sample[2][1].as_deref(), Some("\\N"));
+    let json = parse_import(
+        br#"[{"note":12345678901234567890.0010},{"note":{"nested":true}},{"note":1,"note":2}]"#,
+        "json",
+    )
+    .unwrap()
+    .preview();
+    assert_eq!(
+        json.sample[0][0].as_deref(),
+        Some("12345678901234567890.0010")
+    );
+    assert_eq!(
+        json.issues
+            .iter()
+            .map(|entry| entry.line)
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
+}
+
+#[tokio::test]
+async fn sqlite_schema_and_transfers_keep_composite_keys_and_stream_past_the_grid_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("fixture.csv");
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": uuid::Uuid::new_v4().to_string(), "label": "SQLite fixture", "engine": "sqlite", "database": "fixture.sqlite",
+        "sqlitePath": path, "environment": "local", "saveHistory": false
+    })).unwrap();
+    let fixture = rusqlite::Connection::open(&path).unwrap();
+    fixture.execute_batch("CREATE TABLE parent(a INTEGER,b INTEGER, PRIMARY KEY(b,a));
+        CREATE TABLE child(x INTEGER,y INTEGER, FOREIGN KEY(x,y) REFERENCES parent ON DELETE CASCADE);
+        CREATE INDEX child_key ON child(x,y); CREATE VIEW child_view AS SELECT * FROM child;
+        CREATE TABLE left_data(id BIGINT PRIMARY KEY,note TEXT);
+        CREATE TABLE right_data(id BIGINT PRIMARY KEY,note TEXT);
+        CREATE TABLE bulk(id INTEGER PRIMARY KEY,note TEXT);
+        WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<10005)
+        INSERT INTO bulk SELECT n,'=fixture' FROM rows;").unwrap();
+    let scope = object(&profile, "main", "main", ObjectKind::Schema);
+    let snapshot = load(&profile, Default::default(), &scope).await.unwrap();
+    let child = snapshot
+        .relations
+        .iter()
+        .find(|relation| relation.object.name == "child")
+        .unwrap();
+    assert_eq!(child.foreign_keys[0].columns, ["x", "y"]);
+    assert_eq!(child.foreign_keys[0].target_columns, ["b", "a"]);
+    assert!(child.foreign_keys[0].rules.contains("CASCADE"));
+    assert!(child.definitions.contains_key("Index · child_key"));
+    assert!(compare(&snapshot, &snapshot).unwrap().changes.is_empty());
+    transfer(
+        &profile,
+        Default::default(),
+        &object(&profile, "main", "left_data", ObjectKind::Table),
+        &object(&profile, "main", "right_data", ObjectKind::Table),
+    )
+    .await;
+    let csv = directory.path().join("bulk.csv");
+    let bulk = object(&profile, "main", "bulk", ObjectKind::Table);
+    let extra = (0..200)
+        .map(|index| format!("CREATE TABLE extra_{index}(id INTEGER);"))
+        .collect::<String>();
+    fixture.execute_batch(&extra).unwrap();
+    assert_eq!(
+        load(&profile, Default::default(), &scope)
+            .await
+            .unwrap_err()
+            .code,
+        "schema_size"
+    );
+    assert_eq!(
+        export_table(&profile, Default::default(), &bulk, &path, false)
+            .await
+            .unwrap_err()
+            .code,
+        "data_file"
+    );
+    assert_eq!(
+        export_table(&profile, Default::default(), &bulk, &csv, true)
+            .await
+            .unwrap()
+            .rows,
+        10005
+    );
+    assert!(
+        std::fs::read_to_string(csv)
+            .unwrap()
+            .contains("10005,'=fixture")
+    );
+    assert_eq!(
+        compare_data(
+            (&profile, Default::default(), &bulk),
+            (&profile, Default::default(), &bulk)
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "data_size"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL server"]
+async fn postgres_schema_metadata_migration_and_transfers() {
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))
+            .unwrap();
+    let password = password.as_deref().map(String::as_str);
+    let credentials = ConnectCredentials {
+        database: password,
+        ..Default::default()
+    };
+    let db = connect(&profile, password).await.unwrap();
+    let id = uuid::Uuid::new_v4().simple();
+    let source = format!("rq_m3_source_{id}");
+    let target = format!("rq_m3_target_{id}");
+    db.client.batch_execute(&format!("CREATE SCHEMA {source}; CREATE SCHEMA {target};
+        CREATE TABLE {source}.orders(id BIGINT PRIMARY KEY,note TEXT);
+        CREATE TABLE {target}.orders(id BIGINT PRIMARY KEY);
+        CREATE TABLE {source}.parent(a integer,b integer,PRIMARY KEY(b,a));
+        CREATE TABLE {source}.manual_pk(id integer PRIMARY KEY DEFERRABLE);
+        CREATE TABLE {source}.child(id integer PRIMARY KEY,x integer,y integer, FOREIGN KEY(x,y) REFERENCES {source}.parent(b,a) ON DELETE CASCADE);
+        CREATE INDEX child_position ON {source}.child(y DESC) WHERE x > 0;
+        CREATE VIEW {source}.child_view AS SELECT x FROM {source}.child;
+        CREATE TABLE {source}.left_data(id BIGINT PRIMARY KEY,note TEXT);
+        CREATE TABLE {target}.right_data(id BIGINT PRIMARY KEY,note TEXT);")).await.unwrap();
+    let from = load(
+        &profile,
+        credentials,
+        &object(&profile, &source, &source, ObjectKind::Schema),
+    )
+    .await
+    .unwrap();
+    let to = load(
+        &profile,
+        credentials,
+        &object(&profile, &target, &target, ObjectKind::Schema),
+    )
+    .await
+    .unwrap();
+    let child = from
+        .relations
+        .iter()
+        .find(|relation| relation.object.name == "child")
+        .unwrap();
+    assert_eq!(child.foreign_keys[0].target_columns, ["b", "a"]);
+    assert!(child.definitions["Index · child_position"].contains("WHERE"));
+    let diff = compare(&from, &to).unwrap();
+    assert!(
+        diff.changes
+            .iter()
+            .any(|entry| entry.object == "manual_pk" && entry.sql.is_none())
+    );
+    assert!(
+        diff.changes
+            .iter()
+            .any(|entry| entry.object == "child" && entry.sql.is_none())
+    );
+    assert!(
+        diff.changes
+            .iter()
+            .any(|entry| entry.object == "orders" && entry.sql.is_some())
+    );
+    let exists = db.client.query_one("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=$1 AND table_name='orders' AND column_name='note')", &[&target]).await.unwrap().get::<_, bool>(0);
+    assert!(!exists, "Preview unexpectedly applied a change.");
+    for change in diff.changes.iter().filter_map(|entry| entry.sql.as_deref()) {
+        db.client.batch_execute(change).await.unwrap();
+    }
+    transfer(
+        &profile,
+        credentials,
+        &object(&profile, &source, "left_data", ObjectKind::Table),
+        &object(&profile, &target, "right_data", ObjectKind::Table),
+    )
+    .await;
+    db.client
+        .batch_execute(&format!(
+            "DROP SCHEMA {source} CASCADE; DROP SCHEMA {target} CASCADE"
+        ))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_schema_metadata_migration_and_transfers() {
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": uuid::Uuid::new_v4().to_string(), "label": "MySQL fixture", "engine": "mysql", "host": "localhost",
+        "port": std::env::var("ROWQUILL_TEST_MYSQL_PORT").unwrap().parse::<u16>().unwrap(),
+        "database": "rowquill", "user": "rowquill", "environment": "local", "saveHistory": false,
+        "tls": { "mode": "verifyFull", "caPem": std::fs::read_to_string(std::env::var_os("ROWQUILL_TEST_MYSQL_CA").unwrap()).unwrap() }
+    })).unwrap();
+    let password = std::env::var("ROWQUILL_TEST_MYSQL_PASSWORD").unwrap();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let sessions = std::sync::Arc::new(Sessions::default());
+    let session = sessions
+        .open("m3", &profile, Some(&password))
+        .await
+        .unwrap();
+    let id = uuid::Uuid::new_v4().simple();
+    let from = format!("m3_src_{id}");
+    let to = format!("m3_dst_{id}");
+    let child = format!("m3_child_{id}");
+    let ddl = [
+        format!("CREATE TABLE {from}(id BIGINT PRIMARY KEY,note VARCHAR(80)) ENGINE=InnoDB"),
+        format!("CREATE TABLE {to}(id BIGINT PRIMARY KEY,note VARCHAR(80)) ENGINE=InnoDB"),
+        format!(
+            "CREATE TABLE {child}(id BIGINT PRIMARY KEY,parent BIGINT, INDEX by_parent (parent), FOREIGN KEY(parent) REFERENCES {from}(id), CHECK (id > 0)) ENGINE=InnoDB"
+        ),
+    ];
+    for sql in ddl {
+        mysql_statement(&sessions, &session, sql).await;
+    }
+    let schema = object(&profile, "rowquill", "rowquill", ObjectKind::Schema);
+    let snapshot = load(&profile, credentials, &schema).await.unwrap();
+    let relation = snapshot
+        .relations
+        .iter()
+        .find(|relation| relation.object.name == child)
+        .unwrap();
+    assert_eq!(relation.foreign_keys[0].target.name, from);
+    assert!(relation.definitions.contains_key("Index · by_parent"));
+    let mut before = snapshot.clone();
+    before
+        .relations
+        .retain(|relation| relation.object.name != from);
+    let diff = compare(&snapshot, &before).unwrap();
+    let sql = diff.changes[0].sql.as_deref().unwrap();
+    assert!(sql.contains("ENGINE=InnoDB DEFAULT CHARACTER SET"));
+    let copy = format!("m3_copy_{id}");
+    mysql_statement(
+        &sessions,
+        &session,
+        sql.replace(
+            &format!("`rowquill`.`{from}`"),
+            &format!("`rowquill`.`{copy}`"),
+        ),
+    )
+    .await;
+    transfer(
+        &profile,
+        credentials,
+        &object(&profile, "rowquill", &from, ObjectKind::Table),
+        &object(&profile, "rowquill", &to, ObjectKind::Table),
+    )
+    .await;
+    for table in [child, from, to, copy] {
+        mysql_statement(&sessions, &session, format!("DROP TABLE {table}")).await;
+    }
+}
+
+async fn mysql_statement(sessions: &std::sync::Arc<Sessions>, session: &str, sql: String) {
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+    sessions
+        .start(
+            "m3",
+            session,
+            uuid::Uuid::new_v4().to_string(),
+            sql,
+            Box::new(move |event| send.send(event).is_ok()),
+        )
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while let Some(event) = receive.recv().await {
+            if let QueryEvent::Finished { status, .. } = &event {
+                assert!(matches!(status, RunStatus::Succeeded), "{event:?}");
+                return;
+            }
+        }
+        panic!("missing query outcome")
+    })
+    .await
+    .unwrap();
+}

@@ -1,0 +1,252 @@
+use crate::{
+    catalog::ObjectRef,
+    data_tools::{self, DataDiff, ImportFile, ImportMapping, ImportPreview, ImportReport},
+    error::AppError,
+    export::ExportReport,
+    ipc::{credentials, pick_file},
+    profiles::{ConnectionProfile, Engine, Profiles},
+    schema_tools::{self, SchemaDiff, SchemaPair, SchemaSnapshot},
+};
+use serde::Serialize;
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
+
+async fn snapshot(profiles: &Profiles, scope: ObjectRef) -> Result<SchemaSnapshot, AppError> {
+    let profile = profiles.get(&scope.connection_id)?;
+    let password = profiles.password_for(&profile)?;
+    let ssh = profiles.ssh_password_for(&profile)?;
+    schema_tools::load(&profile, credentials(&password, &ssh, true), &scope).await
+}
+
+#[tauri::command]
+pub(crate) async fn load_schema(
+    profiles: State<'_, Arc<Profiles>>,
+    scope: ObjectRef,
+) -> Result<SchemaSnapshot, AppError> {
+    snapshot(&profiles, scope).await
+}
+
+#[tauri::command]
+pub(crate) async fn compare_schemas(
+    profiles: State<'_, Arc<Profiles>>,
+    request: SchemaPair,
+) -> Result<SchemaDiff, AppError> {
+    let (source, target) = tokio::try_join!(
+        snapshot(&profiles, request.source),
+        snapshot(&profiles, request.target)
+    )?;
+    schema_tools::compare(&source, &target)
+}
+
+#[tauri::command]
+pub(crate) async fn compare_table_data(
+    profiles: State<'_, Arc<Profiles>>,
+    request: SchemaPair,
+) -> Result<DataDiff, AppError> {
+    let source = profiles.get(&request.source.connection_id)?;
+    let target = profiles.get(&request.target.connection_id)?;
+    let source_password = profiles.password_for(&source)?;
+    let source_ssh = profiles.ssh_password_for(&source)?;
+    let target_password = profiles.password_for(&target)?;
+    let target_ssh = profiles.ssh_password_for(&target)?;
+    data_tools::compare_data(
+        (
+            &source,
+            credentials(&source_password, &source_ssh, true),
+            &request.source,
+        ),
+        (
+            &target,
+            credentials(&target_password, &target_ssh, true),
+            &request.target,
+        ),
+    )
+    .await
+}
+
+#[derive(Default)]
+pub(crate) struct ImportDraft(Mutex<Option<StagedImport>>);
+
+struct StagedImport {
+    token: String,
+    window: String,
+    created: Instant,
+    profile: ConnectionProfile,
+    object: ObjectRef,
+    file: ImportFile,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StagedPreview {
+    token: String,
+    file_name: String,
+    targets: Vec<String>,
+    preview: ImportPreview,
+}
+
+fn no_import() -> AppError {
+    AppError::new(
+        "import_expired",
+        "The import preview expired. Select the file again.",
+        false,
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn preview_table_import(
+    app: AppHandle,
+    window: WebviewWindow,
+    profiles: State<'_, Arc<Profiles>>,
+    draft: State<'_, ImportDraft>,
+    object: ObjectRef,
+) -> Result<Option<StagedPreview>, AppError> {
+    let profile = profiles.get(&object.connection_id)?;
+    if profile.grid_read_only || (profile.engine == Engine::Sqlite && profile.sqlite_read_only) {
+        return Err(AppError::new(
+            "import_read_only",
+            "This connection is configured as read-only for data tools.",
+            false,
+        ));
+    }
+    let Some(path) = pick_file(
+        &app,
+        "Choose a file to import",
+        "CSV or JSON",
+        &["csv", "json"],
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let file_name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let file = tokio::task::spawn_blocking(move || ImportFile::open(&path))
+        .await
+        .map_err(|_| no_import())??;
+    let password = profiles.password_for(&profile)?;
+    let ssh = profiles.ssh_password_for(&profile)?;
+    let relation = data_tools::table(&profile, credentials(&password, &ssh, true), &object).await?;
+    let targets = relation
+        .columns
+        .into_iter()
+        .filter(|column| data_tools::importable(profile.engine, column.special.as_deref()))
+        .map(|column| column.name)
+        .collect();
+    let preview = file.preview();
+    let token = uuid::Uuid::new_v4().to_string();
+    let staged = StagedImport {
+        token: token.clone(),
+        window: window.label().into(),
+        created: Instant::now(),
+        profile,
+        object: relation.object,
+        file,
+    };
+    *draft.0.lock().map_err(|_| no_import())? = Some(staged);
+    Ok(Some(StagedPreview {
+        token,
+        file_name,
+        targets,
+        preview,
+    }))
+}
+
+#[tauri::command]
+pub(crate) fn discard_table_import(
+    window: WebviewWindow,
+    draft: State<'_, ImportDraft>,
+    token: String,
+) -> Result<(), AppError> {
+    let mut slot = draft.0.lock().map_err(|_| no_import())?;
+    if slot
+        .as_ref()
+        .is_some_and(|entry| entry.window == window.label() && entry.token == token)
+    {
+        slot.take();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn apply_table_import(
+    window: WebviewWindow,
+    profiles: State<'_, Arc<Profiles>>,
+    draft: State<'_, ImportDraft>,
+    token: String,
+    mappings: Vec<ImportMapping>,
+) -> Result<ImportReport, AppError> {
+    let staged = {
+        let mut slot = draft.0.lock().map_err(|_| no_import())?;
+        if !slot
+            .as_ref()
+            .is_some_and(|entry| entry.window == window.label() && entry.token == token)
+        {
+            return Err(no_import());
+        }
+        slot.take().ok_or_else(no_import)?
+    };
+    let profile = profiles.get(&staged.profile.id)?;
+    if profile != staged.profile || staged.created.elapsed() > Duration::from_secs(900) {
+        return Err(no_import());
+    }
+    let password = profiles.password_for(&profile)?;
+    let ssh = profiles.ssh_password_for(&profile)?;
+    data_tools::apply_import(
+        &profile,
+        credentials(&password, &ssh, false),
+        &staged.object,
+        staged.file,
+        mappings,
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn export_table_csv(
+    app: AppHandle,
+    profiles: State<'_, Arc<Profiles>>,
+    object: ObjectRef,
+    neutralize: bool,
+) -> Result<Option<ExportReport>, AppError> {
+    let profile = profiles.get(&object.connection_id)?;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Export full table to CSV")
+        .set_file_name("table-data.csv")
+        .add_filter("CSV file", &["csv"])
+        .save_file(move |selected| {
+            let _ = send.send(selected);
+        });
+    let error = || AppError::new("data_file", "Choose a local CSV destination.", true);
+    let Some(selected) = receive.await.map_err(|_| error())? else {
+        return Ok(None);
+    };
+    let path = selected.into_path().map_err(|_| error())?;
+    if profiles.get(&object.connection_id)? != profile {
+        return Err(AppError::new(
+            "data_table",
+            "The connection changed. Open the export tool again.",
+            true,
+        ));
+    }
+    let password = profiles.password_for(&profile)?;
+    let ssh = profiles.ssh_password_for(&profile)?;
+    data_tools::export_table(
+        &profile,
+        credentials(&password, &ssh, true),
+        &object,
+        &path,
+        neutralize,
+    )
+    .await
+    .map(Some)
+}

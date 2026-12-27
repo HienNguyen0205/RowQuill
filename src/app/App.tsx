@@ -1,4 +1,4 @@
-import { CircleAlert, CircleHelp, Clock3, Database, FileCode2, FolderOpen, Moon, PanelLeft, Play, Plus, Save, Square, Sun, Table2, X } from 'lucide-react';
+import { CircleAlert, CircleHelp, Clock3, Database, FileCode2, FolderOpen, Moon, PanelLeft, Play, Plus, Save, Square, Sun, Table2, Workflow, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ConnectionDialog } from '../features/connections/ConnectionDialog';
 import { connectionRequiresReconnect, engineNames, engineOf, environmentLabels } from '../features/connections/connections';
@@ -11,6 +11,8 @@ import { ObjectDetails } from '../features/explorer/ObjectDetails';
 import { qualifiedName } from '../features/explorer/objectSearch';
 import { HistoryPanel } from '../features/history/HistoryPanel';
 import { ResultsPreview } from '../features/results/ResultsPreview';
+import { DataTools, type DataMode } from '../features/schema/DataTools';
+import { SchemaTools, type SchemaMode } from '../features/schema/SchemaTools';
 import { TableTab } from '../features/table/TableTab';
 import { TableDialog } from '../features/table/EditDiff';
 import { emptyResult, updateResult, type ResultState } from '../features/results/results';
@@ -64,6 +66,9 @@ export function App() {
   const [tableRevisions, setTableRevisions] = useState<Record<string, number>>({});
   const [explainConfirm, setExplainConfirm] = useState<{ tab: ConsoleTab; sql: string }>();
   const [details, setDetails] = useState<ObjectRef>();
+  const [schemaTools, setSchemaTools] = useState<{ mode: SchemaMode; initial?: ObjectRef }>();
+  const [dataTools, setDataTools] = useState<{ mode: DataMode; object: ObjectRef }>();
+  const dataToolBusy = useRef(false);
   const [settings, setSettings] = useState(emptySettings);
   const [keymapOpen, setKeymapOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -113,7 +118,7 @@ export function App() {
     }).catch(error => { if (active) { canPersist.current = false; setNotice(errorMessage(error)); } })
       .finally(() => { if (active) setReady(true); });
     const listener = ipc.onWindowClose(async event => {
-      if (tableWrites.current.size || sessionTools.current.size) { event.preventDefault(); setNotice('Wait for active transactions or SQL tools to finish before closing.'); return; }
+      if (tableWrites.current.size || sessionTools.current.size || dataToolBusy.current) { event.preventDefault(); setNotice('Wait for active transactions or SQL tools to finish before closing.'); return; }
       if (tableEdits.current.size && !window.confirm('Close Rowquill and discard unapplied table changes?')) { event.preventDefault(); return; }
       window.clearTimeout(workspaceTimer.current);
       try {
@@ -502,6 +507,8 @@ export function App() {
   actions.register({ id: 'theme', labelKey: 'toggleTheme', isEnabled: () => true, run: toggleTheme });
   actions.register({ id: 'explorer', labelKey: 'toggleExplorer', shortcut: 'Ctrl+B', isEnabled: () => true, run: () => setExplorerHidden(current => !current) });
   actions.register({ id: 'find-object', labelKey: 'findObject', shortcut: 'Ctrl+P', isEnabled: () => profiles.length > 0, run: () => { setExplorerHidden(() => false); setSearchSeed(''); setSearchOpen(true); } });
+  actions.register({ id: 'schema-tools', labelKey: 'schemaTools', isEnabled: () => profiles.length > 0, run: () => setSchemaTools({ mode: 'diagram' }) });
+  actions.register({ id: 'compare-schemas', labelKey: 'compareSchemas', isEnabled: () => profiles.length > 0, run: () => setSchemaTools({ mode: 'compare' }) });
   actions.register({ id: 'history', labelKey: 'history', shortcut: 'Ctrl+Alt+H', isEnabled: () => ipc.desktopAvailable, run: () => setHistoryOpen(true) });
   actions.register({ id: 'format', labelKey: 'format', shortcut: 'Ctrl+Alt+L', isEnabled: () => postgresTools && ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim(), disabledReason: () => !postgresTools ? postgresOnly : '', run: () => void formatDocument() });
   actions.register({ id: 'snippets', labelKey: 'snippets', isEnabled: () => true, run: () => setSnippetsOpen(true) });
@@ -539,10 +546,11 @@ export function App() {
     <WorkspaceShell activeTabId={tab.id} actions={actions} explorerHidden={layout.explorerHidden} layout={layout} onLayout={dimensions => setLayout(current => ({ ...current, ...dimensions }))}
       onPalette={() => { if (ipc.desktopAvailable) void ipc.listHistory(undefined, undefined).then(page => setPaletteHistory(page.items)).catch(() => {}); }}
       context={<span className="context-label" title={profile ? engine === 'sqlite' ? profile.sqlitePath : `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? t(environmentLabels[profile.environment]) : t('No connection')}{profile?.ssh && <small>SSH</small>}</span>}
-      controls={<><select className="locale-picker" aria-label={t('Interface language')} value={locale} onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}><option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option></select><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (Ctrl+Alt+H)`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (Ctrl+B)`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button><button className="icon-button" onClick={() => setHelpOpen(true)} aria-label={strings.help} title={`${strings.help} (${settings.keymap.help ?? 'F1'})`}><CircleHelp size={16} /></button></>}
+      controls={<><button className="icon-button" disabled={!profiles.length} onClick={() => setSchemaTools({ mode: 'diagram' })} aria-label={strings.schemaTools} title={strings.schemaTools}><Workflow size={16} /></button><select className="locale-picker" aria-label={t('Interface language')} value={locale} onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}><option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option></select><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (Ctrl+Alt+H)`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (Ctrl+B)`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button><button className="icon-button" onClick={() => setHelpOpen(true)} aria-label={strings.help} title={`${strings.help} (${settings.keymap.help ?? 'F1'})`}><CircleHelp size={16} /></button></>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed}
         onCloseSearch={() => setSearchOpen(false)} onOpenSearch={() => { setSearchSeed(''); setSearchOpen(true); }} onAdd={() => setForm({ profile: null })}
-        onActivate={assignConnection} onEdit={item => setForm({ profile: item })} onPreview={object => void openPreview(object)} onBrowse={openTable} onDetails={setDetails} onDraft={openObjectDraft} />}
+        onActivate={assignConnection} onEdit={item => setForm({ profile: item })} onPreview={object => void openPreview(object)} onBrowse={openTable} onDetails={setDetails} onDraft={openObjectDraft}
+        onSchemaTools={(mode, initial) => setSchemaTools({ mode, initial })} onDataTools={(mode, object) => setDataTools({ mode, object })} />}
       tabs={<div className="tabbar"><div role="tablist" aria-label="SQL consoles" className="console-tabs" onKeyDown={event => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
         const index = tabs.findIndex(item => item.id === tab.id);
@@ -576,6 +584,12 @@ export function App() {
     {form && <ConnectionDialog profile={form.profile} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} />}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
     {details && <ObjectDetails object={details} engine={engineOf(profiles.find(item => item.id === details.connectionId))} close={() => setDetails(undefined)} follow={setDetails} />}
+    {schemaTools && <SchemaTools initialMode={schemaTools.mode} initial={schemaTools.initial} activeProfile={profile?.id} profiles={profiles}
+      onClose={() => setSchemaTools(undefined)} onOpen={object => { setSchemaTools(undefined); openTable(object); }}
+      onDetails={object => { setSchemaTools(undefined); setDetails(object); }}
+      onDraft={(scope, sql) => { setSchemaTools(undefined); createConsole(scope.connectionId, `Migration · ${scope.name}`, sql); }} />}
+    {dataTools && <DataTools mode={dataTools.mode} object={dataTools.object} profiles={profiles}
+      onClose={() => setDataTools(undefined)} onBusy={value => { dataToolBusy.current = value; }} />}
     {keymapOpen && <KeymapSettings actions={keymapActions} overrides={settings.keymap} onClose={() => setKeymapOpen(false)} onApply={keymap => { updateSettings(current => ({ ...current, keymap })); setKeymapOpen(false); }} />}
     {helpOpen && <HelpPanel actions={actions.list()} onClose={() => setHelpOpen(false)} />}
     {snippetsOpen && <SnippetsPanel sql={selectedSql(tab) || tab.text} snippets={settings.snippets} bookmarks={settings.bookmarks} close={() => setSnippetsOpen(false)}

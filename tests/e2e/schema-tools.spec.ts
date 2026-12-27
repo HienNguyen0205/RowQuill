@@ -1,0 +1,52 @@
+import { expect, test } from '@playwright/test';
+import { mountFixture } from './mvpFixture';
+
+test('follows a foreign key and opens an additive migration draft on the selected target', async ({ page }) => {
+  await mountFixture(page, { dataTools: true });
+  await page.getByRole('button', { name: 'Schema tools' }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Schema tools' });
+  const diagram = dialog.getByLabel('Entity relationship diagram');
+  await expect(diagram.getByRole('button', { name: 'orders table' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'customer → customers (n)' }).press('Enter');
+  await expect(diagram.getByRole('button', { name: 'customers table' })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Compare schemas' }).press('Enter');
+  await dialog.getByLabel('Target · Schema').selectOption('staging');
+  await dialog.getByRole('button', { name: 'Compare', exact: true }).press('Enter');
+  await expect(dialog.getByText('Manual review')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Migration preview' }).press('Enter');
+  await expect(dialog.getByLabel('Migration SQL')).toHaveText('ALTER TABLE "staging"."orders" ADD COLUMN "customer" text;');
+  await dialog.getByRole('button', { name: 'Open migration draft' }).press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('tab', { name: /Migration · staging/ })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'SQL editor' })).toContainText('ADD COLUMN');
+});
+
+test('compares data, maps an import and reports the full-table export count', async ({ page }) => {
+  await mountFixture(page, { dataTools: true });
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
+  const table = page.getByRole('treeitem', { name: 'orders' });
+  await table.press('Shift+F10');
+  await page.getByRole('button', { name: 'Compare table data' }).press('Enter');
+  const compare = page.getByRole('dialog', { name: 'Compare table data' });
+  await compare.getByRole('button', { name: 'Compare', exact: true }).press('Enter');
+  await expect(compare.getByText('7 Equal')).toBeVisible();
+  await compare.getByText('n = 5').click();
+  await expect(compare.getByRole('cell', { name: 'Hà Nội' })).toBeVisible();
+  await compare.getByRole('button', { name: 'Close' }).press('Escape');
+  await expect(table).toBeFocused();
+  await table.press('Shift+F10');
+  await page.getByRole('button', { name: 'Import data', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Import data' });
+  await dialog.getByRole('button', { name: 'Choose CSV or JSON' }).press('Enter');
+  await expect(dialog.getByRole('cell', { name: 'Đà Nẵng' })).toBeVisible();
+  await dialog.getByLabel('Map column city').selectOption('customer');
+  await dialog.getByRole('button', { name: 'Apply import transaction' }).press('Enter');
+  await expect(dialog.getByRole('status')).toHaveText('1 rows imported');
+  await dialog.getByRole('button', { name: 'Close' }).press('Escape');
+  await table.press('Shift+F10');
+  await page.getByRole('button', { name: 'Export full table CSV' }).press('Enter');
+  const exportDialog = page.getByRole('dialog', { name: 'Export full table CSV' });
+  await exportDialog.getByRole('button', { name: 'Choose CSV destination' }).press('Enter');
+  await expect(exportDialog.getByRole('status')).toHaveText('12500 rows exported');
+});

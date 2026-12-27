@@ -37,7 +37,7 @@ jobs:
           path: test-results/desktop.xml
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test sql_span --test ipc_contract --test export --test workspace --test sql_assist --test engines
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test sql_span --test ipc_contract --test export --test workspace --test sql_assist --test engines --test schema_tools
       - run: npm run tauri build -- --bundles msi -- --locked
       - name: Hash Windows installers
         shell: pwsh
@@ -68,6 +68,9 @@ jobs:
       - name: Test PostgreSQL workflows
         shell: bash
         run: npm run test:pg 2>&1 | tee postgres-tests.log
+      - name: Test PostgreSQL schema and data tools
+        shell: bash
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test schema_tools -- --ignored postgres_schema_metadata_migration_and_transfers 2>&1 | tee -a postgres-tests.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -82,6 +85,9 @@ jobs:
       - name: Test MySQL and SQLite workloads
         shell: bash
         run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test engines -- --include-ignored 2>&1 | tee engines-tests.log
+      - name: Test MySQL and SQLite schema and data tools
+        shell: bash
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test schema_tools -- --include-ignored --skip postgres_schema_metadata_migration_and_transfers 2>&1 | tee -a engines-tests.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

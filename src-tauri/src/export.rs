@@ -181,7 +181,7 @@ fn write_csv(data: &ResultData, spec: &ExportSpec, path: &Path) -> io::Result<()
     Ok(())
 }
 
-fn write_row<'a>(
+pub(crate) fn write_row<'a>(
     output: &mut impl Write,
     fields: impl Iterator<Item = &'a str>,
     neutralize: bool,

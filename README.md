@@ -56,6 +56,8 @@ The engine test uses a temporary SQLite file. For the MySQL integration scenario
 
 [M2 multi-engine specification and support matrix](docs/superpowers/specs/rowquill-m2-multi-engine-spec.md)
 
+[M3 schema and data tools specification](docs/superpowers/specs/rowquill-m3-data-tools-spec.md)
+
 [Windows installation and acceptance checklist](docs/release/mvp-checklist.md)
 
 [v1 acceptance checklist](docs/release/v1-checklist.md) · [Rowquill 1.0.0 release notes](docs/release/v1.0.0.md)

@@ -3,6 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
 import type { EditBatch, EditReport, ExplainMode, ExplainPlan, QueryMode, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
 import type { CompletionItem, CompletionRequest, ObjectDetails, ProductivitySettings } from './contracts';
+import type { DataDiff, ImportMapping, ImportPreview, ImportReport, SchemaDiff, SchemaSnapshot } from './contracts';
 
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
@@ -20,6 +21,13 @@ export const completeSql = (request: CompletionRequest) => invoke<CompletionItem
 export const formatSql = (sql: string) => invoke<string>('format_sql', { sql });
 export const getObjectDetails = (object: ObjectRef) => invoke<ObjectDetails>('get_object_details', { object });
 export const previewObject = (object: ObjectRef) => invoke<string>('preview_object', { object });
+export const loadSchema = (scope: ObjectRef) => invoke<SchemaSnapshot>('load_schema', { scope });
+export const compareSchemas = (source: ObjectRef, target: ObjectRef) => invoke<SchemaDiff>('compare_schemas', { request: { source, target } });
+export const compareTableData = (source: ObjectRef, target: ObjectRef) => invoke<DataDiff>('compare_table_data', { request: { source, target } });
+export const previewTableImport = (object: ObjectRef) => invoke<ImportPreview | null>('preview_table_import', { object });
+export const discardTableImport = (token: string) => invoke<void>('discard_table_import', { token });
+export const applyTableImport = (token: string, mappings: ImportMapping[]) => invoke<ImportReport>('apply_table_import', { token, mappings });
+export const exportTableCsv = (object: ObjectRef, neutralize: boolean) => invoke<ExportReport | null>('export_table_csv', { object, neutralize });
 export const browseTable = (request: TableBrowseRequest) => invoke<TablePage>('browse_table', { request });
 export const applyTableEdits = (request: EditBatch) => invoke<EditReport>('apply_table_edits', { request });
 export const resolveStatement = (text: string, selection: TextSelection, engine?: ConnectionProfile['engine']) => invoke<StatementSpan>('resolve_statement', { text, selection, engine });

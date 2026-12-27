@@ -17,6 +17,7 @@ required-features = ["desktop"]
 tauri-build = { version = "2", optional = true , features = [] }
 
 [dependencies]
+csv = "1.4"
 futures-util = "0.3"
 mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
 rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
@@ -25,7 +26,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = "0.8"
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["arbitrary_precision"] }
 sqlparser = "0.62"
 tauri = { version = "2", optional = true , features = [] }
 tauri-plugin-dialog = { version = "2", optional = true }

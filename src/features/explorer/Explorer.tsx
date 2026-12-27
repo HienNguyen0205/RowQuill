@@ -5,6 +5,8 @@ import * as ipc from '../../ipc/client';
 import { errorMessage, type CatalogPage, type ConnectionProfile, type ObjectRef } from '../../ipc/contracts';
 import { databaseRef, isInScope, objectKey, qualifiedName, withCatalogPage } from './objectSearch';
 import { engineNames, engineOf } from '../connections/connections';
+import type { SchemaMode } from '../schema/SchemaTools';
+import type { DataMode } from '../schema/DataTools';
 
 interface NodeState { object: ObjectRef; page?: CatalogPage; expanded: boolean; error?: string; request?: number }
 interface VisibleNode { object: ObjectRef; key: string; level: number; parent?: string; title: string; profile: ConnectionProfile }
@@ -17,6 +19,8 @@ interface Props {
   onBrowse?: (object: ObjectRef) => void;
   onDetails?: (object: ObjectRef) => void;
   onDraft?: (object: ObjectRef, count: boolean) => void;
+  onSchemaTools?: (mode: SchemaMode, scope: ObjectRef) => void;
+  onDataTools?: (mode: DataMode, object: ObjectRef) => void;
 }
 
 const icons = { database: Database, schema: Folder, table: Table2, view: Eye, column: Columns3, sequence: ListOrdered, function: Braces };
@@ -89,6 +93,12 @@ export function Explorer(props: Props) {
     element?.focus();
   }
 
+  function openTool(row: VisibleNode, action: () => void) {
+    focus(row.key);
+    setMenu('');
+    action();
+  }
+
   function activate(row: VisibleNode) {
     if (canPreview(row.object)) (props.onBrowse ?? props.onPreview)(row.object);
     else if (hasDefinition(row.object)) props.onDetails?.(row.object);
@@ -153,6 +163,15 @@ export function Explorer(props: Props) {
               {canPreview(row.object) && <button autoFocus={!props.onBrowse} onClick={() => { props.onPreview(row.object); setMenu(''); }}>{t('Open data preview')}</button>}
               {hasDefinition(row.object) && props.onDetails && <button onClick={() => { props.onDetails?.(row.object); setMenu(''); }}>{t('Show object definition')}</button>}
               {canPreview(row.object) && props.onDraft && <><button onClick={() => { props.onDraft?.(row.object, false); setMenu(''); }}>{t('Draft SELECT')}</button><button onClick={() => { props.onDraft?.(row.object, true); setMenu(''); }}>{t('Draft COUNT(*)')}</button></>}
+              {(row.object.kind === 'schema' || row.object.kind === 'database') && props.onSchemaTools && <>
+                <button onClick={() => openTool(row, () => props.onSchemaTools?.('diagram', row.object))}>{t('ER diagram')}</button>
+                <button onClick={() => openTool(row, () => props.onSchemaTools?.('compare', row.object))}>{t('Compare schemas')}</button>
+              </>}
+              {row.object.kind === 'table' && props.onDataTools && <>
+                <button onClick={() => openTool(row, () => props.onDataTools?.('compare', row.object))}>{t('Compare table data')}</button>
+                {!row.profile.gridReadOnly && !row.profile.sqliteReadOnly && <button onClick={() => openTool(row, () => props.onDataTools?.('import', row.object))}>{t('Import data')}</button>}
+                <button onClick={() => openTool(row, () => props.onDataTools?.('export', row.object))}>{t('Export full table CSV')}</button>
+              </>}
               <button autoFocus={!canPreview(row.object)} onClick={() => { copy(row.object); setMenu(''); focus(row.key); }}><Copy size={13} />{t('Copy qualified name')}</button>
               {expands(row.object) && <button onClick={() => { load(row.object, true); setMenu(''); focus(row.key); }}><RefreshCw size={13} />{t('Refresh')}</button>}
               {row.level === 1 && <button onClick={() => { props.onEdit(row.profile); setMenu(''); }}>{t('Edit connection')}</button>}

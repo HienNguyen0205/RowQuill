@@ -37,7 +37,7 @@ fn worker_error() -> AppError {
     )
 }
 
-fn query_error(error: Error) -> AppError {
+pub(crate) fn query_error(error: Error) -> AppError {
     if matches!(error, Error::MultipleStatement) {
         return AppError::new(
             "multiple_statements",
@@ -57,7 +57,10 @@ fn query_error(error: Error) -> AppError {
     AppError::new("sqlite_query", error.to_string(), retryable)
 }
 
-fn open_file(profile: &ConnectionProfile, preview: bool) -> Result<Connection, AppError> {
+pub(crate) fn open_file(
+    profile: &ConnectionProfile,
+    preview: bool,
+) -> Result<Connection, AppError> {
     profile.validate()?;
     let path = profile
         .sqlite_path
@@ -89,7 +92,7 @@ fn open_file(profile: &ConnectionProfile, preview: bool) -> Result<Connection, A
     Ok(connection)
 }
 
-async fn read<T: Send + 'static>(
+pub(crate) async fn read<T: Send + 'static>(
     profile: &ConnectionProfile,
     operation: impl FnOnce(&Connection) -> Result<T, AppError> + Send + 'static,
 ) -> Result<T, AppError> {

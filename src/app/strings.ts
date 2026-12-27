@@ -16,6 +16,8 @@ export const strings = {
   format: 'Format SQL', snippets: 'Snippets and bookmarks', bookmark: 'Bookmark editor location',
   usages: 'Find usages in workspace', keymap: 'Keyboard shortcuts', split: 'Toggle side-by-side SQL tab',
   jumpObject: 'Jump to SQL object',
+  schemaTools: 'Schema tools',
+  compareSchemas: 'Compare schemas',
   help: 'Rowquill help',
 } as const;
 

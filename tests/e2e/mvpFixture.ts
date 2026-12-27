@@ -1,12 +1,13 @@
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean } = {}) {
-  await page.addInitScript(({ large, empty, failScript }) => {
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean } = {}) {
+  await page.addInitScript(({ large, empty, failScript, dataTools }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
     const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
     const schema = { ...database, name: 'public', kind: 'schema', schema: 'public' };
     const table = { ...schema, name: 'orders', kind: 'table' };
+    const customers = { ...table, name: 'customers' };
     const column = { ...table, name: 'customer', kind: 'column', relation: 'orders', dataType: 'text' };
     const tableColumns = [
       { name: 'n', dataType: 'bigint', typeOid: 20, inputType: 'int8', editable: true, nullable: false, hasDefault: false },
@@ -61,9 +62,36 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             if (parent.kind === 'schema') loaded.add(parent.connectionId);
             const profile = profiles.find((item: typeof example) => item.id === parent.connectionId) as (typeof example & { engine?: string }) | undefined;
             const name = profile?.engine === 'mysql' ? parent.database : profile?.engine === 'sqlite' ? 'main' : 'public';
-            const children = parent.kind === 'database' ? [{ ...schema, name }] : parent.kind === 'schema' ? [table] : [column];
-            return { parent, generation: ++generation, objects: children.map(object => ({ ...object, connectionId: parent.connectionId, database: parent.database, schema: name })) };
+            const children = parent.kind === 'database' ? [{ ...schema, name, schema: name }, ...(dataTools ? [{ ...schema, name: 'staging', schema: 'staging' }] : [])]
+              : parent.kind === 'schema' ? [table, ...(dataTools ? [customers] : [])] : [column];
+            return { parent, generation: ++generation, objects: children.map(object => ({ ...object, connectionId: parent.connectionId, database: parent.database, schema: object.kind === 'schema' ? object.name : (parent.schema ?? name) })) };
           }
+          case 'load_schema': {
+            const scope = args.scope as typeof schema;
+            const foreignKey = { name: 'orders_customer_fk', columns: ['customer'], target: { ...customers, schema: scope.name }, targetColumns: ['n'], rules: 'ON DELETE RESTRICT' };
+            return { scope, engine: 'postgres', relations: [
+              { object: { ...table, schema: scope.name }, columns: tableColumns, primaryKey: ['n'], definitions: {}, plainTable: true, foreignKeys: [foreignKey] },
+              { object: { ...customers, schema: scope.name }, columns: tableColumns.slice(0, 1), primaryKey: ['n'], definitions: {}, plainTable: true, foreignKeys: [] },
+            ] };
+          }
+          case 'compare_schemas': {
+            const { target } = args.request as { target: typeof schema };
+            return { changes: [
+              { object: 'orders', item: 'Column · customer', kind: 'added', before: null, after: 'text', sql: `ALTER TABLE "${target.name}"."orders" ADD COLUMN "customer" text;` },
+              { object: 'old_orders', item: 'Relation', kind: 'removed', before: 'Table', after: null, sql: null },
+            ] };
+          }
+          case 'compare_table_data': return { columns: ['n', 'customer'], primaryKey: ['n'], added: 0, removed: 0, changed: 1, equal: 7,
+            changes: [{ kind: 'changed', key: [{ value: '5' }], before: [{ value: '5' }, { value: null }], after: [{ value: '5' }, { value: 'Hà Nội' }] }] };
+          case 'preview_table_import': return { token: 'fixture-import', fileName: 'orders.csv', targets: ['n', 'customer'],
+            preview: { columns: ['n', 'city'], rows: 1, issues: [], sample: [['5', 'Đà Nẵng']] } };
+          case 'discard_table_import': return null;
+          case 'apply_table_import': {
+            const mapping = args.mappings as { target: string }[];
+            if (mapping.length !== 2 || mapping[1].target !== 'customer') throw new Error('Missing import mapping');
+            return { inserted: 1 };
+          }
+          case 'export_table_csv': return { rows: 12500 };
           case 'search_objects': return (args.connectionIds as string[]).filter(id => loaded.has(id))
             .flatMap(connectionId => [schema, table, column].map(object => ({ ...object, connectionId })))
             .filter(object => `${object.schema} ${object.name}`.includes(String(args.query).toLowerCase()));

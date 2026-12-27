@@ -33,6 +33,21 @@ export interface ObjectRef {
   name: string; relation?: string | null; dataType?: string | null;
 }
 export interface CatalogPage { parent: ObjectRef; generation: number; objects: ObjectRef[] }
+export interface ColumnShape { name: string; dataType: string; nullable: boolean; defaultValue: string | null; special: string | null; collation: string | null }
+export interface ForeignKeyShape { name: string; columns: string[]; target: ObjectRef; targetColumns: string[]; rules: string }
+export interface RelationShape { object: ObjectRef; columns: ColumnShape[]; primaryKey: string[]; foreignKeys: ForeignKeyShape[]; definitions: Record<string, string>; plainTable: boolean }
+export interface SchemaSnapshot { scope: ObjectRef; engine: Engine; relations: RelationShape[] }
+export interface DataCell { value: string | null; storage?: string }
+export interface DataChange { kind: 'added' | 'removed' | 'changed'; key: DataCell[]; before: DataCell[] | null; after: DataCell[] | null }
+export interface DataDiff { columns: string[]; primaryKey: string[]; added: number; removed: number; changed: number; equal: number; changes: DataChange[] }
+export interface ImportMapping { source: string; target: string }
+export interface ImportPreview {
+  token: string; fileName: string; targets: string[];
+  preview: { columns: string[]; rows: number; sample: (string | null)[][]; issues: { line: number; message: string }[] };
+}
+export interface ImportReport { inserted: number }
+export interface SchemaChange { object: string; item: string; kind: 'added' | 'removed' | 'changed'; before: string | null; after: string | null; sql: string | null }
+export interface SchemaDiff { changes: SchemaChange[] }
 export interface ObjectDetails { object: ObjectRef; ddl: string; reconstructed: boolean; foreignKeys: { name: string; target: ObjectRef }[] }
 export interface CompletionRequest { text: string; cursorUtf16: number; connectionId: string; catalogGeneration: number }
 export interface CompletionItem { label: string; kind: 'table' | 'column'; startUtf16: number; endUtf16: number; insertText: string }

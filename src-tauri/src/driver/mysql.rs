@@ -86,7 +86,7 @@ async fn connect(opts: Opts, seconds: u16) -> Result<Conn, AppError> {
         .map_err(connect_error)
 }
 
-fn query_error(error: &Error) -> AppError {
+pub(crate) fn query_error(error: &Error) -> AppError {
     match error {
         Error::Server(server) => {
             let mut problem = AppError::new("mysql_query", server.message.clone(), false);
@@ -99,6 +99,13 @@ fn query_error(error: &Error) -> AppError {
             true,
         ),
     }
+}
+
+pub(crate) async fn connect_profile(
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+) -> Result<Conn, AppError> {
+    connect(options(profile, password), profile.connect_timeout_seconds).await
 }
 
 pub(super) async fn test(
@@ -366,6 +373,14 @@ async fn receive_prepared(
 }
 
 fn decode(row: Row) -> Vec<Option<String>> {
+    decode_with(row, hex_bytes)
+}
+
+pub(crate) fn decode_full(row: Row) -> Vec<Option<String>> {
+    decode_with(row, crate::data_tools::hex)
+}
+
+fn decode_with(row: Row, hex: fn(&[u8]) -> String) -> Vec<Option<String>> {
     let columns = row.columns();
     row.unwrap()
         .into_iter()
@@ -388,9 +403,9 @@ fn decode(row: Row) -> Vec<Option<String>> {
                 );
             Some(match value {
                 Value::NULL => return None,
-                Value::Bytes(bytes) if binary => hex_bytes(&bytes),
+                Value::Bytes(bytes) if binary => hex(&bytes),
                 Value::Bytes(bytes) => {
-                    String::from_utf8(bytes).unwrap_or_else(|invalid| hex_bytes(invalid.as_bytes()))
+                    String::from_utf8(bytes).unwrap_or_else(|invalid| hex(invalid.as_bytes()))
                 }
                 Value::Int(value) => value.to_string(),
                 Value::UInt(value) => value.to_string(),

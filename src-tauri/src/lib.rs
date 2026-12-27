@@ -1,10 +1,12 @@
 pub mod catalog;
+pub mod data_tools;
 pub mod driver;
 pub mod error;
 pub mod export;
 pub mod postgres;
 pub mod profiles;
 pub mod query;
+pub mod schema_tools;
 pub mod secrets;
 pub mod session;
 pub mod sql_assist;
@@ -15,6 +17,8 @@ pub mod workspace;
 
 #[cfg(feature = "desktop")]
 mod ipc;
+#[cfg(feature = "desktop")]
+mod ipc_tools;
 
 #[cfg(feature = "desktop")]
 pub fn run() {
@@ -51,6 +55,7 @@ pub fn run() {
             app.manage(catalog::Catalog::default());
             app.manage(workspace::Workspace::open(&data.join("workspace.sqlite"))?);
             app.manage(Arc::new(export::ResultCache::default()));
+            app.manage(ipc_tools::ImportDraft::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -80,6 +85,13 @@ pub fn run() {
             ipc::format_sql,
             ipc::get_object_details,
             ipc::preview_object,
+            ipc_tools::load_schema,
+            ipc_tools::compare_schemas,
+            ipc_tools::compare_table_data,
+            ipc_tools::preview_table_import,
+            ipc_tools::discard_table_import,
+            ipc_tools::apply_table_import,
+            ipc_tools::export_table_csv,
             ipc::browse_table,
             ipc::apply_table_edits,
             ipc::export_result_csv,

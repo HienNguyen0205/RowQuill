@@ -13,6 +13,8 @@
     "allow-choose-ssh-file", "allow-choose-sqlite-file", "allow-session-alive", "allow-transaction-status", "allow-transaction-action",
     "allow-explain-query", "allow-catalog-revision", "allow-complete-sql", "allow-format-sql",
     "allow-get-object-details", "allow-browse-table", "allow-apply-table-edits",
+    "allow-load-schema", "allow-compare-schemas",
+    "allow-compare-table-data", "allow-preview-table-import", "allow-discard-table-import", "allow-apply-table-import", "allow-export-table-csv",
     "allow-productivity-settings", "allow-save-productivity-settings",
     "allow-list-history", "allow-clear-history", "core:window:allow-destroy"
   ]
