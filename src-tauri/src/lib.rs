@@ -10,6 +10,7 @@ pub mod schema_tools;
 pub mod secrets;
 pub mod session;
 pub mod sql_assist;
+pub mod sql_ide;
 pub mod sql_span;
 pub mod ssh;
 mod storage;
@@ -82,6 +83,8 @@ pub fn run() {
             ipc::search_objects,
             ipc::catalog_revision,
             ipc::complete_sql,
+            ipc::inspect_sql,
+            ipc::rename_sql_symbol,
             ipc::format_sql,
             ipc::get_object_details,
             ipc::preview_object,

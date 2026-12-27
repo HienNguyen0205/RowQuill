@@ -12,9 +12,18 @@ export const viStrings = {
   usages: 'Tìm chỗ dùng trong workspace', keymap: 'Phím tắt', split: 'Bật hoặc tắt tab song song', jumpObject: 'Đi đến đối tượng SQL',
   help: 'Trợ giúp Rowquill',
   schemaTools: 'Công cụ schema', compareSchemas: 'So sánh schema',
+  inspectSql: 'Kiểm tra SQL', renameSql: 'Đổi tên ký hiệu SQL',
 } as const;
 
 export const viMessages: Record<string, string> = {
+  'Inspect SQL': 'Kiểm tra SQL', 'Rename SQL symbol': 'Đổi tên ký hiệu SQL',
+  'New name': 'Tên mới', 'Preview rename': 'Xem trước đổi tên', 'Analyzing SQL…': 'Đang phân tích SQL…',
+  'No findings in the inspected scope.': 'Không phát hiện vấn đề trong phạm vi đã kiểm tra.',
+  'The parser accepted the statement. Semantic checks are unavailable for this scope.': 'Câu SQL phân tích được cú pháp. Phạm vi này chưa có kiểm tra ngữ nghĩa.',
+  'Go to SQL': 'Đi đến vị trí trong SQL', 'edits selected': 'chỉnh sửa đã chọn', 'Declaration': 'Khai báo',
+  'Back to findings': 'Quay lại kết quả kiểm tra', 'Apply selected edits': 'Áp dụng chỉnh sửa đã chọn',
+  'Some occurrences will keep the original name.': 'Một số vị trí sẽ giữ tên cũ.',
+  'The SQL draft changed. Reopen this tool before applying edits.': 'Bản nháp SQL đã thay đổi. Hãy mở lại công cụ trước khi áp dụng.',
   'Schema tools': 'Công cụ schema', 'ER diagram': 'Sơ đồ ER', 'Compare schemas': 'So sánh schema',
   'Source': 'Nguồn', 'Diagram source': 'Nguồn sơ đồ', 'Target': 'Đích', 'Connection': 'Kết nối', 'Schema': 'Schema',
   'Compare': 'So sánh', 'Reload diagram': 'Nạp lại sơ đồ', 'Reading schema metadata…': 'Đang đọc thông tin schema…',

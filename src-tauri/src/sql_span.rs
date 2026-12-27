@@ -29,7 +29,7 @@ pub fn editor_position(sql: &str, statement_start_utf16: u32, server_position: u
     )
 }
 
-fn byte_offset(text: &str, offset: u32) -> Result<usize, AppError> {
+pub(crate) fn byte_offset(text: &str, offset: u32) -> Result<usize, AppError> {
     let mut total = 0;
     for (index, character) in text.char_indices() {
         if total == offset {

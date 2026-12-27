@@ -25,6 +25,8 @@ fn main() {
             "search_objects",
             "catalog_revision",
             "complete_sql",
+            "inspect_sql",
+            "rename_sql_symbol",
             "format_sql",
             "get_object_details",
             "preview_object",

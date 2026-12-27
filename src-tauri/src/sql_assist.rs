@@ -1,8 +1,18 @@
-use crate::{catalog::quote_identifier, error::AppError};
+use crate::{
+    catalog::{ObjectKind, ObjectRef},
+    driver::{self, identifier},
+    error::AppError,
+    postgres::{
+        catalog::relation_columns,
+        connection::{ConnectCredentials, connect_with_credentials},
+    },
+    profiles::{ConnectionProfile, Engine},
+};
+use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sqlparser::{
     ast::{Expr, SelectItem, SetExpr, Statement},
-    dialect::PostgreSqlDialect,
+    dialect::{Dialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect},
     keywords::Keyword,
     parser::Parser,
     tokenizer::{Location, Token, Tokenizer, Whitespace},
@@ -37,12 +47,99 @@ pub struct RelationColumns {
     pub columns: Vec<String>,
 }
 
+pub struct ResolvedColumns {
+    pub requested_schema: Option<String>,
+    pub relation: RelationColumns,
+}
+
+pub async fn load_catalog_columns(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    references: BTreeSet<(Option<String>, String)>,
+) -> Vec<ResolvedColumns> {
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        if profile.engine == Engine::Postgres {
+            let connection = connect_with_credentials(profile, credentials).await.ok()?;
+            let client = &connection.client;
+            let queries = references.into_iter().map(|(schema, name)| async move {
+                let relation = relation_columns(client, schema.as_deref(), &name)
+                    .await
+                    .ok()
+                    .flatten()?;
+                Some(ResolvedColumns {
+                    requested_schema: schema,
+                    relation,
+                })
+            });
+            return Some(
+                futures_util::future::join_all(queries)
+                    .await
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            );
+        }
+        let local = if profile.engine == Engine::Sqlite {
+            "main"
+        } else {
+            &profile.database
+        };
+        let tasks = references
+            .into_iter()
+            .filter(|(schema, _)| schema.as_deref().is_none_or(|schema| schema == local))
+            .map(|(schema, name)| async move {
+                let object = ObjectRef {
+                    connection_id: profile.id.clone(),
+                    database: profile.database.clone(),
+                    schema: Some(local.into()),
+                    kind: ObjectKind::Table,
+                    name: name.clone(),
+                    relation: None,
+                    data_type: None,
+                };
+                let columns = driver::children(profile, credentials, &object)
+                    .await
+                    .ok()?
+                    .into_iter()
+                    .map(|column| column.name)
+                    .collect::<Vec<_>>();
+                (!columns.is_empty()).then(|| ResolvedColumns {
+                    requested_schema: schema,
+                    relation: RelationColumns {
+                        schema: local.into(),
+                        name,
+                        columns,
+                    },
+                })
+            });
+        Some(
+            stream::iter(tasks)
+                .buffered(4)
+                .filter_map(std::future::ready)
+                .collect()
+                .await,
+        )
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
 struct Lexeme {
     token: Token,
     range: Range<usize>,
 }
 
-fn lex(sql: &str, tolerate_incomplete: bool) -> Result<Vec<Lexeme>, AppError> {
+pub(crate) fn dialect(engine: Engine) -> &'static dyn Dialect {
+    match engine {
+        Engine::Postgres => &PostgreSqlDialect {},
+        Engine::Mysql => &MySqlDialect {},
+        Engine::Sqlite => &SQLiteDialect {},
+    }
+}
+
+fn lex(sql: &str, tolerate_incomplete: bool, engine: Engine) -> Result<Vec<Lexeme>, AppError> {
     if sql.len() > 2 * 1024 * 1024 {
         return Err(AppError::new(
             "sql_assist_size",
@@ -51,8 +148,7 @@ fn lex(sql: &str, tolerate_incomplete: bool) -> Result<Vec<Lexeme>, AppError> {
         ));
     }
     let mut raw = Vec::new();
-    let parsed =
-        Tokenizer::new(&PostgreSqlDialect {}, sql).tokenize_with_location_into_buf(&mut raw);
+    let parsed = Tokenizer::new(dialect(engine), sql).tokenize_with_location_into_buf(&mut raw);
     if let Err(error) = parsed
         && !tolerate_incomplete
     {
@@ -97,11 +193,23 @@ struct Analysis {
     tokens: Vec<Lexeme>,
     scopes: Vec<Scope>,
     children: HashMap<usize, usize>,
+    engine: Engine,
+    comments: Vec<Range<usize>>,
 }
 
 impl Analysis {
-    fn new(sql: &str) -> Result<Self, AppError> {
-        let tokens: Vec<_> = lex(sql, true)?
+    fn new(sql: &str, engine: Engine) -> Result<Self, AppError> {
+        let lexemes = lex(sql, true, engine)?;
+        let comments = lexemes
+            .iter()
+            .filter_map(|token| match token.token {
+                Token::Whitespace(
+                    Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_),
+                ) => Some(token.range.clone()),
+                _ => None,
+            })
+            .collect();
+        let tokens: Vec<_> = lexemes
             .into_iter()
             .filter(|token| !matches!(token.token, Token::Whitespace(_)))
             .collect();
@@ -146,16 +254,20 @@ impl Analysis {
             tokens,
             scopes,
             children,
+            engine,
+            comments,
         })
     }
 
     fn name(&self, index: usize) -> Option<String> {
         match &self.tokens.get(index)?.token {
-            Token::Word(word) => Some(if word.quote_style.is_some() {
-                word.value.clone()
-            } else {
-                word.value.to_ascii_lowercase()
-            }),
+            Token::Word(word) => Some(
+                if word.quote_style.is_some() || self.engine == Engine::Mysql {
+                    word.value.clone()
+                } else {
+                    word.value.to_ascii_lowercase()
+                },
+            ),
             _ => None,
         }
     }
@@ -164,7 +276,7 @@ impl Analysis {
         matches!(&self.tokens[index].token, Token::Word(word) if word.keyword == keyword && word.quote_style.is_none())
     }
 
-    fn sources(&self, scope: usize, cursor: usize) -> Vec<Source> {
+    fn sources(&self, scope: usize, cursor: usize, text: &str) -> Vec<Source> {
         let scope_tokens = &self.scopes[scope].tokens;
         let set_operator = |index| {
             [Keyword::UNION, Keyword::INTERSECT, Keyword::EXCEPT]
@@ -224,10 +336,23 @@ impl Analysis {
             let Some(&first) = tokens.get(end) else {
                 continue;
             };
-            let Some(mut name) = self.name(first) else {
+            let mut derived = None;
+            let mut name = if let Some(child) = self.children.get(&first) {
+                let child = &self.scopes[*child];
+                if !child.tokens.first().is_some_and(|&id| {
+                    self.keyword(id, Keyword::SELECT) || self.keyword(id, Keyword::WITH)
+                }) {
+                    continue;
+                }
+                derived = Some(projection(&text[child.start..child.end], self.engine));
+                end += 2;
+                String::new()
+            } else if let Some(name) = self.name(first) {
+                end += 1;
+                name
+            } else {
                 continue;
             };
-            end += 1;
             let mut schema = None;
             if tokens
                 .get(end)
@@ -255,10 +380,24 @@ impl Analysis {
                         .flatten()
                 })
                 .unwrap_or_else(|| name.clone());
+            let aliases = if let Some(column_scope) =
+                tokens.get(end + 1).and_then(|id| self.children.get(id))
+                && tokens.get(end).and_then(|&id| self.name(id)).as_deref() == Some(alias.as_str())
+            {
+                self.scopes[*column_scope]
+                    .tokens
+                    .iter()
+                    .filter_map(|&id| self.name(id))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             sources.push(Source {
                 alias,
                 schema,
                 name,
+                derived,
+                aliases,
             });
         }
         sources
@@ -273,14 +412,10 @@ impl Analysis {
             return Vec::new();
         }
         let mut declarations = Vec::new();
-        let mut position = if tokens
+        let recursive = tokens
             .get(1)
-            .is_some_and(|&id| self.keyword(id, Keyword::RECURSIVE))
-        {
-            2
-        } else {
-            1
-        };
+            .is_some_and(|&id| self.keyword(id, Keyword::RECURSIVE));
+        let mut position = if recursive { 2 } else { 1 };
         while let Some(name) = tokens.get(position).and_then(|&id| self.name(id)) {
             position += 1;
             let mut columns = Vec::new();
@@ -309,11 +444,11 @@ impl Analysis {
                 break;
             };
             let child = &self.scopes[*child];
-            if child.start > cursor {
+            if !recursive && cursor < child.end {
                 break;
             }
             if columns.is_empty() {
-                columns = projection(&text[child.start..child.end]);
+                columns = projection(&text[child.start..child.end], self.engine);
             }
             declarations.push((name, columns));
             position += 2;
@@ -333,10 +468,12 @@ struct Source {
     alias: String,
     schema: Option<String>,
     name: String,
+    derived: Option<Vec<String>>,
+    aliases: Vec<String>,
 }
 
-fn projection(sql: &str) -> Vec<String> {
-    let Ok(statements) = Parser::parse_sql(&PostgreSqlDialect {}, sql) else {
+fn projection(sql: &str, engine: Engine) -> Vec<String> {
+    let Ok(statements) = Parser::parse_sql(dialect(engine), sql) else {
         return Vec::new();
     };
     let Some(Statement::Query(query)) = statements.first() else {
@@ -359,7 +496,7 @@ fn projection(sql: &str) -> Vec<String> {
             _ => None,
         })
         .map(|alias| {
-            if alias.quote_style.is_some() {
+            if alias.quote_style.is_some() || engine == Engine::Mysql {
                 alias.value.clone()
             } else {
                 alias.value.to_ascii_lowercase()
@@ -386,17 +523,19 @@ fn cursor_position(request: &CompletionRequest) -> Result<usize, AppError> {
     ))
 }
 
-pub fn relation_references(
+pub fn relation_references_for_engine(
     request: &CompletionRequest,
+    engine: Engine,
 ) -> Result<BTreeSet<(Option<String>, String)>, AppError> {
-    let analysis = Analysis::new(&request.text)?;
+    let analysis = Analysis::new(&request.text, engine)?;
     let cursor = cursor_position(request)?;
     Ok(analysis
         .scopes
         .iter()
         .enumerate()
         .filter(|(_, scope)| scope.start <= cursor && cursor <= scope.end)
-        .flat_map(|(index, _)| analysis.sources(index, cursor))
+        .flat_map(|(index, _)| analysis.sources(index, cursor, &request.text))
+        .filter(|source| !source.name.is_empty())
         .map(|source| (source.schema, source.name))
         .take(32)
         .collect())
@@ -406,9 +545,24 @@ pub fn complete(
     request: &CompletionRequest,
     relations: &[RelationColumns],
 ) -> Result<Vec<CompletionItem>, AppError> {
+    complete_for_engine(request, relations, Engine::Postgres)
+}
+
+pub fn complete_for_engine(
+    request: &CompletionRequest,
+    relations: &[RelationColumns],
+    engine: Engine,
+) -> Result<Vec<CompletionItem>, AppError> {
     let text = &request.text;
     let cursor = cursor_position(request)?;
-    let analysis = Analysis::new(text)?;
+    let analysis = Analysis::new(text, engine)?;
+    if analysis
+        .comments
+        .iter()
+        .any(|range| range.contains(&cursor))
+    {
+        return Ok(Vec::new());
+    }
     let token = analysis.tokens.iter().position(|token| {
         token.range.contains(&cursor)
             || token.range.end == cursor && matches!(token.token, Token::Word(_))
@@ -452,27 +606,35 @@ pub fn complete(
         ctes.extend(analysis.ctes(*scope, cursor, text));
     }
     let relation = |source: &Source| {
-        if source.schema.is_none()
+        let mut columns = if let Some(derived) = &source.derived {
+            derived.clone()
+        } else if source.schema.is_none()
             && let Some(columns) = ctes.get(&source.name)
         {
-            return columns.clone();
-        }
-        relations
-            .iter()
-            .find(|relation| {
-                relation.name == source.name
-                    && source
-                        .schema
-                        .as_ref()
-                        .is_none_or(|schema| schema == &relation.schema)
-            })
-            .map_or_else(Vec::new, |relation| relation.columns.clone())
+            columns.clone()
+        } else {
+            relations
+                .iter()
+                .find(|relation| {
+                    relation.name == source.name
+                        && source
+                            .schema
+                            .as_ref()
+                            .is_none_or(|schema| schema == &relation.schema)
+                })
+                .map_or_else(Vec::new, |relation| relation.columns.clone())
+        };
+        columns.splice(
+            ..source.aliases.len().min(columns.len()),
+            source.aliases.iter().cloned(),
+        );
+        columns
     };
     let mut candidates = BTreeSet::new();
     if let Some(qualifier) = qualifier {
         if let Some(source) = chain
             .iter()
-            .flat_map(|scope| analysis.sources(*scope, cursor))
+            .flat_map(|scope| analysis.sources(*scope, cursor, text))
             .find(|source| source.alias == qualifier)
         {
             candidates.extend(relation(&source).into_iter().map(|name| (name, "column")));
@@ -494,13 +656,13 @@ pub fn complete(
         candidates.extend(
             chain
                 .iter()
-                .flat_map(|scope| analysis.sources(*scope, cursor))
+                .flat_map(|scope| analysis.sources(*scope, cursor, text))
                 .flat_map(|source| relation(&source))
                 .map(|name| (name, "column")),
         );
     }
     let prefix = text[range.start..cursor]
-        .trim_start_matches('"')
+        .trim_start_matches(['"', '`', '['])
         .to_ascii_lowercase();
     let start_utf16 = text[..range.start].encode_utf16().count() as u32;
     let end_utf16 = text[..range.end].encode_utf16().count() as u32;
@@ -509,7 +671,7 @@ pub fn complete(
         .filter(|(name, _)| name.to_ascii_lowercase().starts_with(&prefix))
         .take(150)
         .map(|(label, kind)| CompletionItem {
-            insert_text: quote_identifier(&label),
+            insert_text: identifier(engine, &label),
             label,
             kind,
             start_utf16,
@@ -519,7 +681,7 @@ pub fn complete(
 }
 
 pub fn format_sql(sql: &str) -> Result<String, AppError> {
-    let tokens = lex(sql, false)?;
+    let tokens = lex(sql, false, Engine::Postgres)?;
     let mut result = String::with_capacity(sql.len());
     let mut last = 0;
     let mut whitespace = 0;

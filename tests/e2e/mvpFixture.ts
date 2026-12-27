@@ -66,6 +66,22 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
               : parent.kind === 'schema' ? [table, ...(dataTools ? [customers] : [])] : [column];
             return { parent, generation: ++generation, objects: children.map(object => ({ ...object, connectionId: parent.connectionId, database: parent.database, schema: object.kind === 'schema' ? object.name : (parent.schema ?? name) })) };
           }
+          case 'inspect_sql': {
+            const text = String(args.text);
+            const startUtf16 = text.indexOf('quantty');
+            if (startUtf16 < 0) return { semantic: true, issues: [] };
+            const endUtf16 = startUtf16 + 7;
+            return { semantic: true, issues: [{ code: 'unknown_column', message: 'o has no column named quantty.', startUtf16, endUtf16,
+              fixes: [{ label: 'Use quantity', edits: [{ startUtf16, endUtf16, original: 'quantty', replacement: 'quantity', declaration: false }] }] }] };
+          }
+          case 'rename_sql_symbol': {
+            const text = String(args.text);
+            if (text[Number(args.cursorUtf16) - 1] !== 'o') throw new Error('Select a table alias.');
+            return { name: 'o', edits: [...text.matchAll(/\bo\b/g)].map(match => ({
+              startUtf16: match.index, endUtf16: match.index + 1, original: 'o', replacement: String(args.newName),
+              declaration: match.index === text.lastIndexOf(' o;') + 1,
+            })) };
+          }
           case 'load_schema': {
             const scope = args.scope as typeof schema;
             const foreignKey = { name: 'orders_customer_fk', columns: ['customer'], target: { ...customers, schema: scope.name }, targetColumns: ['n'], rules: 'ON DELETE RESTRICT' };

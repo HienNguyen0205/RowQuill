@@ -6,7 +6,7 @@ import 'monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController';
 import 'monaco-editor/esm/vs/basic-languages/sql/sql.contribution';
 import 'monaco-editor/esm/vs/basic-languages/mysql/mysql.contribution';
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
-import type { StatementSpan, TextSelection } from '../../ipc/contracts';
+import type { Engine, SqlDiagnostic, StatementSpan, TextSelection } from '../../ipc/contracts';
 import { registerCompletion } from './completion';
 
 const environment = globalThis as typeof globalThis & { MonacoEnvironment?: { getWorker: () => Worker } };
@@ -33,6 +33,8 @@ interface Props {
   theme: 'light' | 'dark';
   language?: 'sql' | 'mysql';
   connectionId?: string;
+  engine?: Engine;
+  diagnostics?: SqlDiagnostic[];
   span?: StatementSpan;
   issue?: { offset: number; message: string };
   readOnly?: boolean;
@@ -61,7 +63,7 @@ export default function SqlEditor(props: Props) {
     editor.current = widget;
     decorations.current = widget.createDecorationsCollection();
     const subscriptions = [
-      registerCompletion(monaco, () => callbacks.current.connectionId, model => editor.current?.getModel() === model && !callbacks.current.readOnly),
+      registerCompletion(monaco, () => callbacks.current.connectionId, () => callbacks.current.engine ?? 'postgres', model => editor.current?.getModel() === model && !callbacks.current.readOnly),
       widget.onDidChangeModelContent(() => {
         if (activeId.current) callbacks.current.onEdit(activeId.current, widget.getValue());
       }),
@@ -149,6 +151,17 @@ export default function SqlEditor(props: Props) {
     widget.setPosition(position);
     widget.revealPositionInCenterIfOutsideViewport(position);
   }, [props.issue, props.tabId]);
+
+  useEffect(() => {
+    const model = editor.current?.getModel();
+    if (!model) return;
+    monaco.editor.setModelMarkers(model, 'rowquill-inspection', (props.diagnostics ?? []).map(issue => ({
+      ...monaco.Range.fromPositions(model.getPositionAt(issue.startUtf16), model.getPositionAt(issue.endUtf16)),
+      message: issue.message,
+      severity: issue.code === 'parser' ? monaco.MarkerSeverity.Info : monaco.MarkerSeverity.Warning,
+    })));
+    return () => { if (!model.isDisposed()) monaco.editor.setModelMarkers(model, 'rowquill-inspection', []); };
+  }, [props.diagnostics, props.tabId]);
 
   return <div className="sql-editor-host" ref={host} />;
 }

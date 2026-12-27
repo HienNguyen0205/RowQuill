@@ -5,6 +5,8 @@ import { connectionRequiresReconnect, engineNames, engineOf, environmentLabels }
 import { exportSqlText, importSqlText } from '../features/editor/sqlText';
 import { sessionLabels, TransactionControls } from '../features/editor/TransactionControls';
 import { SnippetsPanel } from '../features/editor/SnippetsPanel';
+import { SqlIdeDialog, type IdeRequest } from '../features/editor/SqlIdeDialog';
+import { applySqlEdits } from '../features/editor/sqlEdits';
 import { ExplainConfirmation } from '../features/explain/ExplainPanel';
 import { Explorer } from '../features/explorer/Explorer';
 import { ObjectDetails } from '../features/explorer/ObjectDetails';
@@ -17,7 +19,7 @@ import { TableTab } from '../features/table/TableTab';
 import { TableDialog } from '../features/table/EditDiff';
 import { emptyResult, updateResult, type ResultState } from '../features/results/results';
 import * as ipc from '../ipc/client';
-import { errorMessage, type AppError, type Bookmark, type ConnectionProfile, type ExplainMode, type ExplainPlan, type HistoryItem, type ObjectRef, type ProductivitySettings, type QueryEvent, type QueryMode, type SessionStatus, type StatementSpan, type TextSelection, type TransactionAction, type WorkspaceDraft, type WorkspaceSnapshot } from '../ipc/contracts';
+import { errorMessage, type AppError, type Bookmark, type ConnectionProfile, type ExplainMode, type ExplainPlan, type HistoryItem, type ObjectRef, type ProductivitySettings, type QueryEvent, type QueryMode, type SessionStatus, type SqlDiagnostic, type SqlEdit, type StatementSpan, type TextSelection, type TransactionAction, type WorkspaceDraft, type WorkspaceSnapshot } from '../ipc/contracts';
 import { ActionRegistry } from './actions';
 import { HelpPanel } from './HelpPanel';
 import { KeymapSettings } from './KeymapSettings';
@@ -68,6 +70,8 @@ export function App() {
   const [details, setDetails] = useState<ObjectRef>();
   const [schemaTools, setSchemaTools] = useState<{ mode: SchemaMode; initial?: ObjectRef }>();
   const [dataTools, setDataTools] = useState<{ mode: DataMode; object: ObjectRef }>();
+  const [ide, setIde] = useState<IdeRequest>();
+  const [inspected, setInspected] = useState<{ request: IdeRequest; issues: SqlDiagnostic[] }>();
   const dataToolBusy = useRef(false);
   const [settings, setSettings] = useState(emptySettings);
   const [keymapOpen, setKeymapOpen] = useState(false);
@@ -406,6 +410,21 @@ export function App() {
     } catch (error) { setNotice(errorMessage(error)); }
   }
 
+  function openIde(mode: IdeRequest['mode']) {
+    setIde({ mode, tabId: tab.id, text: tab.text, cursor: tab.selection.focusUtf16, connectionId: profile?.id, engine });
+  }
+
+  function applyIdeEdits(request: IdeRequest, edits: SqlEdit[]) {
+    if (!edits.length || tab.id !== request.tabId || tab.text !== request.text || profile?.id !== request.connectionId || tab.table || tab.preview) return false;
+    const text = applySqlEdits(request.text, edits);
+    if (text === undefined) return false;
+    const offset = edits[0].startUtf16;
+    changeTab(tab.id, item => item.text === request.text ? { ...item, text, restored: false, issue: undefined, selection: { anchorUtf16: offset, focusUtf16: offset } } : item);
+    setIde(undefined);
+    window.requestAnimationFrame(() => document.querySelector<HTMLElement>('.split-primary .monaco-editor textarea')?.focus());
+    return true;
+  }
+
   function bookmark() {
     const point = tab.selection.focusUtf16;
     const line = tab.text.slice(0, point).split('\n').length;
@@ -494,6 +513,9 @@ export function App() {
   const runReason = tab.table ? 'Open a SQL console to run a statement.' : !ipc.desktopAvailable ? 'Available in the Rowquill desktop app.' : !profile ? strings.connectFirst
     : busy ? strings.runInProgress : !tab.text.trim() ? strings.statementFirst : '';
   const postgresOnly = t('This SQL tool is available for PostgreSQL connections.');
+  const canInspect = ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim();
+  const diagnostics = inspected?.request.tabId === tab.id && inspected.request.text === tab.text
+    && inspected.request.connectionId === profile?.id && inspected.request.engine === engine ? inspected.issues : undefined;
   const actions = new ActionRegistry(settings.keymap);
   actions.register({ id: 'run', labelKey: 'run', shortcut: 'Ctrl+Enter', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void runStatement() });
   actions.register({ id: 'run-script', labelKey: 'runScript', shortcut: 'Ctrl+Shift+Enter', isEnabled: () => postgresTools && !runReason && !tab.preview, disabledReason: () => !postgresTools ? postgresOnly : runReason || 'Open a regular SQL console to run a script.', run: () => void runStatement(tab, 'script') });
@@ -511,6 +533,8 @@ export function App() {
   actions.register({ id: 'compare-schemas', labelKey: 'compareSchemas', isEnabled: () => profiles.length > 0, run: () => setSchemaTools({ mode: 'compare' }) });
   actions.register({ id: 'history', labelKey: 'history', shortcut: 'Ctrl+Alt+H', isEnabled: () => ipc.desktopAvailable, run: () => setHistoryOpen(true) });
   actions.register({ id: 'format', labelKey: 'format', shortcut: 'Ctrl+Alt+L', isEnabled: () => postgresTools && ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim(), disabledReason: () => !postgresTools ? postgresOnly : '', run: () => void formatDocument() });
+  actions.register({ id: 'inspect-sql', labelKey: 'inspectSql', shortcut: 'Alt+Enter', isEnabled: () => canInspect, run: () => openIde('inspect') });
+  actions.register({ id: 'rename-sql', labelKey: 'renameSql', shortcut: 'Ctrl+Alt+R', isEnabled: () => canInspect && postgresTools, disabledReason: () => !postgresTools ? postgresOnly : '', run: () => openIde('rename') });
   actions.register({ id: 'snippets', labelKey: 'snippets', isEnabled: () => true, run: () => setSnippetsOpen(true) });
   actions.register({ id: 'bookmark', labelKey: 'bookmark', shortcut: 'Ctrl+Alt+B', isEnabled: () => !tab.table, run: bookmark });
   actions.register({ id: 'usages', labelKey: 'usages', shortcut: 'Ctrl+Shift+F', isEnabled: () => !tab.table, run: () => setUsages(tokenAtCaret()) });
@@ -563,10 +587,14 @@ export function App() {
       toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (${settings.keymap.run ?? 'Ctrl+Enter'})`} disabled={!!runReason} onClick={() => void runStatement()}><Play size={14} fill="currentColor" />{t('Run')} <kbd>{(settings.keymap.run ?? 'Ctrl+Enter').replaceAll('+', ' ')}</kbd></button><button className="icon-button stop-button" aria-label={strings.stop} title={`${strings.stop} (${settings.keymap.stop ?? 'Ctrl+Shift+F2'})`} disabled={tab.result.status !== 'running'} onClick={cancelStatement}><Square size={14} /></button>
         <div className="run-divider" /><Database size={15} className="toolbar-db" /><select className="profile-select" aria-label={t('Console connection')} value={tab.connectionId} disabled={busy || !profiles.length || tab.preview} onChange={event => assignConnection(event.target.value)}><option value="">{t('Select connection')}</option>{profiles.map(item => <option key={item.id} value={item.id}>{item.label} / {item.database}</option>)}</select>{tab.preview && <span className="preview-label">{t('Read-only preview')}</span>}
         {postgresTools && !tab.preview && <TransactionControls status={tab.status ?? 'disconnected'} hasSession={sessions.current.has(tab.id)} disabled={!profile || busy} onAction={action => void transaction(action)} />}
-        {postgresTools && <details className="sql-tools-menu"><summary>{t('SQL tools')}</summary><div className="sql-tools-popover"><button disabled={!!runReason || tab.preview} onClick={() => void runStatement(tab, 'script')}>{t('Run entire script')} <kbd>{(settings.keymap['run-script'] ?? 'Ctrl+Shift+Enter').replaceAll('+', ' ')}</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>{t('Explain')}</button><button disabled={!!runReason || tab.preview} onClick={() => void prepareExplain('analyze')}>{t('Explain analyze…')}</button></div></details>}<div className="run-spacer" />
+        <details className="sql-tools-menu"><summary>{t('SQL tools')}</summary><div className="sql-tools-popover">
+          {postgresTools && <><button disabled={!!runReason || tab.preview} onClick={() => void runStatement(tab, 'script')}>{t('Run entire script')} <kbd>{(settings.keymap['run-script'] ?? 'Ctrl+Shift+Enter').replaceAll('+', ' ')}</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>{t('Explain')}</button><button disabled={!!runReason || tab.preview} onClick={() => void prepareExplain('analyze')}>{t('Explain analyze…')}</button></>}
+          <button disabled={!canInspect} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); openIde('inspect'); }}>{strings.inspectSql} <kbd>{(settings.keymap['inspect-sql'] ?? 'Alt+Enter').replaceAll('+', ' ')}</kbd></button>
+          {postgresTools && <button disabled={!canInspect} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); openIde('rename'); }}>{strings.renameSql} <kbd>{(settings.keymap['rename-sql'] ?? 'Ctrl+Alt+R').replaceAll('+', ' ')}</kbd></button>}
+        </div></details><div className="run-spacer" />
         <button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.openFile} title={`${strings.openFile} (Ctrl+O)`} onClick={() => void openFile()}><FolderOpen size={17} /></button><button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.saveFile} title={`${strings.saveFile} (Ctrl+S)`} onClick={() => void saveFile()}><Save size={16} /></button></div>}
         {notice && <div className="workspace-notice" role="alert"><CircleAlert size={15} />{notice}<button className="icon-button" aria-label="Dismiss notice" onClick={() => setNotice('')}><X size={14} /></button></div>}</>}
-      editor={<Suspense fallback={<div className="editor-loading">Loading SQL editor…</div>}><SplitWorkspace primary={<SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} language={engine === 'mysql' ? 'mysql' : 'sql'} connectionId={postgresTools ? profile?.id : undefined} readOnly={tab.preview}
+      editor={<Suspense fallback={<div className="editor-loading">Loading SQL editor…</div>}><SplitWorkspace primary={<SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} language={engine === 'mysql' ? 'mysql' : 'sql'} engine={engine} connectionId={profile?.id} readOnly={tab.preview} diagnostics={diagnostics}
         span={highlight?.tabId === tab.id ? highlight.span : undefined} issue={tab.issue} selection={tab.selection}
         onEdit={(id, text) => changeTab(id, item => ({ ...item, text, issue: undefined, restored: false }))}
         onSelection={(id, selection) => changeTab(id, item => ({ ...item, selection }))} />} companion={split ? {
@@ -590,6 +618,10 @@ export function App() {
       onDraft={(scope, sql) => { setSchemaTools(undefined); createConsole(scope.connectionId, `Migration · ${scope.name}`, sql); }} />}
     {dataTools && <DataTools mode={dataTools.mode} object={dataTools.object} profiles={profiles}
       onClose={() => setDataTools(undefined)} onBusy={value => { dataToolBusy.current = value; }} />}
+    {ide && <SqlIdeDialog request={ide} onClose={() => setIde(undefined)}
+      onInspect={report => setInspected({ request: ide, issues: report.issues })}
+      onApply={edits => applyIdeEdits(ide, edits)}
+      onJump={(start, end) => { setIde(undefined); jump({ tabId: ide.tabId, label: '', selection: { anchorUtf16: start, focusUtf16: end } }); }} />}
     {keymapOpen && <KeymapSettings actions={keymapActions} overrides={settings.keymap} onClose={() => setKeymapOpen(false)} onApply={keymap => { updateSettings(current => ({ ...current, keymap })); setKeymapOpen(false); }} />}
     {helpOpen && <HelpPanel actions={actions.list()} onClose={() => setHelpOpen(false)} />}
     {snippetsOpen && <SnippetsPanel sql={selectedSql(tab) || tab.text} snippets={settings.snippets} bookmarks={settings.bookmarks} close={() => setSnippetsOpen(false)}

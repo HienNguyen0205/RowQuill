@@ -18,6 +18,8 @@ export const strings = {
   jumpObject: 'Jump to SQL object',
   schemaTools: 'Schema tools',
   compareSchemas: 'Compare schemas',
+  inspectSql: 'Inspect SQL',
+  renameSql: 'Rename SQL symbol',
   help: 'Rowquill help',
 } as const;
 

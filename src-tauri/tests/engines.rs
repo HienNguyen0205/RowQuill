@@ -10,6 +10,10 @@ use rowquill::{
     query::{QueryEvent, RunStatus},
     secrets::MemorySecrets,
     session::Sessions,
+    sql_assist::{
+        CompletionRequest, complete_for_engine, load_catalog_columns,
+        relation_references_for_engine,
+    },
     sql_span::{TextSelection, resolve_for_engine},
 };
 use serde_json::json;
@@ -17,6 +21,35 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+async fn expect_catalog_completion(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    text: &str,
+    expected: &str,
+) {
+    let (before, after) = text.split_once('|').unwrap();
+    let request = CompletionRequest {
+        text: format!("{before}{after}"),
+        cursor_utf16: before.encode_utf16().count() as u32,
+        connection_id: profile.id.clone(),
+        catalog_generation: 0,
+    };
+    let references = relation_references_for_engine(&request, profile.engine).unwrap();
+    let relations = load_catalog_columns(profile, credentials, references)
+        .await
+        .into_iter()
+        .map(|result| result.relation)
+        .collect::<Vec<_>>();
+    let items = complete_for_engine(&request, &relations, profile.engine).unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.insert_text.as_str())
+            .collect::<Vec<_>>(),
+        [expected]
+    );
+}
 
 #[test]
 fn mysql_profiles_round_trip_and_credentials_do_not_follow_a_retargeted_profile() {
@@ -216,6 +249,13 @@ async fn mysql_connection_metadata_browse_decode_and_cancel() {
         .unwrap();
     query(&sessions, &console, "DROP TABLE IF EXISTS `m2``records`").await;
     query(&sessions, &console, "CREATE TABLE `m2``records` (id BIGINT UNSIGNED PRIMARY KEY, note VARCHAR(60), amount DECIMAL(24,4), payload VARBINARY(10), logged DATETIME(3))").await;
+    expect_catalog_completion(
+        &profile,
+        credentials,
+        "SELECT r.no| FROM `m2``records` r",
+        "`note`",
+    )
+    .await;
     query(&sessions, &console, "INSERT INTO `m2``records` VALUES (18446744073709551614, 'Sài Gòn', NULL, NULL, '2026-01-01 08:00:00.123'), (18446744073709551615, '', 12345678901234567890.0010, X'00FF', NULL)").await;
     let (rejected, _) = finish(
         &sessions,
@@ -395,6 +435,13 @@ async fn sqlite_uses_existing_files_and_supports_catalog_query_preview_and_inter
     let fixture = rusqlite::Connection::open(&file).unwrap();
     fixture.execute_batch("CREATE TABLE [m2;records] (id INTEGER PRIMARY KEY, note TEXT, payload BLOB, score REAL DEFAULT 1.0); INSERT INTO [m2;records] (id,note,payload) VALUES (9223372036854775807, 'Đà Nẵng', X'00FF'), (9223372036854775806, '', NULL)").unwrap();
     drop(fixture);
+    expect_catalog_completion(
+        &profile,
+        Default::default(),
+        "SELECT r.no| FROM [m2;records] r",
+        "\"note\"",
+    )
+    .await;
 
     assert_eq!(
         driver::test(&profile, Default::default())

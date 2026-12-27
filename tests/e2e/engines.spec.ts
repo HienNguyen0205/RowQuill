@@ -22,7 +22,11 @@ test('keeps MySQL and SQLite consoles and capabilities separate in one workspace
   await editor.press('Control+Enter');
   await expect(results.getByRole('gridcell', { name: '9223372036854775807', exact: true })).toBeVisible();
   await expect(page.getByRole('contentinfo')).toContainText('MySQL');
-  await expect(page.getByText('SQL tools', { exact: true })).toHaveCount(0);
+  await page.getByText('SQL tools', { exact: true }).click();
+  await expect(page.getByRole('button', { name: /Inspect SQL/ })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Explain', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Rename SQL symbol/ })).toHaveCount(0);
+  await page.getByText('SQL tools', { exact: true }).click();
 
   await page.keyboard.press('Control+t');
   await page.getByRole('button', { name: 'New connection' }).click();

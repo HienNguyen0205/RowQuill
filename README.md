@@ -23,6 +23,8 @@ PostgreSQL and MySQL cancellations close the affected session. The next executio
 | `Ctrl+Shift+F2` | Cancel this console's query |
 | `F6` / `Shift+F6` | Switch workspace panels |
 | `Ctrl+Shift+P` | Open the command palette |
+| `Alt+Enter` | Inspect the current SQL statement |
+| `Ctrl+Alt+R` | Preview a PostgreSQL alias or CTE rename |
 | `Ctrl+P` / `F12` | Search a selected schema or find the object under the SQL cursor |
 | `Ctrl+Space` | Suggest SQL keywords, columns, aliases and CTEs in scope |
 | `Ctrl+Alt+L` | Format SQL |
@@ -57,6 +59,8 @@ The engine test uses a temporary SQLite file. For the MySQL integration scenario
 [M2 multi-engine specification and support matrix](docs/superpowers/specs/rowquill-m2-multi-engine-spec.md)
 
 [M3 schema and data tools specification](docs/superpowers/specs/rowquill-m3-data-tools-spec.md)
+
+[M4 SQL inspection, quick fixes and refactoring specification](docs/superpowers/specs/rowquill-m4-sql-ide-spec.md)
 
 [Windows installation and acceptance checklist](docs/release/mvp-checklist.md)
 

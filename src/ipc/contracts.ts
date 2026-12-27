@@ -51,6 +51,11 @@ export interface SchemaDiff { changes: SchemaChange[] }
 export interface ObjectDetails { object: ObjectRef; ddl: string; reconstructed: boolean; foreignKeys: { name: string; target: ObjectRef }[] }
 export interface CompletionRequest { text: string; cursorUtf16: number; connectionId: string; catalogGeneration: number }
 export interface CompletionItem { label: string; kind: 'table' | 'column'; startUtf16: number; endUtf16: number; insertText: string }
+export interface SqlEdit extends StatementSpan { original: string; replacement: string; declaration: boolean }
+export interface SqlFix { label: string; edits: SqlEdit[] }
+export interface SqlDiagnostic extends StatementSpan { code: string; message: string; fixes: SqlFix[] }
+export interface SqlInspection { semantic: boolean; issues: SqlDiagnostic[] }
+export interface SqlRename { name: string; edits: SqlEdit[] }
 export interface TableColumn { name: string; dataType: string; typeOid: number; inputType: string | null; nullable: boolean; editable: boolean; hasDefault: boolean }
 export interface TableRef { object: ObjectRef; endpoint: { host: string; port: number; user: string; ssh: { host: string; port: number; user: string } | null }; oid: number; primaryKey: string[]; columns: TableColumn[] }
 export interface RowIdentity { originalPk: string[]; rowVersion: string }

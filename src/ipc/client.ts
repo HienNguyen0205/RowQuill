@@ -2,7 +2,7 @@ import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
 import type { EditBatch, EditReport, ExplainMode, ExplainPlan, QueryMode, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
-import type { CompletionItem, CompletionRequest, ObjectDetails, ProductivitySettings } from './contracts';
+import type { CompletionItem, CompletionRequest, Engine, ObjectDetails, ProductivitySettings, SqlInspection, SqlRename } from './contracts';
 import type { DataDiff, ImportMapping, ImportPreview, ImportReport, SchemaDiff, SchemaSnapshot } from './contracts';
 
 export const desktopAvailable = isTauri();
@@ -17,7 +17,11 @@ export const chooseSshFile = (privateKey: boolean) => invoke<string | null>('cho
 export const listChildren = (parent: ObjectRef, refresh = false) => invoke<CatalogPage>('list_children', { parent, refresh });
 export const searchObjects = (connectionIds: string[], query: string) => invoke<ObjectRef[]>('search_objects', { connectionIds, query });
 export const catalogRevision = () => invoke<number>('catalog_revision');
-export const completeSql = (request: CompletionRequest) => invoke<CompletionItem[]>('complete_sql', { request });
+export const completeSql = (request: CompletionRequest, engine: Engine) => invoke<CompletionItem[]>('complete_sql', { request, engine });
+export const inspectSql = (text: string, cursorUtf16: number, engine: Engine, connectionId?: string) =>
+  invoke<SqlInspection>('inspect_sql', { text, cursorUtf16, engine, connectionId });
+export const renameSqlSymbol = (text: string, cursorUtf16: number, newName: string) =>
+  invoke<SqlRename>('rename_sql_symbol', { text, cursorUtf16, newName });
 export const formatSql = (sql: string) => invoke<string>('format_sql', { sql });
 export const getObjectDetails = (object: ObjectRef) => invoke<ObjectDetails>('get_object_details', { object });
 export const previewObject = (object: ObjectRef) => invoke<string>('preview_object', { object });

@@ -147,14 +147,15 @@ pub(crate) async fn complete_sql(
     profiles: State<'_, Arc<Profiles>>,
     catalog: State<'_, Catalog>,
     request: CompletionRequest,
+    engine: Option<Engine>,
 ) -> Result<Vec<CompletionItem>, AppError> {
     if request.catalog_generation != catalog.revision() {
         return Ok(Vec::new());
     }
-    let profile = profiles.get(&request.connection_id)?;
-    if profile.engine != Engine::Postgres {
-        return Ok(Vec::new());
+    if request.connection_id.is_empty() {
+        return sql_assist::complete_for_engine(&request, &[], engine.unwrap_or_default());
     }
+    let profile = profiles.get(&request.connection_id)?;
     let objects = catalog.search(std::slice::from_ref(&request.connection_id), "");
     let mut relations: Vec<_> = objects
         .iter()
@@ -172,39 +173,71 @@ pub(crate) async fn complete_sql(
             })
         })
         .collect();
-    let references = sql_assist::relation_references(&request)?;
+    let references = sql_assist::relation_references_for_engine(&request, profile.engine)?;
     if !references.is_empty() {
-        let resolved = tokio::time::timeout(std::time::Duration::from_secs(4), async {
-            let connection = connect_saved(&profiles, &profile).await?;
-            let queries = references.iter().map(|(schema, name)| {
-                crate::postgres::catalog::relation_columns(
-                    &connection.client,
-                    schema.as_deref(),
-                    name,
-                )
-            });
-            Ok::<_, AppError>(futures_util::future::join_all(queries).await)
-        })
-        .await;
-        if let Ok(Ok(items)) = resolved {
-            let resolved: Vec<_> = items
-                .into_iter()
-                .filter_map(|item| item.ok().flatten())
-                .collect();
-            relations.retain(|existing| {
-                !resolved.iter().any(|relation| {
-                    relation.schema == existing.schema && relation.name == existing.name
-                })
-            });
-            for relation in resolved.into_iter().rev() {
-                relations.insert(0, relation);
-            }
-        }
+        let resolved = sql_columns(&profiles, &profile, references)
+            .await
+            .into_iter()
+            .map(|item| item.relation)
+            .collect::<Vec<_>>();
+        relations.retain(|existing| {
+            !resolved.iter().any(|relation| {
+                relation.schema == existing.schema && relation.name == existing.name
+            })
+        });
+        relations.splice(0..0, resolved);
     }
     if request.catalog_generation != catalog.revision() {
         return Ok(Vec::new());
     }
-    sql_assist::complete(&request, &relations)
+    sql_assist::complete_for_engine(&request, &relations, profile.engine)
+}
+
+async fn sql_columns(
+    profiles: &Profiles,
+    profile: &ConnectionProfile,
+    references: std::collections::BTreeSet<(Option<String>, String)>,
+) -> Vec<sql_assist::ResolvedColumns> {
+    let (Ok(password), Ok(ssh)) = (
+        profiles.password_for(profile),
+        profiles.ssh_password_for(profile),
+    ) else {
+        return Vec::new();
+    };
+    sql_assist::load_catalog_columns(profile, credentials(&password, &ssh, true), references).await
+}
+
+#[tauri::command]
+pub(crate) async fn inspect_sql(
+    profiles: State<'_, Arc<Profiles>>,
+    text: String,
+    cursor_utf16: u32,
+    engine: Engine,
+    connection_id: Option<String>,
+) -> Result<crate::sql_ide::Inspection, AppError> {
+    let profile = connection_id.map(|id| profiles.get(&id)).transpose()?;
+    let engine = profile.as_ref().map_or(engine, |profile| profile.engine);
+    let relations =
+        if let Some(profile) = profile.filter(|profile| profile.engine == Engine::Postgres) {
+            let references = crate::sql_ide::relation_references(&text, cursor_utf16, engine)?;
+            if references.is_empty() {
+                Vec::new()
+            } else {
+                sql_columns(&profiles, &profile, references).await
+            }
+        } else {
+            Vec::new()
+        };
+    crate::sql_ide::inspect(&text, cursor_utf16, engine, &relations)
+}
+
+#[tauri::command]
+pub(crate) fn rename_sql_symbol(
+    text: String,
+    cursor_utf16: u32,
+    new_name: String,
+) -> Result<crate::sql_ide::Rename, AppError> {
+    crate::sql_ide::rename(&text, cursor_utf16, &new_name)
 }
 
 #[tauri::command]

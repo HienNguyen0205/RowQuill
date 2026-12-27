@@ -27,7 +27,7 @@ rustls-native-certs = "0.8"
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
-sqlparser = "0.62"
+sqlparser = { version = "0.62", features = ["visitor"] }
 tauri = { version = "2", optional = true , features = [] }
 tauri-plugin-dialog = { version = "2", optional = true }
 tempfile = "3"

@@ -1,9 +1,11 @@
 use rowquill::{
     catalog::{ObjectKind, ObjectRef},
     postgres::{
-        connection::{connect, profile_from_url},
+        connection::{ConnectCredentials, connect, profile_from_url},
         details::details,
     },
+    sql_assist::load_catalog_columns,
+    sql_ide::{inspect, relation_references},
 };
 
 #[tokio::test]
@@ -33,6 +35,31 @@ async fn ddl_details_follow_foreign_key() {
     assert_eq!(
         result.foreign_keys[0].target.schema.as_deref(),
         Some(schema.as_str())
+    );
+    let sql = format!("SELECT c.parent_di, a.parent_di FROM {schema}.child c CROSS JOIN child a");
+    let references = relation_references(&sql, 10, profile.engine).unwrap();
+    let credentials = ConnectCredentials {
+        database: password.as_deref().map(String::as_str),
+        ..Default::default()
+    };
+    let resolved = load_catalog_columns(&profile, credentials, references).await;
+    assert!(
+        resolved
+            .iter()
+            .any(|item| item.requested_schema.as_deref() == Some(schema.as_str()))
+    );
+    let report = inspect(&sql, 10, profile.engine, &resolved).unwrap();
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.message.starts_with("c has no column"))
+    );
+    assert!(
+        !report
+            .issues
+            .iter()
+            .any(|issue| issue.message.starts_with("a has no column"))
     );
     db.client
         .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
