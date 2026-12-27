@@ -1,0 +1,438 @@
+use super::{charge_page, child, hex_bytes, page_query, qualified, read_only_page, unavailable};
+use crate::{
+    catalog::{ObjectKind, ObjectRef},
+    error::AppError,
+    postgres::{
+        connection::ConnectionTest,
+        details::{ForeignKey, ObjectDetails},
+        table::{Column, TableBrowseRequest, TablePage, TableRow},
+    },
+    profiles::ConnectionProfile,
+    query::{self, Progress, ResultBatch, Run, RunStatus, SessionStatus, Stop},
+    sql_span::{sqlite_query_span, starts_commit},
+};
+use rusqlite::{
+    Batch, Connection, Error, ErrorCode, InterruptHandle, OpenFlags, OptionalExtension, Row,
+    fallible_iterator::FallibleIterator, params, params_from_iter, types::ValueRef,
+};
+use std::{
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    runtime::Handle,
+    task::spawn_blocking,
+    time::{sleep, timeout},
+};
+
+fn worker_error() -> AppError {
+    AppError::new(
+        "sqlite_worker",
+        "The SQLite worker stopped before the operation finished.",
+        true,
+    )
+}
+
+fn query_error(error: Error) -> AppError {
+    if matches!(error, Error::MultipleStatement) {
+        return AppError::new(
+            "multiple_statements",
+            "Select one statement or place the cursor in the statement to run.",
+            false,
+        );
+    }
+    if matches!(&error, Error::SqliteFailure(problem, _) if problem.code == ErrorCode::OperationInterrupted)
+    {
+        return AppError::new(
+            "sqlite_interrupted",
+            "SQLite interrupted the statement.",
+            false,
+        );
+    }
+    let retryable = matches!(&error, Error::SqliteFailure(problem, _) if matches!(problem.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked));
+    AppError::new("sqlite_query", error.to_string(), retryable)
+}
+
+fn open_file(profile: &ConnectionProfile, preview: bool) -> Result<Connection, AppError> {
+    profile.validate()?;
+    let path = profile
+        .sqlite_path
+        .as_deref()
+        .map(Path::new)
+        .filter(|path| path.is_file())
+        .ok_or_else(|| {
+            AppError::new(
+                "sqlite_path",
+                "Choose an existing SQLite database file by its absolute path.",
+                false,
+            )
+        })?;
+    let mode = if preview || profile.sqlite_read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let connection = Connection::open_with_flags(path, mode).map_err(query_error)?;
+    connection
+        .busy_timeout(Duration::from_secs(3))
+        .map_err(query_error)?;
+    connection
+        .execute_batch("PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;")
+        .map_err(query_error)?;
+    connection
+        .query_row("PRAGMA main.schema_version", [], |row| row.get::<_, i64>(0))
+        .map_err(query_error)?;
+    Ok(connection)
+}
+
+async fn read<T: Send + 'static>(
+    profile: &ConnectionProfile,
+    operation: impl FnOnce(&Connection) -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    let profile = profile.clone();
+    spawn_blocking(move || {
+        let connection = open_file(&profile, true)?;
+        let started = Instant::now();
+        connection.progress_handler(
+            1_000,
+            Some(move || started.elapsed() >= Duration::from_secs(12)),
+        );
+        operation(&connection)
+    })
+    .await
+    .map_err(|_| worker_error())?
+}
+
+pub(super) async fn test(profile: &ConnectionProfile) -> Result<ConnectionTest, AppError> {
+    let database = profile.database.clone();
+    let profile = profile.clone();
+    spawn_blocking(move || {
+        let _connection = open_file(&profile, false)?;
+        Ok(ConnectionTest {
+            database,
+            server_version: rusqlite::version().into(),
+        })
+    })
+    .await
+    .map_err(|_| worker_error())?
+}
+
+pub(crate) struct Session {
+    conn: Mutex<Connection>,
+    interrupt: InterruptHandle,
+    autocommit: AtomicBool,
+}
+
+enum Completion {
+    Read,
+    Write,
+    Skipped,
+}
+
+impl Session {
+    pub(crate) async fn open(profile: &ConnectionProfile, preview: bool) -> Result<Self, AppError> {
+        let profile = profile.clone();
+        spawn_blocking(move || {
+            let conn = open_file(&profile, preview)?;
+            let interrupt = conn.get_interrupt_handle();
+            Ok(Self {
+                conn: Mutex::new(conn),
+                interrupt,
+                autocommit: AtomicBool::new(true),
+            })
+        })
+        .await
+        .map_err(|_| worker_error())?
+    }
+
+    pub(crate) fn status(&self) -> SessionStatus {
+        if self.autocommit.load(Ordering::Relaxed) {
+            SessionStatus::Idle
+        } else {
+            SessionStatus::InTransaction
+        }
+    }
+
+    pub(crate) async fn execute(
+        self: &Arc<Self>,
+        run: Arc<Run>,
+        sql: String,
+    ) -> (query::QueryEvent, bool) {
+        let started = Instant::now();
+        let worker = self.clone();
+        let worker_run = run.clone();
+        let runtime = Handle::current();
+        let mut task = spawn_blocking(move || {
+            let conn = worker.conn.lock().map_err(|_| worker_error())?;
+            let stop = worker_run.clone();
+            conn.progress_handler(1_000, Some(move || stop.stop_reason() != Stop::None));
+            let mut progress = Progress::default();
+            let result = if worker_run.stop_reason() == Stop::None {
+                receive(&conn, &worker_run, &sql, &mut progress, &runtime)
+            } else {
+                Ok(Completion::Skipped)
+            };
+            worker
+                .autocommit
+                .store(conn.is_autocommit(), Ordering::Relaxed);
+            conn.progress_handler(0, None::<fn() -> bool>);
+            Ok::<_, AppError>((progress, result))
+        });
+        let first = tokio::select! {
+            biased;
+            reason = run.stopped() => Err(reason),
+            result = &mut task => Ok(result),
+            _ = sleep(query::QUERY_TIMEOUT) => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
+        };
+        let (result, stop) = match first {
+            Ok(result) => (Some(result), Stop::None),
+            Err(reason) => {
+                self.interrupt.interrupt();
+                (timeout(query::CANCEL_TIMEOUT, task).await.ok(), reason)
+            }
+        };
+        let (status, error, closed, progress) = match result {
+            Some(Ok(Ok((progress, result)))) => {
+                let (status, error, closed) = sqlite_outcome(run.stop_reason(), stop, result);
+                (status, error, closed, progress)
+            }
+            None => (
+                RunStatus::Disconnected,
+                Some(AppError::new(
+                    "sqlite_outcome_unknown",
+                    "SQLite did not confirm the outcome. Verify the database before repeating a write.",
+                    false,
+                )),
+                true,
+                Progress::default(),
+            ),
+            _ => (
+                RunStatus::Disconnected,
+                Some(worker_error()),
+                true,
+                Progress::default(),
+            ),
+        };
+        (
+            query::finished(&run, status, started, &progress, error, closed),
+            closed,
+        )
+    }
+}
+
+fn sqlite_outcome(
+    current: Stop,
+    stop: Stop,
+    result: Result<Completion, AppError>,
+) -> (RunStatus, Option<AppError>, bool) {
+    if current == Stop::Close {
+        return (RunStatus::Disconnected, None, true);
+    }
+    match result {
+        Ok(Completion::Write) => return (RunStatus::Succeeded, None, false),
+        Ok(Completion::Read) if stop == Stop::None => return (RunStatus::Succeeded, None, false),
+        Err(error) if error.code != "sqlite_interrupted" => {
+            return (RunStatus::Failed, Some(error), false);
+        }
+        _ => (),
+    }
+    if stop == Stop::Timeout {
+        (
+            RunStatus::Failed,
+            Some(AppError::new(
+                "sqlite_timeout",
+                "The SQLite query timed out.",
+                false,
+            )),
+            false,
+        )
+    } else {
+        (RunStatus::Cancelled, None, false)
+    }
+}
+
+fn receive(
+    conn: &Connection,
+    run: &Run,
+    sql: &str,
+    progress: &mut Progress,
+    runtime: &Handle,
+) -> Result<Completion, AppError> {
+    let sql = &sql[sqlite_query_span(sql)?];
+    let mut statements = Batch::new(conn, sql);
+    let Some(mut statement) = statements.next().map_err(query_error)? else {
+        return Err(query_error(Error::InvalidQuery));
+    };
+    if statements.next().map_err(query_error)?.is_some() {
+        return Err(query_error(Error::MultipleStatement));
+    }
+    let write = !statement.readonly() || starts_commit(sql);
+    let columns: Vec<_> = statement
+        .column_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let mut batch = ResultBatch::new(run, progress, 0);
+    let count = columns.len();
+    batch.start(columns);
+    if run.stop_reason() != Stop::None {
+        return Ok(Completion::Skipped);
+    }
+    let before = conn.total_changes();
+    let mut rows = statement.query([]).map_err(query_error)?;
+    let mut count_rows = 0;
+    // RETURNING can modify rows before delivering its first result. Drain writes to the
+    // final SQLite status even if cancellation has stopped delivery to the grid.
+    while write || run.stop_reason() == Stop::None {
+        let row = match rows.next() {
+            Ok(Some(row)) => row,
+            Ok(None) => break,
+            Err(error) => {
+                runtime.block_on(batch.flush());
+                return Err(query_error(error));
+            }
+        };
+        count_rows += 1;
+        runtime.block_on(batch.row(|| cells(row, count)));
+    }
+    drop(rows);
+    if write || run.stop_reason() == Stop::None {
+        let affected = if count > 0 {
+            count_rows
+        } else {
+            conn.total_changes().saturating_sub(before)
+        };
+        runtime.block_on(batch.complete(affected));
+    }
+    Ok(if write {
+        Completion::Write
+    } else {
+        Completion::Read
+    })
+}
+
+fn cells(row: &Row<'_>, count: usize) -> Vec<Option<String>> {
+    (0..count)
+        .map(|index| {
+            Some(match row.get_ref(index).ok()? {
+                ValueRef::Null => return None,
+                ValueRef::Integer(value) => value.to_string(),
+                ValueRef::Real(value) => value.to_string(),
+                ValueRef::Text(bytes) => std::str::from_utf8(bytes)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|_| hex_bytes(bytes)),
+                ValueRef::Blob(bytes) => hex_bytes(bytes),
+            })
+        })
+        .collect()
+}
+
+pub(super) async fn children(
+    profile: &ConnectionProfile,
+    parent: &ObjectRef,
+) -> Result<Vec<ObjectRef>, AppError> {
+    let profile_copy = profile.clone();
+    let parent = parent.clone();
+    read(profile, move |conn| match parent.kind {
+        ObjectKind::Database => Ok(vec![child(&parent, "main".into(), ObjectKind::Schema, None)]),
+        ObjectKind::Schema if parent.schema.as_deref() == Some("main") => {
+            let mut statement = conn.prepare("SELECT name, type FROM main.sqlite_schema WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*' ORDER BY name").map_err(query_error)?;
+            let objects = statement.query_map([], |row| {
+                let kind: String = row.get(1)?;
+                Ok(child(&parent, row.get(0)?, if kind == "view" { ObjectKind::View } else { ObjectKind::Table }, None))
+            }).map_err(query_error)?;
+            objects.collect::<Result<_, _>>().map_err(query_error)
+        }
+        ObjectKind::Table | ObjectKind::View => {
+            let _ = qualified(&profile_copy, &parent, "main")?;
+            let (columns, _) = columns(conn, &parent)?;
+            Ok(columns.into_iter().map(|column| child(&parent, column.name, ObjectKind::Column, Some(column.data_type))).collect())
+        }
+        _ => Err(unavailable()),
+    }).await
+}
+
+fn columns(conn: &Connection, object: &ObjectRef) -> Result<(Vec<Column>, Vec<String>), AppError> {
+    let mut statement = conn.prepare("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_xinfo(?, 'main') WHERE hidden <> 1 ORDER BY cid").map_err(query_error)?;
+    let mut keys = Vec::new();
+    let rows = statement
+        .query_map([&object.name], |row| {
+            let name: String = row.get(0)?;
+            let data_type: String = row.get(1)?;
+            let primary_key: i64 = row.get(4)?;
+            if primary_key > 0 {
+                keys.push((primary_key, name.clone()));
+            }
+            Ok(Column {
+                name,
+                input_type: (!data_type.eq_ignore_ascii_case("BLOB")).then(|| "text".into()),
+                data_type: if data_type.is_empty() {
+                    "ANY".into()
+                } else {
+                    data_type
+                },
+                type_oid: 0,
+                nullable: !row.get::<_, bool>(2)? && primary_key == 0,
+                editable: false,
+                has_default: row.get::<_, Option<String>>(3)?.is_some(),
+            })
+        })
+        .map_err(query_error)?;
+    let columns: Vec<_> = rows.collect::<Result<_, _>>().map_err(query_error)?;
+    if columns.is_empty() {
+        return Err(unavailable());
+    }
+    keys.sort_by_key(|key| key.0);
+    Ok((columns, keys.into_iter().map(|(_, name)| name).collect()))
+}
+
+pub(super) async fn browse(
+    profile: &ConnectionProfile,
+    request: &TableBrowseRequest,
+) -> Result<TablePage, AppError> {
+    let name = qualified(profile, &request.object, "main")?;
+    let profile_copy = profile.clone();
+    let request = request.clone();
+    read(profile, move |conn| {
+        let (columns, keys) = columns(conn, &request.object)?;
+        let (sql, values) = page_query(profile_copy.engine, &request, &name, &columns, &keys)?;
+        let mut statement = conn.prepare(&sql).map_err(query_error)?;
+        let mut raw = statement
+            .query(params_from_iter(values))
+            .map_err(query_error)?;
+        let mut rows = Vec::new();
+        let mut bytes = 0;
+        while let Some(row) = raw.next().map_err(query_error)? {
+            let row = TableRow {
+                cells: cells(row, columns.len()),
+                identity: None,
+            };
+            charge_page(&mut bytes, &row)?;
+            rows.push(row);
+        }
+        Ok(read_only_page(&profile_copy, &request, columns, keys, rows))
+    })
+    .await
+}
+
+pub(super) async fn details(
+    profile: &ConnectionProfile,
+    object: &ObjectRef,
+) -> Result<ObjectDetails, AppError> {
+    let _ = qualified(profile, object, "main")?;
+    let object = object.clone();
+    read(profile, move |conn| {
+        let kind = if object.kind == ObjectKind::View { "view" } else { "table" };
+        let ddl: String = conn.query_row("SELECT sql FROM main.sqlite_schema WHERE name = ? AND type = ? AND sql IS NOT NULL", params![object.name, kind], |row| row.get(0)).optional().map_err(query_error)?.ok_or_else(unavailable)?;
+        let foreign_keys = if object.kind == ObjectKind::Table {
+            let mut statement = conn.prepare("SELECT DISTINCT id, \"table\" FROM pragma_foreign_key_list(?, 'main') ORDER BY id").map_err(query_error)?;
+            let rows = statement.query_map([&object.name], |row| Ok(ForeignKey { name: format!("FK {}", row.get::<_, i64>(0)?), target: ObjectRef { name: row.get(1)?, kind: ObjectKind::Table, ..object.clone() } })).map_err(query_error)?;
+            rows.collect::<Result<_, _>>().map_err(query_error)?
+        } else { Vec::new() };
+        Ok(ObjectDetails { object, ddl, reconstructed: false, foreign_keys })
+    }).await
+}

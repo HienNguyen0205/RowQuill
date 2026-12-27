@@ -1,0 +1,612 @@
+use rowquill::{
+    catalog::{Catalog, ObjectKind, ObjectRef},
+    driver,
+    postgres::{
+        connection::ConnectCredentials,
+        table::{Filter, Sort, TableBrowseRequest},
+    },
+    profiles::Engine,
+    profiles::{ConnectionProfile, CredentialChange, Profiles},
+    query::{QueryEvent, RunStatus},
+    secrets::MemorySecrets,
+    session::Sessions,
+    sql_span::{TextSelection, resolve_for_engine},
+};
+use serde_json::json;
+use std::{sync::Arc, time::Duration};
+use tokio::sync::mpsc::{self, UnboundedReceiver};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+#[test]
+fn mysql_profiles_round_trip_and_credentials_do_not_follow_a_retargeted_profile() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Profiles::open(
+        &directory.path().join("workspace.sqlite"),
+        Arc::new(MemorySecrets::default()),
+    )
+    .unwrap();
+    let mut profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "mysql", "label": "Local MySQL", "host": "localhost", "port": 3306,
+        "database": "rowquill", "user": "rowquill", "tls": { "mode": "verifyFull" }, "environment": "local", "saveHistory": true
+    })).unwrap();
+    let id = profile.id.clone();
+    store
+        .save(
+            profile.clone(),
+            CredentialChange::Set {
+                password: Zeroizing::new("fixture-only".into()),
+                remember: false,
+            },
+        )
+        .unwrap();
+    let saved = serde_json::to_value(store.get(&id).unwrap()).unwrap();
+    assert_eq!(saved["engine"], "mysql");
+    assert!(!saved.to_string().contains("fixture-only"));
+    assert!(store.password(&id).unwrap().is_some());
+    profile.host = "other.example".into();
+    store.save(profile, CredentialChange::Keep).unwrap();
+    assert!(store.password(&id).unwrap().is_none());
+}
+
+#[test]
+fn engine_aware_statement_boundaries_preserve_quoted_semicolons() {
+    for (engine, sql, expected) in [
+        (
+            Engine::Mysql,
+            "# comment;\nSELECT `semi;colon`; SELECT 2;",
+            "SELECT `semi;colon`;",
+        ),
+        (
+            Engine::Sqlite,
+            "SELECT [semi;colon]; SELECT 2;",
+            "SELECT [semi;colon];",
+        ),
+    ] {
+        let cursor = sql.find("semi").unwrap() as u32;
+        let span = resolve_for_engine(
+            sql,
+            TextSelection {
+                anchor_utf16: cursor,
+                focus_utf16: cursor,
+            },
+            engine,
+        )
+        .unwrap();
+        assert_eq!(
+            &sql[span.start_utf16 as usize..span.end_utf16 as usize],
+            expected
+        );
+    }
+}
+
+#[test]
+fn sqlite_trigger_body_never_resolves_to_a_standalone_write() {
+    let trigger = "CREATE TEMP /* trigger */ TRIGGER t AFTER INSERT ON items BEGIN INSERT INTO audit VALUES (1); DELETE FROM audit; END;";
+    let sql = format!("SELECT 1;\n{trigger}\nSELECT 2;");
+    let cursor = sql.find("DELETE").unwrap() as u32 + 2;
+    let span = resolve_for_engine(
+        &sql,
+        TextSelection {
+            anchor_utf16: cursor,
+            focus_utf16: cursor,
+        },
+        Engine::Sqlite,
+    )
+    .unwrap();
+    assert_eq!(
+        &sql[span.start_utf16 as usize..span.end_utf16 as usize],
+        trigger
+    );
+}
+
+struct Run {
+    id: String,
+    events: UnboundedReceiver<QueryEvent>,
+}
+
+fn start(sessions: &Arc<Sessions>, session: &str, sql: &str) -> Run {
+    let id = Uuid::new_v4().to_string();
+    let (send, events) = mpsc::unbounded_channel();
+    sessions
+        .start(
+            "test",
+            session,
+            id.clone(),
+            sql.to_owned(),
+            Box::new(move |event| send.send(event).is_ok()),
+        )
+        .unwrap();
+    Run { id, events }
+}
+
+async fn finish(sessions: &Sessions, mut run: Run) -> (QueryEvent, Vec<Vec<Option<String>>>) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut cells = Vec::new();
+        while let Some(event) = run.events.recv().await {
+            match event {
+                QueryEvent::Rows {
+                    rows, batch_seq, ..
+                } => {
+                    cells.extend(rows);
+                    sessions.ack("test", &run.id, batch_seq);
+                }
+                QueryEvent::Finished { .. } => return (event, cells),
+                _ => (),
+            }
+        }
+        panic!("missing query outcome")
+    })
+    .await
+    .unwrap()
+}
+
+async fn query(sessions: &Arc<Sessions>, session: &str, sql: &str) -> Vec<Vec<Option<String>>> {
+    let (event, rows) = finish(sessions, start(sessions, session, sql)).await;
+    assert!(
+        matches!(
+            event,
+            QueryEvent::Finished {
+                status: RunStatus::Succeeded,
+                ..
+            }
+        ),
+        "{event:?}"
+    );
+    rows
+}
+
+fn mysql_fixture() -> (ConnectionProfile, String) {
+    let port: u16 = std::env::var("ROWQUILL_TEST_MYSQL_PORT")
+        .expect("use the disposable MySQL fixture")
+        .parse()
+        .unwrap();
+    let ca =
+        std::fs::read_to_string(std::env::var_os("ROWQUILL_TEST_MYSQL_CA").expect("fixture CA"))
+            .unwrap();
+    let profile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "mysql", "label": "MySQL fixture", "host": "localhost", "port": port,
+        "database": "rowquill", "user": "rowquill", "tls": { "mode": "verifyFull", "caPem": ca }, "environment": "local", "saveHistory": false
+    })).unwrap();
+    (
+        profile,
+        std::env::var("ROWQUILL_TEST_MYSQL_PASSWORD").expect("fixture password"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_connection_metadata_browse_decode_and_cancel() {
+    let (profile, password) = mysql_fixture();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let test = driver::test(&profile, credentials).await.unwrap();
+    assert_eq!(test.database, "rowquill");
+    let mut wrong_host = profile.clone();
+    wrong_host.host = "127.0.0.1".into();
+    assert_eq!(
+        driver::test(&wrong_host, credentials)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        "tls"
+    );
+    let mut untrusted = profile.clone();
+    untrusted.tls = Default::default();
+    assert_eq!(
+        driver::test(&untrusted, credentials)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        "tls"
+    );
+
+    let sessions = Arc::new(Sessions::default());
+    let console = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let other = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    query(&sessions, &console, "DROP TABLE IF EXISTS `m2``records`").await;
+    query(&sessions, &console, "CREATE TABLE `m2``records` (id BIGINT UNSIGNED PRIMARY KEY, note VARCHAR(60), amount DECIMAL(24,4), payload VARBINARY(10), logged DATETIME(3))").await;
+    query(&sessions, &console, "INSERT INTO `m2``records` VALUES (18446744073709551614, 'Sài Gòn', NULL, NULL, '2026-01-01 08:00:00.123'), (18446744073709551615, '', 12345678901234567890.0010, X'00FF', NULL)").await;
+    let (rejected, _) = finish(
+        &sessions,
+        start(&sessions, &console, "SELECT 1; DELETE FROM `m2``records`;"),
+    )
+    .await;
+    assert!(matches!(
+        rejected,
+        QueryEvent::Finished {
+            status: RunStatus::Failed,
+            ..
+        }
+    ));
+    assert_eq!(
+        query(
+            &sessions,
+            &console,
+            "SELECT id, note, amount, payload FROM `m2``records` ORDER BY id DESC"
+        )
+        .await,
+        vec![
+            vec![
+                Some("18446744073709551615".into()),
+                Some("".into()),
+                Some("12345678901234567890.0010".into()),
+                Some("0x00ff".into())
+            ],
+            vec![
+                Some("18446744073709551614".into()),
+                Some("Sài Gòn".into()),
+                None,
+                None
+            ],
+        ]
+    );
+
+    let catalog = Catalog::default();
+    let root = ObjectRef::database(&profile);
+    let schemas = catalog
+        .list_children_with_credentials(&profile, credentials, root, false)
+        .await
+        .unwrap();
+    let tables = catalog
+        .list_children_with_credentials(&profile, credentials, schemas.objects[0].clone(), false)
+        .await
+        .unwrap();
+    let object = tables
+        .objects
+        .into_iter()
+        .find(|entry| entry.kind == ObjectKind::Table && entry.name == "m2`records")
+        .unwrap();
+    let columns = catalog
+        .list_children_with_credentials(&profile, credentials, object.clone(), false)
+        .await
+        .unwrap();
+    assert_eq!(columns.objects.len(), 5);
+    assert!(
+        catalog
+            .preview_sql(&profile, &object)
+            .unwrap()
+            .contains("`rowquill`.`m2``records`")
+    );
+    assert!(
+        driver::details(&profile, credentials, &object)
+            .await
+            .unwrap()
+            .ddl
+            .contains("CREATE TABLE")
+    );
+    let mut request = TableBrowseRequest {
+        object,
+        cursor: None,
+        page_size: 1,
+        filters: Vec::new(),
+        sort: vec![Sort {
+            column: "id".into(),
+            descending: true,
+        }],
+    };
+    let page = driver::browse(&profile, credentials, &request)
+        .await
+        .unwrap();
+    assert_eq!(page.next_cursor, Some(1));
+    assert!(!page.editable);
+    request.filters.push(Filter {
+        column: "id".into(),
+        value: Some("18446744073709551614".into()),
+    });
+    let filtered = driver::browse(&profile, credentials, &request)
+        .await
+        .unwrap();
+    assert_eq!(filtered.rows[0].cells[1].as_deref(), Some("Sài Gòn"));
+    assert_eq!(filtered.next_cursor, None);
+    request.filters[0] = Filter {
+        column: "logged".into(),
+        value: filtered.rows[0].cells[4].clone(),
+    };
+    assert_eq!(
+        driver::browse(&profile, credentials, &request)
+            .await
+            .unwrap()
+            .rows
+            .len(),
+        1
+    );
+
+    query(&sessions, &console, "SET SESSION sql_mode = ''").await;
+    let same_sql = "SELECT \"note\" FROM `m2``records` WHERE id=18446744073709551614";
+    assert_eq!(
+        query(&sessions, &console, same_sql).await[0][0].as_deref(),
+        Some("note")
+    );
+    query(&sessions, &console, "SET SESSION sql_mode = 'ANSI_QUOTES'").await;
+    assert_eq!(
+        query(&sessions, &console, same_sql).await[0][0].as_deref(),
+        Some("Sài Gòn")
+    );
+
+    let id = query(&sessions, &console, "SELECT CONNECTION_ID()").await[0][0]
+        .clone()
+        .unwrap();
+    let slow = start(
+        &sessions,
+        &console,
+        "SELECT id FROM `m2``records` WHERE SLEEP(25) = 0",
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let sql = format!("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = {id} AND INFO LIKE '%SLEEP(25)%'");
+        while query(&sessions, &other, &sql).await[0][0].as_deref() != Some("1") {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }).await.expect("observe the running MySQL query before cancelling it");
+    sessions.cancel("test", &slow.id).unwrap();
+    let (outcome, _) = finish(&sessions, slow).await;
+    assert!(
+        matches!(
+            outcome,
+            QueryEvent::Finished {
+                status: RunStatus::Cancelled,
+                session_closed: true,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        query(&sessions, &other, "SELECT 19").await,
+        vec![vec![Some("19".into())]]
+    );
+    let local = tempfile::tempdir().unwrap();
+    let file = local.path().join("same-workspace.sqlite");
+    rusqlite::Connection::open(&file).unwrap();
+    let sqlite: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "SQLite", "database": "same-workspace.sqlite",
+        "sqlitePath": file, "environment": "local", "saveHistory": false
+    })).unwrap();
+    let sqlite_console = sessions.open("test", &sqlite, None).await.unwrap();
+    let (mysql, sqlite) = tokio::join!(
+        query(&sessions, &other, "SELECT 31"),
+        query(&sessions, &sqlite_console, "SELECT 32")
+    );
+    assert_eq!(mysql[0][0].as_deref(), Some("31"));
+    assert_eq!(sqlite[0][0].as_deref(), Some("32"));
+    query(&sessions, &other, "DROP TABLE `m2``records`").await;
+}
+
+#[tokio::test]
+async fn sqlite_uses_existing_files_and_supports_catalog_query_preview_and_interrupt() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("dữ liệu.sqlite");
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "Local SQLite", "database": "dữ liệu.sqlite",
+        "sqlitePath": file, "environment": "local", "saveHistory": false
+    })).unwrap();
+    assert!(driver::test(&profile, Default::default()).await.is_err());
+    assert!(!file.exists());
+    let fixture = rusqlite::Connection::open(&file).unwrap();
+    fixture.execute_batch("CREATE TABLE [m2;records] (id INTEGER PRIMARY KEY, note TEXT, payload BLOB, score REAL DEFAULT 1.0); INSERT INTO [m2;records] (id,note,payload) VALUES (9223372036854775807, 'Đà Nẵng', X'00FF'), (9223372036854775806, '', NULL)").unwrap();
+    drop(fixture);
+
+    assert_eq!(
+        driver::test(&profile, Default::default())
+            .await
+            .unwrap()
+            .database,
+        "dữ liệu.sqlite"
+    );
+    let catalog = Catalog::default();
+    let root = catalog
+        .list_children(&profile, None, ObjectRef::database(&profile), false)
+        .await
+        .unwrap();
+    let tables = catalog
+        .list_children(&profile, None, root.objects[0].clone(), false)
+        .await
+        .unwrap();
+    let object = tables
+        .objects
+        .into_iter()
+        .find(|item| item.name == "m2;records")
+        .unwrap();
+    assert_eq!(
+        catalog
+            .list_children(&profile, None, object.clone(), false)
+            .await
+            .unwrap()
+            .objects
+            .len(),
+        4
+    );
+    assert!(
+        driver::details(&profile, Default::default(), &object)
+            .await
+            .unwrap()
+            .ddl
+            .contains("CREATE TABLE")
+    );
+    let mut request = TableBrowseRequest {
+        object,
+        cursor: None,
+        page_size: 1,
+        filters: Vec::new(),
+        sort: vec![Sort {
+            column: "id".into(),
+            descending: true,
+        }],
+    };
+    let page = driver::browse(&profile, Default::default(), &request)
+        .await
+        .unwrap();
+    assert_eq!(page.next_cursor, Some(1));
+    assert!(!page.editable);
+    request.filters.push(Filter {
+        column: "id".into(),
+        value: Some("9223372036854775806".into()),
+    });
+    let filtered = driver::browse(&profile, Default::default(), &request)
+        .await
+        .unwrap();
+    assert_eq!(filtered.rows[0].cells[1].as_deref(), Some(""));
+    request.filters[0] = Filter {
+        column: "score".into(),
+        value: filtered.rows[0].cells[3].clone(),
+    };
+    assert_eq!(
+        driver::browse(&profile, Default::default(), &request)
+            .await
+            .unwrap()
+            .rows
+            .len(),
+        1
+    );
+
+    let sessions = Arc::new(Sessions::default());
+    let console = sessions.open("test", &profile, None).await.unwrap();
+    let other = sessions
+        .open_with_mode("test", &profile, None, true)
+        .await
+        .unwrap();
+    let (readonly, _) = finish(
+        &sessions,
+        start(
+            &sessions,
+            &other,
+            "UPDATE [m2;records] SET note='unexpected'",
+        ),
+    )
+    .await;
+    assert!(matches!(
+        readonly,
+        QueryEvent::Finished {
+            status: RunStatus::Failed,
+            ..
+        }
+    ));
+    let (batch, _) = finish(
+        &sessions,
+        start(&sessions, &console, "DELETE FROM [m2;records]; SELECT 1;"),
+    )
+    .await;
+    assert!(matches!(
+        batch,
+        QueryEvent::Finished {
+            status: RunStatus::Failed,
+            ..
+        }
+    ));
+    assert_eq!(
+        query(
+            &sessions,
+            &console,
+            "SELECT id,note,payload FROM [m2;records] ORDER BY id DESC"
+        )
+        .await,
+        vec![
+            vec![
+                Some("9223372036854775807".into()),
+                Some("Đà Nẵng".into()),
+                Some("0x00ff".into())
+            ],
+            vec![Some("9223372036854775806".into()), Some("".into()), None],
+        ]
+    );
+    query(
+        &sessions,
+        &console,
+        "CREATE TEMP TABLE local_only (n INTEGER)",
+    )
+    .await;
+    let (hidden, _) = finish(
+        &sessions,
+        start(&sessions, &other, "SELECT * FROM local_only"),
+    )
+    .await;
+    assert!(matches!(
+        hidden,
+        QueryEvent::Finished {
+            status: RunStatus::Failed,
+            ..
+        }
+    ));
+
+    let mut slow = start(
+        &sessions,
+        &console,
+        "WITH RECURSIVE counter(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM counter WHERE n<1000000000) SELECT sum(n) FROM counter",
+    );
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(3), slow.events.recv())
+            .await
+            .unwrap(),
+        Some(QueryEvent::ResultStarted { .. })
+    ));
+    sessions.cancel("test", &slow.id).unwrap();
+    let (cancelled, _) = finish(&sessions, slow).await;
+    assert!(
+        matches!(
+            cancelled,
+            QueryEvent::Finished {
+                status: RunStatus::Cancelled,
+                session_closed: false,
+                ..
+            }
+        ),
+        "{cancelled:?}"
+    );
+    assert_eq!(
+        query(&sessions, &console, "SELECT 20").await,
+        vec![vec![Some("20".into())]]
+    );
+    assert_eq!(
+        query(&sessions, &other, "SELECT 21").await,
+        vec![vec![Some("21".into())]]
+    );
+
+    query(
+        &sessions,
+        &console,
+        "CREATE TABLE cancelled_write (n INTEGER)",
+    )
+    .await;
+    let id = Uuid::new_v4().to_string();
+    let callback_id = id.clone();
+    let callback_sessions = sessions.clone();
+    let (send, events) = mpsc::unbounded_channel();
+    sessions
+        .start(
+            "test",
+            &console,
+            id.clone(),
+            "INSERT INTO cancelled_write VALUES (1),(2) RETURNING n".into(),
+            Box::new(move |event| {
+                if matches!(&event, QueryEvent::Rows { .. }) {
+                    callback_sessions.cancel("test", &callback_id).unwrap();
+                }
+                send.send(event).is_ok()
+            }),
+        )
+        .unwrap();
+    let (write, _) = finish(&sessions, Run { id, events }).await;
+    let count = query(&sessions, &other, "SELECT count(*) FROM cancelled_write").await[0][0]
+        .clone()
+        .unwrap();
+    let expected = if count == "2" {
+        RunStatus::Succeeded
+    } else {
+        assert_eq!(count, "0");
+        RunStatus::Cancelled
+    };
+    assert!(
+        matches!(write, QueryEvent::Finished { status, .. } if status == expected),
+        "{write:?}; persisted rows {count}"
+    );
+}

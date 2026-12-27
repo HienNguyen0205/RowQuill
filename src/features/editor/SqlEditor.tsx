@@ -4,6 +4,7 @@ import 'monaco-editor/esm/vs/editor/contrib/find/browser/findController';
 import 'monaco-editor/esm/vs/editor/contrib/hover/browser/hoverContribution';
 import 'monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController';
 import 'monaco-editor/esm/vs/basic-languages/sql/sql.contribution';
+import 'monaco-editor/esm/vs/basic-languages/mysql/mysql.contribution';
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import type { StatementSpan, TextSelection } from '../../ipc/contracts';
 import { registerCompletion } from './completion';
@@ -30,6 +31,7 @@ interface Props {
   text: string;
   selection: TextSelection;
   theme: 'light' | 'dark';
+  language?: 'sql' | 'mysql';
   connectionId?: string;
   span?: StatementSpan;
   issue?: { offset: number; message: string };
@@ -92,7 +94,7 @@ export default function SqlEditor(props: Props) {
       if (previous) previous.view = widget.saveViewState();
       let next = models.current.get(props.tabId);
       if (!next) {
-        next = { model: monaco.editor.createModel(props.text, 'sql'), view: null };
+        next = { model: monaco.editor.createModel(props.text, props.language ?? 'sql'), view: null };
         models.current.set(props.tabId, next);
       }
       activeId.current = props.tabId;
@@ -107,6 +109,8 @@ export default function SqlEditor(props: Props) {
       }
     }
     const model = widget.getModel();
+    const language = props.language ?? 'sql';
+    if (model && model.getLanguageId() !== language) monaco.editor.setModelLanguage(model, language);
     if (model && model.getValue() !== props.text) {
       widget.pushUndoStop();
       widget.executeEdits('rowquill.workspace', [{ range: model.getFullModelRange(), text: props.text }]);
@@ -121,7 +125,7 @@ export default function SqlEditor(props: Props) {
     for (const [id, entry] of models.current) {
       if (!props.tabIds.includes(id)) { entry.model.dispose(); models.current.delete(id); }
     }
-  }, [props.tabId, props.tabIds, props.text, props.selection]);
+  }, [props.tabId, props.tabIds, props.text, props.selection, props.language]);
 
   useEffect(() => { editor.current?.updateOptions({ readOnly: props.readOnly ?? false }); }, [props.readOnly]);
 

@@ -1,12 +1,11 @@
-import type { ConnectionProfile, Environment, SshConfig } from '../../ipc/contracts';
+import type { ConnectionProfile, Engine, Environment, SshConfig } from '../../ipc/contracts';
 
 export const environmentLabels: Record<Environment, string> = {
   local: 'Local', development: 'Development', staging: 'Staging', production: 'Production',
 };
 
 export const connectionCopy = {
-  edit: 'Edit connection', new: 'New connection', description: 'Connect to PostgreSQL and open a SQL console.',
-  emptyTitle: 'No connections yet', emptyDescription: 'Add a PostgreSQL connection to start running SQL.',
+  edit: 'Edit connection', new: 'New connection', description: 'Connect a database and open a SQL console.',
   test: 'Test connection', testing: 'Testing connection…', save: 'Save connection', saving: 'Saving…',
   close: 'Close connection dialog', cancel: 'Cancel', name: 'Name', group: 'Group', host: 'Host', port: 'Port',
   database: 'Database', user: 'User', password: 'Password', remember: 'Remember password', forget: 'Forget saved password',
@@ -16,13 +15,21 @@ export const connectionCopy = {
   keepPassword: 'Leave blank to keep the existing credential', testSuccess: 'Connected to',
 } as const;
 
-export function newConnection(): ConnectionProfile {
-  return { id: crypto.randomUUID(), label: 'Local PostgreSQL', host: 'localhost', port: 5432,
-    database: 'postgres', user: 'postgres', tls: { mode: 'verifyFull' }, environment: 'local', saveHistory: true, connectTimeoutSeconds: 10 };
+export const engineNames: Record<Engine, string> = { postgres: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite' };
+
+export const engineOf = (profile?: ConnectionProfile | null): Engine => profile?.engine ?? 'postgres';
+
+export function newConnection(engine: Engine = 'postgres'): ConnectionProfile {
+  const sqlite = engine === 'sqlite';
+  return { id: crypto.randomUUID(), engine, label: `Local ${engineNames[engine]}`, host: sqlite ? '' : 'localhost',
+    port: sqlite ? 0 : engine === 'mysql' ? 3306 : 5432, database: engine === 'postgres' ? 'postgres' : '',
+    user: engine === 'postgres' ? 'postgres' : '', tls: sqlite ? { mode: 'disabled' } : { mode: 'verifyFull' },
+    environment: 'local', saveHistory: true, connectTimeoutSeconds: 10 };
 }
 
 export function connectionRequiresReconnect(previous: ConnectionProfile, next: ConnectionProfile) {
-  return previous.host !== next.host || previous.port !== next.port || previous.database !== next.database ||
+  return engineOf(previous) !== engineOf(next) || previous.sqlitePath !== next.sqlitePath || !!previous.sqliteReadOnly !== !!next.sqliteReadOnly ||
+    previous.host !== next.host || previous.port !== next.port || previous.database !== next.database ||
     previous.user !== next.user || previous.tls.mode !== next.tls.mode || previous.connectTimeoutSeconds !== next.connectTimeoutSeconds ||
     JSON.stringify(previous.ssh ?? null) !== JSON.stringify(next.ssh ?? null) ||
     (previous.tls.mode === 'verifyFull' && next.tls.mode === 'verifyFull' && previous.tls.caPem !== next.tls.caPem);

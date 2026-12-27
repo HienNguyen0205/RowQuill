@@ -26,8 +26,8 @@ use tokio_postgres::{
 pub const ROW_LIMIT: usize = 10_000;
 pub const BATCH_ROWS: usize = 256;
 const BYTE_LIMIT: usize = 32 * 1024 * 1024;
-const QUERY_TIMEOUT: Duration = Duration::from_secs(120);
-const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,6 +153,18 @@ impl Run {
             .remove(&sequence);
     }
 
+    pub(crate) fn stop_reason(&self) -> Stop {
+        *self.stop.borrow()
+    }
+
+    pub(crate) async fn stopped(&self) -> Stop {
+        self.stop
+            .subscribe()
+            .wait_for(|reason| *reason != Stop::None)
+            .await
+            .map_or(Stop::Close, |reason| *reason)
+    }
+
     pub fn emit(&self, event: QueryEvent) -> bool {
         if (self.send)(event) {
             true
@@ -190,12 +202,78 @@ impl Run {
 }
 
 #[derive(Default)]
-struct Progress {
+pub(crate) struct Progress {
     displayed: u32,
     truncated: bool,
     affected: Option<u64>,
     sequence: u32,
     bytes: usize,
+}
+
+pub(crate) struct ResultBatch<'a> {
+    run: &'a Run,
+    progress: &'a mut Progress,
+    index: u32,
+    first: bool,
+    rows: Vec<Vec<Option<String>>>,
+}
+
+impl<'a> ResultBatch<'a> {
+    pub(crate) fn new(run: &'a Run, progress: &'a mut Progress, index: u32) -> Self {
+        Self {
+            run,
+            progress,
+            index,
+            first: true,
+            rows: Vec::with_capacity(BATCH_ROWS),
+        }
+    }
+
+    pub(crate) fn start(&self, columns: Vec<String>) {
+        self.run.emit(QueryEvent::ResultStarted {
+            run_id: self.run.id.clone(),
+            result_index: self.index,
+            columns,
+        });
+    }
+
+    pub(crate) async fn row(&mut self, values: impl FnOnce() -> Vec<Option<String>>) {
+        if self.progress.truncated || self.run.stop_reason() != Stop::None {
+            return;
+        }
+        if self.progress.displayed as usize + self.rows.len() == ROW_LIMIT {
+            self.progress.truncated = true;
+            return;
+        }
+        let values = values();
+        // Account for the JSON envelope and separators as well as the values.
+        let row_bytes = serde_json::to_vec(&values).map_or(BYTE_LIMIT, |encoded| encoded.len() + 1);
+        let envelope = if self.rows.is_empty() { 160 } else { 0 };
+        if self.progress.bytes.saturating_add(row_bytes + envelope) > BYTE_LIMIT {
+            self.progress.truncated = true;
+            return;
+        }
+        self.progress.bytes += row_bytes + envelope;
+        self.rows.push(values);
+        if self.first || self.rows.len() == BATCH_ROWS {
+            self.flush().await;
+            self.first = false;
+        }
+    }
+
+    pub(crate) async fn flush(&mut self) {
+        flush(self.run, &mut self.rows, self.index, self.progress).await;
+    }
+
+    pub(crate) async fn complete(&mut self, affected: u64) {
+        self.flush().await;
+        self.progress.affected = Some(affected);
+        self.run.emit(QueryEvent::ResultCompleted {
+            run_id: self.run.id.clone(),
+            result_index: self.index,
+            affected_rows: affected.to_string(),
+        });
+    }
 }
 
 async fn receive_query(
@@ -208,9 +286,8 @@ async fn receive_query(
     let mut notices = connection.notices.subscribe();
     let stream = connection.client.simple_query_raw(sql).await?;
     tokio::pin!(stream);
-    let mut batch = Vec::with_capacity(BATCH_ROWS);
+    let mut batch = ResultBatch::new(run, progress, result_index);
     let mut described = false;
-    let mut first = true;
     loop {
         tokio::select! {
             message = notices.recv() => {
@@ -220,43 +297,29 @@ async fn receive_query(
                 let Some(item) = item else { break };
                 let item = match item {
                     Ok(item) => item,
-                    Err(error) => { flush(run, &mut batch, result_index, progress).await; return Err(error); }
+                    Err(error) => { batch.flush().await; return Err(error); }
                 };
                 match item {
                     SimpleQueryMessage::RowDescription(columns) => {
                         let columns = columns.iter().map(|column| column.name().to_owned()).collect();
                         described = true;
-                        run.emit(QueryEvent::ResultStarted { run_id: run.id.clone(), result_index, columns });
+                        batch.start(columns);
                     }
                     SimpleQueryMessage::Row(row) => {
-                        if progress.truncated || *run.stop.borrow() != Stop::None { continue; }
-                        if progress.displayed as usize + batch.len() == ROW_LIMIT { progress.truncated = true; continue; }
-                        let values: Vec<_> = (0..row.len()).map(|index| row.get(index).map(str::to_owned)).collect();
-                        // Each batch also includes the event envelope and separators between rows.
-                        let row_bytes = serde_json::to_vec(&values).map_or(BYTE_LIMIT, |encoded| encoded.len() + 1);
-                        let envelope = if batch.is_empty() { 160 } else { 0 };
-                        if progress.bytes.saturating_add(row_bytes + envelope) > BYTE_LIMIT { progress.truncated = true; continue; }
-                        progress.bytes += row_bytes + envelope;
-                        batch.push(values);
-                        if first || batch.len() == BATCH_ROWS {
-                            flush(run, &mut batch, result_index, progress).await;
-                            first = false;
-                        }
+                        batch.row(|| (0..row.len()).map(|index| row.get(index).map(str::to_owned)).collect()).await;
                     }
                     SimpleQueryMessage::CommandComplete(affected) => {
-                        flush(run, &mut batch, result_index, progress).await;
                         if !described {
-                            run.emit(QueryEvent::ResultStarted { run_id: run.id.clone(), result_index, columns: vec![] });
+                            batch.start(vec![]);
                         }
-                        progress.affected = Some(affected);
-                        run.emit(QueryEvent::ResultCompleted { run_id: run.id.clone(), result_index, affected_rows: affected.to_string() });
+                        batch.complete(affected).await;
                     }
                     _ => (),
                 }
             }
         }
     }
-    flush(run, &mut batch, result_index, progress).await;
+    batch.flush().await;
     Ok(())
 }
 
@@ -464,7 +527,7 @@ fn outcome(
     )
 }
 
-fn finished(
+pub(crate) fn finished(
     run: &Run,
     status: RunStatus,
     started: Instant,

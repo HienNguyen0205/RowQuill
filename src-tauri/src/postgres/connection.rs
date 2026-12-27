@@ -302,6 +302,9 @@ pub fn profile_from_url(
         .map(|bytes| Zeroizing::new(String::from_utf8_lossy(bytes).into_owned()));
     Ok((
         ConnectionProfile {
+            engine: crate::profiles::Engine::Postgres,
+            sqlite_path: None,
+            sqlite_read_only: false,
             id: Uuid::new_v4().to_string(),
             label: "Integration PostgreSQL".into(),
             host,

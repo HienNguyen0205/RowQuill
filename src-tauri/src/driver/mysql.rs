@@ -1,0 +1,592 @@
+use super::{child, hex_bytes, page_query, qualified, read_only_page, unavailable};
+use crate::{
+    catalog::{ObjectKind, ObjectRef},
+    error::AppError,
+    postgres::{
+        connection::ConnectionTest,
+        details::{ForeignKey, ObjectDetails},
+        table::{Column, TableBrowseRequest, TablePage, TableRow},
+    },
+    profiles::{ConnectionProfile, TlsOptions},
+    query::{self, Progress, ResultBatch, Run, RunStatus, Stop},
+    sql_span::starts_commit,
+};
+use mysql_async::{
+    Conn, Error, Opts, OptsBuilder, Params, Row, SslOpts, Value, consts::ColumnType,
+    prelude::Queryable,
+};
+use std::time::{Duration, Instant};
+use tokio::{
+    sync::Mutex,
+    time::{sleep, timeout},
+};
+
+fn options(profile: &ConnectionProfile, password: Option<&str>) -> Opts {
+    let ssl = match &profile.tls {
+        TlsOptions::Disabled => None,
+        TlsOptions::VerifyFull { ca_pem } => Some(
+            SslOpts::default().with_root_certs(
+                ca_pem
+                    .iter()
+                    .map(|pem| pem.as_bytes().to_vec().into())
+                    .collect(),
+            ),
+        ),
+    };
+    OptsBuilder::default()
+        .ip_or_hostname(profile.host.clone())
+        .tcp_port(profile.port)
+        .user(Some(profile.user.clone()))
+        .pass(password.map(str::to_owned))
+        .db_name(Some(profile.database.clone()))
+        .prefer_socket(false)
+        .ssl_opts(ssl)
+        .init(vec!["SET NAMES utf8mb4"])
+        .into()
+}
+
+fn connect_error(error: Error) -> AppError {
+    if matches!(&error, Error::Server(server) if matches!(server.code, 1044 | 1045 | 1698 | 3118)) {
+        return AppError::new(
+            "mysql_authentication",
+            "MySQL rejected the login. Check the user, password and database permissions.",
+            false,
+        );
+    }
+    if matches!(&error, Error::Server(server) if server.code == 1049) {
+        return AppError::new(
+            "mysql_database",
+            "The configured MySQL database does not exist.",
+            false,
+        );
+    }
+    let tls_error = matches!(
+        &error,
+        Error::Io(mysql_async::IoError::Tls(_))
+            | Error::Driver(mysql_async::DriverError::NoClientSslFlagFromServer)
+    ) || matches!(&error, Error::Io(mysql_async::IoError::Io(io)) if io.get_ref().is_some_and(|source| source.is::<rustls::Error>()));
+    if tls_error {
+        return AppError::new(
+            "tls",
+            "TLS verification failed. Check the server name, certificate and trusted CA.",
+            true,
+        );
+    }
+    AppError::new(
+        "mysql_network",
+        "Could not connect to MySQL. Check the host, port and network.",
+        true,
+    )
+}
+
+async fn connect(opts: Opts, seconds: u16) -> Result<Conn, AppError> {
+    timeout(Duration::from_secs(seconds.into()), Conn::new(opts))
+        .await
+        .map_err(|_| AppError::new("mysql_timeout", "The MySQL connection timed out.", true))?
+        .map_err(connect_error)
+}
+
+fn query_error(error: &Error) -> AppError {
+    match error {
+        Error::Server(server) => {
+            let mut problem = AppError::new("mysql_query", server.message.clone(), false);
+            problem.details = Some(format!("MySQL {} · SQLSTATE {}", server.code, server.state));
+            problem
+        }
+        _ => AppError::new(
+            "mysql_network",
+            "The MySQL connection closed before the query finished.",
+            true,
+        ),
+    }
+}
+
+pub(super) async fn test(
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+) -> Result<ConnectionTest, AppError> {
+    let mut conn = connect(options(profile, password), profile.connect_timeout_seconds).await?;
+    let (server_version, database) = timeout(
+        Duration::from_secs(5),
+        conn.query_first::<(String, String), _>("SELECT VERSION(), DATABASE()"),
+    )
+    .await
+    .map_err(|_| {
+        AppError::new(
+            "mysql_timeout",
+            "The MySQL connection test timed out.",
+            true,
+        )
+    })?
+    .map_err(|error| query_error(&error))?
+    .ok_or_else(unavailable)?;
+    Ok(ConnectionTest {
+        server_version,
+        database,
+    })
+}
+
+pub(crate) struct Session {
+    conn: Mutex<Conn>,
+    cancel_opts: Opts,
+    id: u32,
+}
+
+impl Session {
+    pub(crate) async fn open(
+        profile: &ConnectionProfile,
+        password: Option<&str>,
+        preview: bool,
+    ) -> Result<Self, AppError> {
+        let opts = options(profile, password);
+        let mut conn = connect(opts.clone(), profile.connect_timeout_seconds).await?;
+        if preview {
+            timeout(
+                Duration::from_secs(5),
+                conn.query_drop("SET SESSION TRANSACTION READ ONLY"),
+            )
+            .await
+            .map_err(|_| {
+                AppError::new(
+                    "mysql_timeout",
+                    "The MySQL preview session timed out.",
+                    true,
+                )
+            })?
+            .map_err(|error| query_error(&error))?;
+        }
+        let id = conn.id();
+        Ok(Self {
+            conn: Mutex::new(conn),
+            cancel_opts: opts,
+            id,
+        })
+    }
+
+    async fn cancel(&self) -> Result<(), Error> {
+        let mut cancel = Conn::new(self.cancel_opts.clone()).await?;
+        cancel.query_drop(format!("KILL QUERY {}", self.id)).await
+    }
+
+    pub(crate) async fn execute(&self, run: &Run, sql: &str) -> (query::QueryEvent, bool) {
+        let started = Instant::now();
+        let committing = starts_mysql_commit(sql);
+        let mut progress = Progress::default();
+        let mut conn = self.conn.lock().await;
+        let (status, problem, closed) = if run.stop_reason() == Stop::None {
+            let stream = receive(&mut conn, run, sql, &mut progress);
+            tokio::pin!(stream);
+            let result = tokio::select! {
+                biased;
+                reason = run.stopped() => Err(reason),
+                result = &mut stream => Ok(result),
+                _ = sleep(query::QUERY_TIMEOUT) => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
+            };
+            match result {
+                Ok((Ok(()), closed)) => (RunStatus::Succeeded, None, closed),
+                Ok((Err(error), _)) if error.is_fatal() && committing => unknown_commit(),
+                Ok((Err(error), closed)) => (
+                    if error.is_fatal() {
+                        RunStatus::Disconnected
+                    } else {
+                        RunStatus::Failed
+                    },
+                    Some(query_error(&error)),
+                    closed,
+                ),
+                Err(reason) => {
+                    // Keep the target reserved until the separate KILL command and the original query settle.
+                    let (_, drained) = tokio::join!(
+                        timeout(query::CANCEL_TIMEOUT, self.cancel()),
+                        timeout(query::CANCEL_TIMEOUT, &mut stream)
+                    );
+                    if committing && !matches!(&drained, Ok((Ok(()) | Err(Error::Server(_)), _))) {
+                        unknown_commit()
+                    } else if run.stop_reason() == Stop::Close {
+                        (RunStatus::Disconnected, None, true)
+                    } else {
+                        match drained {
+                            Ok((Ok(()), _)) => (RunStatus::Succeeded, None, true),
+                            Ok((Err(Error::Server(server)), _)) if server.code == 1317 => {
+                                if reason == Stop::Timeout {
+                                    (
+                                        RunStatus::Failed,
+                                        Some(AppError::new(
+                                            "mysql_timeout",
+                                            "MySQL interrupted the query after the time limit.",
+                                            false,
+                                        )),
+                                        true,
+                                    )
+                                } else {
+                                    (RunStatus::Cancelled, None, true)
+                                }
+                            }
+                            Ok((Err(Error::Server(server)), _)) => (
+                                RunStatus::Failed,
+                                Some(query_error(&Error::Server(server))),
+                                true,
+                            ),
+                            _ => (
+                                RunStatus::Disconnected,
+                                Some(AppError::new(
+                                    "cancel_unconfirmed",
+                                    "MySQL did not confirm cancellation. The session was closed. Verify the database before repeating a write.",
+                                    false,
+                                )),
+                                true,
+                            ),
+                        }
+                    }
+                }
+            }
+        } else {
+            let closed = run.stop_reason() == Stop::Close;
+            (
+                if closed {
+                    RunStatus::Disconnected
+                } else {
+                    RunStatus::Cancelled
+                },
+                None,
+                closed,
+            )
+        };
+        (
+            query::finished(run, status, started, &progress, problem, closed),
+            closed,
+        )
+    }
+}
+
+fn starts_mysql_commit(mut sql: &str) -> bool {
+    loop {
+        sql = sql.trim_start_matches(|character: char| {
+            character == ';' || character.is_ascii_whitespace()
+        });
+        if let Some(comment) = sql.strip_prefix('#').or_else(|| {
+            sql.strip_prefix("--")
+                .filter(|rest| rest.as_bytes().first().is_none_or(|byte| *byte <= b' '))
+        }) {
+            sql = comment.find(['\r', '\n']).map_or("", |end| &comment[end..]);
+        } else if let Some(comment) = sql.strip_prefix("/*") {
+            let Some(end) = comment.find("*/") else {
+                return false;
+            };
+            if let Some(code) = comment[..end].strip_prefix('!')
+                && starts_commit(code.trim_start_matches(|character: char| {
+                    character.is_ascii_digit() || character.is_ascii_whitespace()
+                }))
+            {
+                return true;
+            }
+            sql = &comment[end + 2..];
+        } else {
+            return starts_commit(sql);
+        }
+    }
+}
+
+fn unknown_commit() -> (RunStatus, Option<AppError>, bool) {
+    (
+        RunStatus::Disconnected,
+        Some(AppError::new(
+            "commit_unknown",
+            "MySQL did not confirm the commit. Verify the database before retrying.",
+            false,
+        )),
+        true,
+    )
+}
+
+async fn receive(
+    conn: &mut Conn,
+    run: &Run,
+    sql: &str,
+    progress: &mut Progress,
+) -> (Result<(), Error>, bool) {
+    // COM_STMT_PREPARE lets the server enforce a single SQL statement regardless of sql_mode.
+    let statement = match conn.prep(sql).await {
+        Ok(statement) => statement,
+        Err(error) => {
+            let closed = error.is_fatal();
+            return (Err(error), closed);
+        }
+    };
+    let result = receive_prepared(conn, &statement, run, progress).await;
+    // Statements must be prepared using the current session's sql_mode and default database.
+    let closed =
+        result.as_ref().err().is_some_and(Error::is_fatal) || conn.close(statement).await.is_err();
+    (result, closed)
+}
+
+async fn receive_prepared(
+    conn: &mut Conn,
+    statement: &mysql_async::Statement,
+    run: &Run,
+    progress: &mut Progress,
+) -> Result<(), Error> {
+    let mut result = conn.exec_iter(statement, ()).await?;
+    let mut index = 0;
+    loop {
+        let columns = result
+            .columns_ref()
+            .iter()
+            .map(|column| column.name_str().into_owned())
+            .collect::<Vec<_>>();
+        let has_columns = !columns.is_empty();
+        let mut affected = if has_columns {
+            0
+        } else {
+            result.affected_rows()
+        };
+        let mut batch = ResultBatch::new(run, progress, index);
+        batch.start(columns);
+        loop {
+            match result.next().await {
+                Ok(Some(row)) => {
+                    if has_columns {
+                        affected += 1;
+                    }
+                    batch.row(|| decode(row)).await;
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    batch.flush().await;
+                    return Err(error);
+                }
+            }
+        }
+        batch.complete(affected).await;
+        if result.is_empty() {
+            return Ok(());
+        }
+        index += 1;
+    }
+}
+
+fn decode(row: Row) -> Vec<Option<String>> {
+    let columns = row.columns();
+    row.unwrap()
+        .into_iter()
+        .zip(columns.iter())
+        .map(|(value, column)| {
+            let kind = column.column_type();
+            let binary = matches!(
+                kind,
+                ColumnType::MYSQL_TYPE_BIT | ColumnType::MYSQL_TYPE_GEOMETRY
+            ) || column.character_set() == 63
+                && matches!(
+                    kind,
+                    ColumnType::MYSQL_TYPE_STRING
+                        | ColumnType::MYSQL_TYPE_VAR_STRING
+                        | ColumnType::MYSQL_TYPE_VARCHAR
+                        | ColumnType::MYSQL_TYPE_BLOB
+                        | ColumnType::MYSQL_TYPE_TINY_BLOB
+                        | ColumnType::MYSQL_TYPE_MEDIUM_BLOB
+                        | ColumnType::MYSQL_TYPE_LONG_BLOB
+                );
+            Some(match value {
+                Value::NULL => return None,
+                Value::Bytes(bytes) if binary => hex_bytes(&bytes),
+                Value::Bytes(bytes) => {
+                    String::from_utf8(bytes).unwrap_or_else(|invalid| hex_bytes(invalid.as_bytes()))
+                }
+                Value::Int(value) => value.to_string(),
+                Value::UInt(value) => value.to_string(),
+                Value::Float(value) => value.to_string(),
+                Value::Double(value) => value.to_string(),
+                Value::Date(year, month, day, hour, minute, second, micros) => {
+                    let mut date = format!("{year:04}-{month:02}-{day:02}");
+                    if !matches!(
+                        kind,
+                        ColumnType::MYSQL_TYPE_DATE | ColumnType::MYSQL_TYPE_NEWDATE
+                    ) {
+                        date.push_str(&format!(" {hour:02}:{minute:02}:{second:02}"));
+                        if micros != 0 {
+                            date.push_str(&format!(".{micros:06}"));
+                        }
+                    }
+                    date
+                }
+                Value::Time(negative, days, hours, minutes, seconds, micros) => {
+                    let hours = u64::from(days) * 24 + u64::from(hours);
+                    let sign = if negative { "-" } else { "" };
+                    let mut time = format!("{sign}{hours:02}:{minutes:02}:{seconds:02}");
+                    if micros != 0 {
+                        time.push_str(&format!(".{micros:06}"));
+                    }
+                    time
+                }
+            })
+        })
+        .collect()
+}
+
+pub(super) async fn children(
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    parent: &ObjectRef,
+) -> Result<Vec<ObjectRef>, AppError> {
+    let mut conn = connect(options(profile, password), profile.connect_timeout_seconds).await?;
+    match parent.kind {
+        ObjectKind::Database => Ok(vec![child(
+            parent,
+            profile.database.clone(),
+            ObjectKind::Schema,
+            None,
+        )]),
+        ObjectKind::Schema if parent.schema.as_deref() == Some(&profile.database) => {
+            let rows: Vec<(String, String)> = conn.exec("SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME", (&profile.database,)).await.map_err(|error| query_error(&error))?;
+            Ok(rows
+                .into_iter()
+                .map(|(name, kind)| {
+                    child(
+                        parent,
+                        name,
+                        if kind == "VIEW" {
+                            ObjectKind::View
+                        } else {
+                            ObjectKind::Table
+                        },
+                        None,
+                    )
+                })
+                .collect())
+        }
+        ObjectKind::Table | ObjectKind::View => {
+            let _ = qualified(profile, parent, &profile.database)?;
+            let (columns, _) = columns(&mut conn, parent).await?;
+            Ok(columns
+                .into_iter()
+                .map(|column| {
+                    child(
+                        parent,
+                        column.name,
+                        ObjectKind::Column,
+                        Some(column.data_type),
+                    )
+                })
+                .collect())
+        }
+        _ => Err(unavailable()),
+    }
+}
+
+async fn columns(
+    conn: &mut Conn,
+    object: &ObjectRef,
+) -> Result<(Vec<Column>, Vec<String>), AppError> {
+    type Field = (String, String, String, String, Option<String>, String);
+    let fields: Vec<Field> = conn.exec("SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION", (&object.database, &object.name)).await.map_err(|error| query_error(&error))?;
+    if fields.is_empty() {
+        return Err(unavailable());
+    }
+    let mut keys = Vec::new();
+    let columns = fields
+        .into_iter()
+        .map(|(name, data_type, base_type, nullable, default, key)| {
+            if key == "PRI" {
+                keys.push(name.clone());
+            }
+            let filterable = !matches!(
+                base_type.as_str(),
+                "binary"
+                    | "varbinary"
+                    | "blob"
+                    | "tinyblob"
+                    | "mediumblob"
+                    | "longblob"
+                    | "bit"
+                    | "geometry"
+                    | "point"
+                    | "polygon"
+                    | "linestring"
+                    | "multipoint"
+                    | "multipolygon"
+                    | "multilinestring"
+                    | "geometrycollection"
+            );
+            Column {
+                name,
+                data_type,
+                type_oid: 0,
+                input_type: filterable.then(|| "text".into()),
+                nullable: nullable == "YES",
+                editable: false,
+                has_default: default.is_some(),
+            }
+        })
+        .collect();
+    Ok((columns, keys))
+}
+
+pub(super) async fn browse(
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    request: &TableBrowseRequest,
+) -> Result<TablePage, AppError> {
+    let name = qualified(profile, &request.object, &profile.database)?;
+    let mut conn = connect(options(profile, password), profile.connect_timeout_seconds).await?;
+    let (columns, keys) = columns(&mut conn, &request.object).await?;
+    let (sql, values) = page_query(profile.engine, request, &name, &columns, &keys)?;
+    let mut result = conn
+        .exec_iter(
+            sql,
+            Params::Positional(values.into_iter().map(Value::from).collect()),
+        )
+        .await
+        .map_err(|error| query_error(&error))?;
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    while let Some(row) = result.next().await.map_err(|error| query_error(&error))? {
+        let row = TableRow {
+            cells: decode(row),
+            identity: None,
+        };
+        super::charge_page(&mut bytes, &row)?;
+        rows.push(row);
+    }
+    Ok(read_only_page(profile, request, columns, keys, rows))
+}
+
+pub(super) async fn details(
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    object: &ObjectRef,
+) -> Result<ObjectDetails, AppError> {
+    let name = qualified(profile, object, &profile.database)?;
+    let mut conn = connect(options(profile, password), profile.connect_timeout_seconds).await?;
+    let keyword = if object.kind == ObjectKind::View {
+        "VIEW"
+    } else {
+        "TABLE"
+    };
+    let row: Row = conn
+        .query_first(format!("SHOW CREATE {keyword} {name}"))
+        .await
+        .map_err(|error| query_error(&error))?
+        .ok_or_else(unavailable)?;
+    let ddl = row
+        .get_opt::<String, _>(1)
+        .and_then(Result::ok)
+        .ok_or_else(unavailable)?;
+    let targets: Vec<(String, String)> = conn.exec("SELECT DISTINCT CONSTRAINT_NAME, REFERENCED_TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_SCHEMA = ? ORDER BY CONSTRAINT_NAME", (&profile.database, &object.name, &profile.database)).await.map_err(|error| query_error(&error))?;
+    let foreign_keys = targets
+        .into_iter()
+        .map(|(name, target)| ForeignKey {
+            name,
+            target: ObjectRef {
+                name: target,
+                kind: ObjectKind::Table,
+                ..object.clone()
+            },
+        })
+        .collect();
+    Ok(ObjectDetails {
+        object: object.clone(),
+        ddl,
+        reconstructed: false,
+        foreign_keys,
+    })
+}

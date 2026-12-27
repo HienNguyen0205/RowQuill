@@ -1,4 +1,4 @@
-use crate::error::AppError;
+use crate::{error::AppError, profiles::Engine};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -142,14 +142,57 @@ fn dollar_end(text: &str, start: usize) -> Result<Option<usize>, AppError> {
     Ok(Some(end + close + delimiter.len()))
 }
 
+fn sqlite_word(mut text: &str) -> (&str, &str) {
+    loop {
+        text = text.trim_start_matches(|character: char| {
+            character.is_ascii_whitespace() || character == '\u{feff}'
+        });
+        if let Some(line) = text.strip_prefix("--") {
+            text = line.find(['\r', '\n']).map_or("", |end| &line[end..]);
+        } else if let Some(comment) = text.strip_prefix("/*") {
+            text = comment.find("*/").map_or("", |end| &comment[end + 2..]);
+        } else {
+            let end = text
+                .bytes()
+                .take_while(|byte| identifier_byte(*byte) || *byte == b'$')
+                .count();
+            return text.split_at(end);
+        }
+    }
+}
+
+fn starts_sqlite_trigger(text: &str) -> bool {
+    let (mut keyword, mut tail) = sqlite_word(text);
+    if keyword.eq_ignore_ascii_case("explain") {
+        (keyword, tail) = sqlite_word(tail);
+        if keyword.eq_ignore_ascii_case("query") {
+            let (plan, rest) = sqlite_word(tail);
+            if !plan.eq_ignore_ascii_case("plan") {
+                return false;
+            }
+            (keyword, tail) = sqlite_word(rest);
+        }
+    }
+    if !keyword.eq_ignore_ascii_case("create") {
+        return false;
+    }
+    (keyword, tail) = sqlite_word(tail);
+    if keyword.eq_ignore_ascii_case("temp") || keyword.eq_ignore_ascii_case("temporary") {
+        (keyword, _) = sqlite_word(tail);
+    }
+    keyword.eq_ignore_ascii_case("trigger")
+}
+
 fn statements(
     text: &str,
     through: Option<usize>,
     legacy_strings: bool,
+    engine: Engine,
 ) -> Result<Vec<Range<usize>>, AppError> {
     let bytes = text.as_bytes();
     let mut ranges = Vec::new();
     let mut start = None;
+    let mut sqlite_trigger_segment = None;
     let mut i = 0;
     while let Some(byte) = bytes.get(i).copied() {
         if start.is_none()
@@ -160,8 +203,17 @@ fn statements(
         }
         match byte {
             value if value.is_ascii_whitespace() => i += 1,
-            b'-' if bytes.get(i + 1) == Some(&b'-') => {
-                i += 2;
+            0xef if engine == Engine::Sqlite && bytes[i..].starts_with(&[0xef, 0xbb, 0xbf]) => {
+                i += 3
+            }
+            b'#' | b'-'
+                if (byte == b'#' && engine == Engine::Mysql)
+                    || (byte == b'-'
+                        && bytes.get(i + 1) == Some(&b'-')
+                        && (engine != Engine::Mysql
+                            || bytes.get(i + 2).is_none_or(|next| *next <= b' '))) =>
+            {
+                i += 1;
                 while bytes
                     .get(i)
                     .is_some_and(|byte| !matches!(byte, b'\n' | b'\r'))
@@ -169,21 +221,54 @@ fn statements(
                     i += 1;
                 }
             }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => i = block_comment_end(bytes, i + 2)?,
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                if engine == Engine::Postgres {
+                    i = block_comment_end(bytes, i + 2)?;
+                } else {
+                    if engine == Engine::Mysql && bytes.get(i + 2) == Some(&b'!') {
+                        start.get_or_insert(i);
+                    }
+                    i += text[i + 2..].find("*/").ok_or_else(incomplete)? + 4;
+                }
+            }
             b';' => {
                 i += 1;
+                if let Some(segment) = sqlite_trigger_segment {
+                    // Only an END token after the preceding body delimiter ends a trigger.
+                    let (word, rest) = sqlite_word(&text[segment..i - 1]);
+                    if !word.eq_ignore_ascii_case("end") || sqlite_word(rest) != ("", "") {
+                        sqlite_trigger_segment = Some(i);
+                        continue;
+                    }
+                    sqlite_trigger_segment = None;
+                }
                 if let Some(start) = start.take() {
                     ranges.push(start..i);
                 }
             }
             _ => {
+                if engine == Engine::Sqlite && start.is_none() && starts_sqlite_trigger(&text[i..])
+                {
+                    sqlite_trigger_segment = Some(i);
+                }
                 start.get_or_insert(i);
                 i = match byte {
-                    b'\'' | b'"' => quote_end(bytes, i + 1, byte, byte == b'\'' && legacy_strings)?,
-                    b'e' | b'E' if bytes.get(i + 1) == Some(&b'\'') => {
+                    b'\'' | b'"' => quote_end(
+                        bytes,
+                        i + 1,
+                        byte,
+                        (byte == b'\'' || engine == Engine::Mysql) && legacy_strings,
+                    )?,
+                    b'`' if engine != Engine::Postgres => quote_end(bytes, i + 1, byte, false)?,
+                    b'[' if engine == Engine::Sqlite => {
+                        i + text[i + 1..].find(']').ok_or_else(incomplete)? + 2
+                    }
+                    b'e' | b'E'
+                        if engine == Engine::Postgres && bytes.get(i + 1) == Some(&b'\'') =>
+                    {
                         quote_end(bytes, i + 2, b'\'', true)?
                     }
-                    b'$' => dollar_end(text, i)?.unwrap_or(i + 1),
+                    b'$' if engine == Engine::Postgres => dollar_end(text, i)?.unwrap_or(i + 1),
                     value if identifier_start(value) => {
                         i += 1;
                         while bytes
@@ -214,12 +299,27 @@ fn empty() -> AppError {
 }
 
 pub fn resolve_statement(text: &str, selection: TextSelection) -> Result<StatementSpan, AppError> {
+    resolve_for_engine(text, selection, Engine::Postgres)
+}
+
+pub fn resolve_for_engine(
+    text: &str,
+    selection: TextSelection,
+    engine: Engine,
+) -> Result<StatementSpan, AppError> {
     let start_utf16 = selection.anchor_utf16.min(selection.focus_utf16);
     let end_utf16 = selection.anchor_utf16.max(selection.focus_utf16);
     let start = byte_offset(text, start_utf16)?;
     let end = byte_offset(text, end_utf16)?;
     if start != end {
-        return match statements(&text[start..end], None, false)?.len() {
+        // Non-PostgreSQL engines validate the selected text with their own prepare protocol.
+        if engine != Engine::Postgres && !text[start..end].trim().is_empty() {
+            return Ok(StatementSpan {
+                start_utf16,
+                end_utf16,
+            });
+        }
+        return match statements(&text[start..end], None, false, engine)?.len() {
             0 => Err(empty()),
             1 => Ok(StatementSpan {
                 start_utf16,
@@ -232,7 +332,18 @@ pub fn resolve_statement(text: &str, selection: TextSelection) -> Result<Stateme
             )),
         };
     }
-    let spans = statements(text, Some(start), false)?;
+    let spans = statements(text, Some(start), engine == Engine::Mysql, engine)?;
+    if engine == Engine::Mysql
+        && text.contains('\\')
+        && statements(text, Some(start), false, engine)
+            .is_ok_and(|alternative| alternative != spans)
+    {
+        return Err(AppError::new(
+            "ambiguous_statement",
+            "Select the statement explicitly when MySQL backslash escaping changes its boundary.",
+            false,
+        ));
+    }
     let range = spans
         .iter()
         .find(|range| range.contains(&start))
@@ -255,7 +366,9 @@ pub fn validate_single_query(sql: &str) -> Result<(), AppError> {
     )?;
     // A session can change standard_conforming_strings between runs. Keep the
     // single-statement guarantee under either interpretation of backslashes.
-    if sql.contains('\\') && statements(sql, None, true).is_ok_and(|ranges| ranges.len() > 1) {
+    if sql.contains('\\')
+        && statements(sql, None, true, Engine::Postgres).is_ok_and(|ranges| ranges.len() > 1)
+    {
         return Err(AppError::new(
             "ambiguous_statement",
             "This SQL may contain multiple statements when backslash escapes are enabled. Use an explicit E-prefixed or dollar-quoted string.",
@@ -265,8 +378,20 @@ pub fn validate_single_query(sql: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+pub(crate) fn sqlite_query_span(sql: &str) -> Result<Range<usize>, AppError> {
+    match statements(sql, None, false, Engine::Sqlite)?.as_slice() {
+        [] => Err(empty()),
+        [span] => Ok(span.clone()),
+        _ => Err(AppError::new(
+            "multiple_statements",
+            "Select one statement or place the cursor in the statement to run.",
+            false,
+        )),
+    }
+}
+
 pub(crate) fn script_ranges(sql: &str) -> Result<Vec<Range<usize>>, AppError> {
-    let ranges = statements(sql, None, false)?;
+    let ranges = statements(sql, None, false, Engine::Postgres)?;
     if ranges.is_empty() {
         return Err(empty());
     }
@@ -277,7 +402,9 @@ pub(crate) fn script_ranges(sql: &str) -> Result<Vec<Range<usize>>, AppError> {
             false,
         ));
     }
-    if sql.contains('\\') && statements(sql, None, true).is_ok_and(|legacy| legacy != ranges) {
+    if sql.contains('\\')
+        && statements(sql, None, true, Engine::Postgres).is_ok_and(|legacy| legacy != ranges)
+    {
         return Err(AppError::new(
             "ambiguous_statement",
             "Use explicit E-prefixed or dollar-quoted strings to disambiguate script boundaries.",

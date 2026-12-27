@@ -2,15 +2,16 @@ use crate::catalog::{Catalog, CatalogPage, ObjectRef};
 use crate::export::{self, ExportReport, ExportSpec, ResultCache};
 use crate::postgres::{
     edits::{self, EditBatch, EditReport},
-    table::{self, TableBrowseRequest, TablePage},
+    table::{TableBrowseRequest, TablePage},
 };
 use crate::sql_assist::{self, CompletionItem, CompletionRequest, RelationColumns};
 use crate::sql_span::{self, StatementSpan, TextSelection};
 use crate::workspace::{HistoryPage, ProductivitySettings, Workspace, WorkspaceSnapshot};
 use crate::{
+    driver,
     error::AppError,
     postgres::connection,
-    profiles::{ConnectionProfile, CredentialChange, Profiles},
+    profiles::{ConnectionProfile, CredentialChange, Engine, Profiles},
 };
 use crate::{
     postgres::explain::{ExplainMode, ExplainPlan},
@@ -75,12 +76,11 @@ async fn connect_saved(
     profiles: &Profiles,
     profile: &ConnectionProfile,
 ) -> Result<connection::PgConnection, AppError> {
-    let password = profiles.password(&profile.id)?;
-    let ssh = if profile.ssh.is_some() {
-        profiles.ssh_password_for(profile)?
-    } else {
-        None
-    };
+    if profile.engine != Engine::Postgres {
+        return Err(driver::unsupported());
+    }
+    let password = profiles.password_for(profile)?;
+    let ssh = profiles.ssh_password_for(profile)?;
     connection::connect_with_credentials(profile, credentials(&password, &ssh, true)).await
 }
 
@@ -116,12 +116,8 @@ pub(crate) async fn list_children(
     refresh: bool,
 ) -> Result<CatalogPage, AppError> {
     let profile = profiles.get(&parent.connection_id)?;
-    let password = profiles.password(&parent.connection_id)?;
-    let ssh = if profile.ssh.is_some() {
-        profiles.ssh_password_for(&profile)?
-    } else {
-        None
-    };
+    let password = profiles.password_for(&profile)?;
+    let ssh = profiles.ssh_password_for(&profile)?;
     catalog
         .list_children_with_credentials(
             &profile,
@@ -155,6 +151,10 @@ pub(crate) async fn complete_sql(
     if request.catalog_generation != catalog.revision() {
         return Ok(Vec::new());
     }
+    let profile = profiles.get(&request.connection_id)?;
+    if profile.engine != Engine::Postgres {
+        return Ok(Vec::new());
+    }
     let objects = catalog.search(std::slice::from_ref(&request.connection_id), "");
     let mut relations: Vec<_> = objects
         .iter()
@@ -174,7 +174,6 @@ pub(crate) async fn complete_sql(
         .collect();
     let references = sql_assist::relation_references(&request)?;
     if !references.is_empty() {
-        let profile = profiles.get(&request.connection_id)?;
         let resolved = tokio::time::timeout(std::time::Duration::from_secs(4), async {
             let connection = connect_saved(&profiles, &profile).await?;
             let queries = references.iter().map(|(schema, name)| {
@@ -219,10 +218,11 @@ pub(crate) async fn get_object_details(
     object: ObjectRef,
 ) -> Result<crate::postgres::details::ObjectDetails, AppError> {
     let profile = profiles.get(&object.connection_id)?;
-    let connection = connect_saved(&profiles, &profile).await?;
+    let password = profiles.password_for(&profile)?;
+    let ssh = profiles.ssh_password_for(&profile)?;
     tokio::time::timeout(
-        std::time::Duration::from_secs(12),
-        crate::postgres::details::details(&connection.client, &profile, &object),
+        std::time::Duration::from_secs(u64::from(profile.connect_timeout_seconds) + 12),
+        driver::details(&profile, credentials(&password, &ssh, true), &object),
     )
     .await
     .map_err(|_| {
@@ -249,10 +249,11 @@ pub(crate) async fn browse_table(
     request: TableBrowseRequest,
 ) -> Result<TablePage, AppError> {
     let profile = profiles.get(&request.object.connection_id)?;
-    let connection = connect_saved(&profiles, &profile).await?;
+    let password = profiles.password_for(&profile)?;
+    let ssh = profiles.ssh_password_for(&profile)?;
     tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        table::browse(&connection.client, &profile, &request),
+        std::time::Duration::from_secs(u64::from(profile.connect_timeout_seconds) + 20),
+        driver::browse(&profile, credentials(&password, &ssh, true), &request),
     )
     .await
     .map_err(|_| AppError::new("table_timeout", "Browsing this table timed out.", true))?
@@ -264,6 +265,9 @@ pub(crate) async fn apply_table_edits(
     request: EditBatch,
 ) -> Result<EditReport, AppError> {
     let profile = profiles.get(&request.table.object.connection_id)?;
+    if profile.engine != Engine::Postgres {
+        return Err(driver::unsupported());
+    }
     if let Some(report) = edits::reject_retargeted(&profile, &request) {
         return Ok(report);
     }
@@ -281,7 +285,7 @@ pub(crate) async fn test_connection(
     profile.validate()?;
     let password = match password {
         Some(password) => Some(Zeroizing::new(password)),
-        None => profiles.password(&profile.id)?,
+        None => profiles.password_for(&profile)?,
     };
     let ssh = if profile.ssh.is_some() {
         match ssh_password {
@@ -291,7 +295,7 @@ pub(crate) async fn test_connection(
     } else {
         None
     };
-    connection::test_with_credentials(&profile, credentials(&password, &ssh, false)).await
+    driver::test(&profile, credentials(&password, &ssh, false)).await
 }
 
 fn file_error(message: &'static str) -> AppError {
@@ -355,6 +359,23 @@ pub(crate) async fn open_ca_file(app: AppHandle) -> Result<Option<String>, AppEr
 }
 
 #[tauri::command]
+pub(crate) async fn choose_sqlite_file(app: AppHandle) -> Result<Option<String>, AppError> {
+    pick_file(
+        &app,
+        "Choose SQLite file",
+        "SQLite databases",
+        &["sqlite", "sqlite3", "db", "db3"],
+    )
+    .await?
+    .map(|path| {
+        path.into_os_string()
+            .into_string()
+            .map_err(|_| file_error("The selected file path is not valid Unicode."))
+    })
+    .transpose()
+}
+
+#[tauri::command]
 pub(crate) async fn choose_ssh_file(
     app: AppHandle,
     private_key: bool,
@@ -373,8 +394,9 @@ pub(crate) async fn choose_ssh_file(
 pub(crate) fn resolve_statement(
     text: String,
     selection: TextSelection,
+    engine: Option<Engine>,
 ) -> Result<StatementSpan, AppError> {
-    sql_span::resolve_statement(&text, selection)
+    sql_span::resolve_for_engine(&text, selection, engine.unwrap_or_default())
 }
 
 #[derive(Serialize)]
@@ -468,12 +490,8 @@ pub(crate) async fn open_session(
     preview: Option<bool>,
 ) -> Result<String, AppError> {
     let profile = profiles.get(&connection_id)?;
-    let password = profiles.password(&connection_id)?;
-    let ssh = if profile.ssh.is_some() {
-        profiles.ssh_password_for(&profile)?
-    } else {
-        None
-    };
+    let password = profiles.password_for(&profile)?;
+    let ssh = profiles.ssh_password_for(&profile)?;
     sessions
         .open_with_credentials(
             window.label(),

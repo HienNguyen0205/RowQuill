@@ -4,11 +4,13 @@ export interface AppInfo { name: string; version: string }
 export interface AppError { code: string; message: string; details?: string; retryable: boolean; sqlPosition?: number }
 export type ConnectionId = string;
 export type Environment = 'local' | 'development' | 'staging' | 'production';
+export type Engine = 'postgres' | 'mysql' | 'sqlite';
 export type TlsOptions = { mode: 'verifyFull'; caPem?: string } | { mode: 'disabled' };
 export interface SshConfig { host: string; port: number; user: string; knownHosts: string; auth: { method: 'password' } | { method: 'privateKey'; path: string } }
 export interface ConnectionProfile {
   id: ConnectionId;
   label: string;
+  engine?: Engine;
   host: string;
   port: number;
   database: string;
@@ -20,6 +22,8 @@ export interface ConnectionProfile {
   gridReadOnly?: boolean;
   ssh?: SshConfig | null;
   connectTimeoutSeconds?: number;
+  sqlitePath?: string;
+  sqliteReadOnly?: boolean;
 }
 export type CredentialChange = { kind: 'keep' | 'forget' } | { kind: 'set'; remember: boolean; password: string };
 export interface ConnectionTest { serverVersion: string; database: string }

@@ -1,10 +1,11 @@
 use crate::{
+    driver,
     error::AppError,
     postgres::connection::{
         ConnectCredentials, PgConnection, commit_was_rejected, connect_with_credentials,
     },
     postgres::explain::{self, ExplainMode, ExplainPlan},
-    profiles::ConnectionProfile,
+    profiles::{ConnectionProfile, Engine},
     query::{self, EventSink, QueryEvent, QueryMode, Run, SessionStatus, Stop},
     sql_span,
 };
@@ -29,9 +30,31 @@ struct Registry {
 struct Session {
     owner: String,
     profile_id: String,
-    connection: Arc<PgConnection>,
-    observer: Arc<SessionObserver>,
+    driver: SessionDriver,
     active: Option<String>,
+}
+
+#[derive(Clone)]
+enum SessionDriver {
+    Postgres {
+        connection: Arc<PgConnection>,
+        observer: Arc<SessionObserver>,
+    },
+    Mysql(Arc<driver::mysql::Session>),
+    Sqlite(Arc<driver::sqlite::Session>),
+}
+
+impl SessionDriver {
+    async fn status(&self) -> SessionStatus {
+        match self {
+            Self::Postgres {
+                connection,
+                observer,
+            } => observer.status(connection).await,
+            Self::Mysql(_) => SessionStatus::Unknown,
+            Self::Sqlite(connection) => connection.status(),
+        }
+    }
 }
 
 struct SessionObserver {
@@ -167,6 +190,34 @@ impl Sessions {
         credentials: ConnectCredentials<'_>,
         preview: bool,
     ) -> Result<String, AppError> {
+        profile.validate()?;
+        let driver = match profile.engine {
+            Engine::Postgres => Self::open_postgres(profile, credentials, preview).await?,
+            Engine::Mysql => SessionDriver::Mysql(Arc::new(
+                driver::mysql::Session::open(profile, credentials.database, preview).await?,
+            )),
+            Engine::Sqlite => SessionDriver::Sqlite(Arc::new(
+                driver::sqlite::Session::open(profile, preview).await?,
+            )),
+        };
+        let id = Uuid::new_v4().to_string();
+        self.registry().sessions.insert(
+            id.clone(),
+            Session {
+                owner: owner.into(),
+                profile_id: profile.id.clone(),
+                driver,
+                active: None,
+            },
+        );
+        Ok(id)
+    }
+
+    async fn open_postgres(
+        profile: &ConnectionProfile,
+        credentials: ConnectCredentials<'_>,
+        preview: bool,
+    ) -> Result<SessionDriver, AppError> {
         let connection = Arc::new(connect_with_credentials(profile, credentials).await?);
         if preview {
             tokio::time::timeout(
@@ -186,7 +237,6 @@ impl Sessions {
                 )
             })?;
         }
-        let id = Uuid::new_v4().to_string();
         let identity = tokio::time::timeout(Duration::from_secs(1), connection.client.query_opt(
             "SELECT pid, backend_start::text FROM pg_catalog.pg_stat_activity WHERE pid = pg_backend_pid()", &[]))
             .await.ok().and_then(Result::ok).flatten()
@@ -202,17 +252,10 @@ impl Sessions {
             identity,
             connection: Default::default(),
         });
-        self.registry().sessions.insert(
-            id.clone(),
-            Session {
-                owner: owner.into(),
-                profile_id: profile.id.clone(),
-                connection,
-                observer,
-                active: None,
-            },
-        );
-        Ok(id)
+        Ok(SessionDriver::Postgres {
+            connection,
+            observer,
+        })
     }
 
     pub fn start(
@@ -242,14 +285,7 @@ impl Sessions {
                 false,
             ));
         }
-        let ranges = match mode {
-            QueryMode::Statement => {
-                sql_span::validate_single_query(&sql)?;
-                std::iter::once(0..sql.len()).collect()
-            }
-            QueryMode::Script => sql_span::script_ranges(&sql)?,
-        };
-        let (connection, observer, run) = {
+        let (driver, ranges, run) = {
             let mut registry = self.registry();
             if registry.runs.contains_key(&run_id) {
                 return Err(AppError::new(
@@ -270,24 +306,47 @@ impl Sessions {
                     true,
                 ));
             }
+            let ranges = match (&session.driver, mode) {
+                (SessionDriver::Postgres { .. }, QueryMode::Statement) => {
+                    sql_span::validate_single_query(&sql)?;
+                    std::iter::once(0..sql.len()).collect()
+                }
+                (SessionDriver::Postgres { .. }, QueryMode::Script) => {
+                    sql_span::script_ranges(&sql)?
+                }
+                (_, QueryMode::Statement) if !sql.trim().is_empty() => Vec::new(),
+                (_, QueryMode::Statement) => {
+                    return Err(AppError::new(
+                        "no_statement",
+                        "Place the cursor in a SQL statement or select one.",
+                        false,
+                    ));
+                }
+                (_, QueryMode::Script) => return Err(driver::unsupported()),
+            };
             session.active = Some(run_id.clone());
-            let connection = session.connection.clone();
-            let observer = session.observer.clone();
+            let driver = session.driver.clone();
             let run = Arc::new(Run::new(run_id.clone(), owner.to_owned(), send));
             registry.runs.insert(run_id.clone(), run.clone());
-            (connection, observer, run)
+            (driver, ranges, run)
         };
         let session_id = session_id.to_owned();
         let sessions = self.clone();
         tokio::spawn(async move {
-            let (mut finished, close) = query::execute(&connection, &run, &sql, &ranges).await;
+            let (mut finished, close) = match &driver {
+                SessionDriver::Postgres { connection, .. } => {
+                    query::execute(connection, &run, &sql, &ranges).await
+                }
+                SessionDriver::Mysql(connection) => connection.execute(&run, &sql).await,
+                SessionDriver::Sqlite(connection) => connection.execute(run.clone(), sql).await,
+            };
             let state = if matches!(&finished, QueryEvent::Finished { error: Some(error), .. } if error.code == "commit_unknown")
             {
                 SessionStatus::Unknown
             } else if close {
                 SessionStatus::Disconnected
             } else {
-                observer.status(&connection).await
+                driver.status().await
             };
             let close = close || state == SessionStatus::Disconnected;
             if let QueryEvent::Finished {
@@ -308,7 +367,7 @@ impl Sessions {
                     session.active = None;
                 }
             }
-            drop(connection);
+            drop(driver);
             run.emit(finished);
         });
         Ok(())
@@ -328,14 +387,21 @@ impl Sessions {
                 true,
             ));
         }
+        let SessionDriver::Postgres {
+            connection,
+            observer,
+        } = &session.driver
+        else {
+            return Err(driver::unsupported());
+        };
         let token = Uuid::new_v4().to_string();
         session.active = Some(token.clone());
         Ok(SessionCommand {
             sessions: self,
             id,
             token,
-            connection: session.connection.clone(),
-            observer: session.observer.clone(),
+            connection: connection.clone(),
+            observer: observer.clone(),
             retire: true,
         })
     }
@@ -475,7 +541,9 @@ impl Sessions {
         else {
             return false;
         };
-        if session.connection.client.is_closed() && session.active.is_none() {
+        if matches!(&session.driver, SessionDriver::Postgres { connection, .. } if connection.client.is_closed())
+            && session.active.is_none()
+        {
             registry.sessions.remove(id);
             return false;
         }
@@ -495,9 +563,9 @@ impl Sessions {
             if session.active.is_some() {
                 return SessionStatus::Unknown;
             }
-            (session.observer.clone(), session.connection.clone())
+            session.driver.clone()
         };
-        observer.0.status(&observer.1).await
+        observer.status().await
     }
 
     pub fn cancel(&self, owner: &str, run_id: &str) -> Result<(), AppError> {

@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod driver;
 pub mod error;
 pub mod export;
 pub mod postgres;
@@ -59,6 +60,7 @@ pub fn run() {
             ipc::test_connection,
             ipc::open_ca_file,
             ipc::choose_ssh_file,
+            ipc::choose_sqlite_file,
             ipc::resolve_statement,
             ipc::open_sql_file,
             ipc::save_sql_file,

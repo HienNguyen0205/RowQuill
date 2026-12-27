@@ -23,6 +23,21 @@ pub enum TlsOptions {
     Disabled,
 }
 
+impl Default for TlsOptions {
+    fn default() -> Self {
+        Self::VerifyFull { ca_pem: None }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    #[default]
+    Postgres,
+    Mysql,
+    Sqlite,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Environment {
@@ -37,10 +52,16 @@ pub enum Environment {
 pub struct ConnectionProfile {
     pub id: String,
     pub label: String,
+    #[serde(default)]
+    pub engine: Engine,
+    #[serde(default)]
     pub host: String,
+    #[serde(default)]
     pub port: u16,
     pub database: String,
+    #[serde(default)]
     pub user: String,
+    #[serde(default)]
     pub tls: TlsOptions,
     pub environment: Environment,
     pub group: Option<String>,
@@ -51,6 +72,10 @@ pub struct ConnectionProfile {
     pub ssh: Option<crate::ssh::SshConfig>,
     #[serde(default = "default_timeout")]
     pub connect_timeout_seconds: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sqlite_path: Option<String>,
+    #[serde(default)]
+    pub sqlite_read_only: bool,
 }
 
 fn default_timeout() -> u16 {
@@ -109,14 +134,36 @@ fn same_ssh_credential_scope(
 impl ConnectionProfile {
     pub fn validate(&self) -> Result<(), AppError> {
         if Uuid::parse_str(&self.id).is_err()
-            || self.port == 0
-            || [&self.label, &self.host, &self.database, &self.user]
+            || [&self.label, &self.database]
                 .iter()
                 .any(|value| value.trim().is_empty() || value.len() > 512)
+            || (self.engine != Engine::Sqlite
+                && (self.port == 0
+                    || [&self.host, &self.user].iter().any(|value| {
+                        value.trim().is_empty() || value.len() > 512 || value.contains('\0')
+                    })))
         {
             return Err(AppError::new(
                 "invalid_profile",
                 "Enter a name, host, port, database and user.",
+                false,
+            ));
+        }
+        if self.engine == Engine::Sqlite
+            && !self.sqlite_path.as_deref().is_some_and(|path| {
+                path.len() <= 32_767 && !path.contains('\0') && Path::new(path).is_absolute()
+            })
+        {
+            return Err(AppError::new(
+                "sqlite_path",
+                "Choose an existing SQLite database file by its absolute path.",
+                false,
+            ));
+        }
+        if self.engine != Engine::Postgres && self.ssh.is_some() {
+            return Err(AppError::new(
+                "engine_feature",
+                "SSH tunnels are currently available for PostgreSQL connections.",
                 false,
             ));
         }
@@ -139,6 +186,16 @@ impl ConnectionProfile {
             ssh.validate()?;
         }
         Ok(())
+    }
+
+    fn shares_password_with(&self, other: &Self) -> bool {
+        self.engine != Engine::Sqlite
+            && self.engine == other.engine
+            && self.host == other.host
+            && self.port == other.port
+            && self.user == other.user
+            && self.tls == other.tls
+            && self.ssh == other.ssh
     }
 }
 
@@ -185,6 +242,23 @@ impl Profiles {
         self.system_secrets.get(id)
     }
 
+    pub fn password_for(
+        &self,
+        profile: &ConnectionProfile,
+    ) -> Result<Option<Zeroizing<String>>, AppError> {
+        if profile.engine == Engine::Sqlite {
+            return Ok(None);
+        }
+        let connection = self.connection.lock().map_err(|_| local_error())?;
+        if read_profile(&connection, &profile.id)?
+            .is_some_and(|saved| profile.shares_password_with(&saved))
+        {
+            self.password(&profile.id)
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn ssh_password_for(
         &self,
         profile: &ConnectionProfile,
@@ -222,6 +296,24 @@ impl Profiles {
         let mut connection = self.connection.lock().map_err(|_| local_error())?;
         let transaction = connection.transaction().map_err(storage::sqlite_error)?;
         let previous = read_profile(&transaction, &profile.id)?;
+        let change = if profile.engine == Engine::Sqlite {
+            if previous
+                .as_ref()
+                .is_some_and(|saved| saved.engine != Engine::Sqlite)
+            {
+                CredentialChange::Forget
+            } else {
+                CredentialChange::Keep
+            }
+        } else if matches!(change, CredentialChange::Keep)
+            && previous
+                .as_ref()
+                .is_some_and(|saved| !profile.shares_password_with(saved))
+        {
+            CredentialChange::Forget
+        } else {
+            change
+        };
         let ssh_change = if matches!(ssh_change, CredentialChange::Keep)
             && !same_ssh_credential_scope(
                 profile.ssh.as_ref(),

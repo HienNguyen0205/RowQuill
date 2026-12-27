@@ -1,7 +1,7 @@
 import { CircleAlert, CircleHelp, Clock3, Database, FileCode2, FolderOpen, Moon, PanelLeft, Play, Plus, Save, Square, Sun, Table2, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ConnectionDialog } from '../features/connections/ConnectionDialog';
-import { connectionRequiresReconnect, environmentLabels } from '../features/connections/connections';
+import { connectionRequiresReconnect, engineNames, engineOf, environmentLabels } from '../features/connections/connections';
 import { exportSqlText, importSqlText } from '../features/editor/sqlText';
 import { sessionLabels, TransactionControls } from '../features/editor/TransactionControls';
 import { SnippetsPanel } from '../features/editor/SnippetsPanel';
@@ -25,7 +25,7 @@ import { LocaleContext, localizeMessage, localizedStrings, type Locale } from '.
 import { defaultLayout, draftOf, normalizeLayout, sameWorkspace, workspaceWriter } from './workspaceModel';
 
 const SqlEditor = lazy(() => import('../features/editor/SqlEditor'));
-const example = 'SELECT\n  current_database() AS database,\n  current_user AS username,\n  now() AS connected_at;';
+const example = 'SELECT 1 AS ready;';
 const origin: TextSelection = { anchorUtf16: 0, focusUtf16: 0 };
 const emptySettings: ProductivitySettings = { snippets: [], bookmarks: [], keymap: {} };
 
@@ -86,6 +86,8 @@ export function App() {
   const writeSettings = useRef(workspaceWriter(ipc.saveProductivitySettings));
   const tab = tabs.find(item => item.id === activeId) ?? tabs[0];
   const profile = profiles.find(item => item.id === tab.connectionId);
+  const engine = engineOf(profile);
+  const postgresTools = engine === 'postgres';
   const { theme } = layout;
   const locale = settings.locale ?? 'en-US';
   const strings = localizedStrings(locale);
@@ -164,11 +166,11 @@ export function App() {
     if (!ipc.desktopAvailable || !tab.text.trim()) return;
     let valid = true;
     const timer = window.setTimeout(() => {
-      void ipc.resolveStatement(tab.text, tab.selection).then(span => { if (valid) setHighlight({ tabId: tab.id, span }); })
+      void ipc.resolveStatement(tab.text, tab.selection, engine).then(span => { if (valid) setHighlight({ tabId: tab.id, span }); })
         .catch(() => { if (valid) setHighlight(undefined); });
     }, 110);
     return () => { valid = false; window.clearTimeout(timer); };
-  }, [tab.id, tab.text, tab.selection]);
+  }, [tab.id, tab.text, tab.selection, engine]);
 
   function changeTab(id: string, update: (current: ConsoleTab) => ConsoleTab) {
     setTabs(list => list.map(current => current.id === id ? update(current) : current));
@@ -234,7 +236,8 @@ export function App() {
   function assignConnection(connectionId: string) {
     if (connectionId === tab.connectionId || tab.preview || tab.table || runs.current.has(tab.id) || sessionTools.current.has(tab.id)) return;
     forgetSession(tab.id);
-    changeTab(tab.id, item => ({ ...item, connectionId }));
+    if (tab.resultId) acknowledgements.current.delete(tab.resultId);
+    changeTab(tab.id, item => ({ ...item, connectionId, result: emptyResult, resultId: undefined, resultSource: undefined, issue: undefined, plan: undefined }));
   }
 
   async function runStatement(requested = tab, mode: QueryMode = 'statement') {
@@ -264,7 +267,7 @@ export function App() {
 
     function abandoned() { return runs.current.get(snapshot.id) !== context || context.cancelled; }
     try {
-      const span = mode === 'script' ? { startUtf16: 0, endUtf16: snapshot.text.length } : await ipc.resolveStatement(snapshot.text, snapshot.selection);
+      const span = mode === 'script' ? { startUtf16: 0, endUtf16: snapshot.text.length } : await ipc.resolveStatement(snapshot.text, snapshot.selection, engineOf(profile));
       if (abandoned()) return;
       let session = sessions.current.get(snapshot.id);
       if (!session) {
@@ -381,7 +384,8 @@ export function App() {
   }
 
   function openObjectDraft(object: ObjectRef, count: boolean) {
-    createConsole(object.connectionId, `${count ? 'Count' : 'Select'} ${object.name}`, `SELECT ${count ? 'count(*)' : '*'}\nFROM ${qualifiedName(object)};`);
+    const source = profiles.find(item => item.id === object.connectionId);
+    createConsole(object.connectionId, `${count ? 'Count' : 'Select'} ${object.name}`, `SELECT ${count ? 'count(*)' : '*'}\nFROM ${qualifiedName(object, engineOf(source))};`);
   }
 
   function selectedSql(item: ConsoleTab) {
@@ -484,11 +488,12 @@ export function App() {
   const busy = tab.result.status === 'running' || tab.result.status === 'cancelling' || !!tab.runningTool;
   const runReason = tab.table ? 'Open a SQL console to run a statement.' : !ipc.desktopAvailable ? 'Available in the Rowquill desktop app.' : !profile ? strings.connectFirst
     : busy ? strings.runInProgress : !tab.text.trim() ? strings.statementFirst : '';
+  const postgresOnly = t('This SQL tool is available for PostgreSQL connections.');
   const actions = new ActionRegistry(settings.keymap);
   actions.register({ id: 'run', labelKey: 'run', shortcut: 'Ctrl+Enter', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void runStatement() });
-  actions.register({ id: 'run-script', labelKey: 'runScript', shortcut: 'Ctrl+Shift+Enter', isEnabled: () => !runReason && !tab.preview, disabledReason: () => runReason || 'Open a regular SQL console to run a script.', run: () => void runStatement(tab, 'script') });
-  actions.register({ id: 'explain', labelKey: 'explain', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void prepareExplain('plan') });
-  actions.register({ id: 'analyze', labelKey: 'analyze', isEnabled: () => !runReason && !tab.preview, disabledReason: () => runReason, run: () => void prepareExplain('analyze') });
+  actions.register({ id: 'run-script', labelKey: 'runScript', shortcut: 'Ctrl+Shift+Enter', isEnabled: () => postgresTools && !runReason && !tab.preview, disabledReason: () => !postgresTools ? postgresOnly : runReason || 'Open a regular SQL console to run a script.', run: () => void runStatement(tab, 'script') });
+  actions.register({ id: 'explain', labelKey: 'explain', isEnabled: () => postgresTools && !runReason, disabledReason: () => !postgresTools ? postgresOnly : runReason, run: () => void prepareExplain('plan') });
+  actions.register({ id: 'analyze', labelKey: 'analyze', isEnabled: () => postgresTools && !runReason && !tab.preview, disabledReason: () => !postgresTools ? postgresOnly : runReason, run: () => void prepareExplain('analyze') });
   actions.register({ id: 'stop', labelKey: 'stop', shortcut: 'Ctrl+Shift+F2', isEnabled: () => tab.result.status === 'running', disabledReason: () => strings.noRun, run: cancelStatement });
   actions.register({ id: 'console', labelKey: 'newConsole', shortcut: 'Ctrl+T', isEnabled: () => true, run: () => createConsole() });
   actions.register({ id: 'connection', labelKey: 'newConnection', shortcut: 'Ctrl+Shift+N', isEnabled: () => ipc.desktopAvailable, run: () => setForm({ profile: null }) });
@@ -498,7 +503,7 @@ export function App() {
   actions.register({ id: 'explorer', labelKey: 'toggleExplorer', shortcut: 'Ctrl+B', isEnabled: () => true, run: () => setExplorerHidden(current => !current) });
   actions.register({ id: 'find-object', labelKey: 'findObject', shortcut: 'Ctrl+P', isEnabled: () => profiles.length > 0, run: () => { setExplorerHidden(() => false); setSearchSeed(''); setSearchOpen(true); } });
   actions.register({ id: 'history', labelKey: 'history', shortcut: 'Ctrl+Alt+H', isEnabled: () => ipc.desktopAvailable, run: () => setHistoryOpen(true) });
-  actions.register({ id: 'format', labelKey: 'format', shortcut: 'Ctrl+Alt+L', isEnabled: () => ipc.desktopAvailable && !tab.table && !!tab.text.trim(), run: () => void formatDocument() });
+  actions.register({ id: 'format', labelKey: 'format', shortcut: 'Ctrl+Alt+L', isEnabled: () => postgresTools && ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim(), disabledReason: () => !postgresTools ? postgresOnly : '', run: () => void formatDocument() });
   actions.register({ id: 'snippets', labelKey: 'snippets', isEnabled: () => true, run: () => setSnippetsOpen(true) });
   actions.register({ id: 'bookmark', labelKey: 'bookmark', shortcut: 'Ctrl+Alt+B', isEnabled: () => !tab.table, run: bookmark });
   actions.register({ id: 'usages', labelKey: 'usages', shortcut: 'Ctrl+Shift+F', isEnabled: () => !tab.table, run: () => setUsages(tokenAtCaret()) });
@@ -533,7 +538,7 @@ export function App() {
   return <LocaleContext.Provider value={locale}>
     <WorkspaceShell activeTabId={tab.id} actions={actions} explorerHidden={layout.explorerHidden} layout={layout} onLayout={dimensions => setLayout(current => ({ ...current, ...dimensions }))}
       onPalette={() => { if (ipc.desktopAvailable) void ipc.listHistory(undefined, undefined).then(page => setPaletteHistory(page.items)).catch(() => {}); }}
-      context={<span className="context-label" title={profile ? `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? t(environmentLabels[profile.environment]) : t('No connection')}{profile?.ssh && <small>SSH</small>}</span>}
+      context={<span className="context-label" title={profile ? engine === 'sqlite' ? profile.sqlitePath : `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? t(environmentLabels[profile.environment]) : t('No connection')}{profile?.ssh && <small>SSH</small>}</span>}
       controls={<><select className="locale-picker" aria-label={t('Interface language')} value={locale} onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}><option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option></select><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (Ctrl+Alt+H)`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (Ctrl+B)`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button><button className="icon-button" onClick={() => setHelpOpen(true)} aria-label={strings.help} title={`${strings.help} (${settings.keymap.help ?? 'F1'})`}><CircleHelp size={16} /></button></>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed}
         onCloseSearch={() => setSearchOpen(false)} onOpenSearch={() => { setSearchSeed(''); setSearchOpen(true); }} onAdd={() => setForm({ profile: null })}
@@ -549,28 +554,28 @@ export function App() {
       </div>)}</div><button className="icon-button add-tab" aria-label={strings.newConsole} title={`${strings.newConsole} (Ctrl+T)`} onClick={() => createConsole()}><Plus size={16} /></button></div>}
       toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (${settings.keymap.run ?? 'Ctrl+Enter'})`} disabled={!!runReason} onClick={() => void runStatement()}><Play size={14} fill="currentColor" />{t('Run')} <kbd>{(settings.keymap.run ?? 'Ctrl+Enter').replaceAll('+', ' ')}</kbd></button><button className="icon-button stop-button" aria-label={strings.stop} title={`${strings.stop} (${settings.keymap.stop ?? 'Ctrl+Shift+F2'})`} disabled={tab.result.status !== 'running'} onClick={cancelStatement}><Square size={14} /></button>
         <div className="run-divider" /><Database size={15} className="toolbar-db" /><select className="profile-select" aria-label={t('Console connection')} value={tab.connectionId} disabled={busy || !profiles.length || tab.preview} onChange={event => assignConnection(event.target.value)}><option value="">{t('Select connection')}</option>{profiles.map(item => <option key={item.id} value={item.id}>{item.label} / {item.database}</option>)}</select>{tab.preview && <span className="preview-label">{t('Read-only preview')}</span>}
-        {!tab.preview && <TransactionControls status={tab.status ?? 'disconnected'} hasSession={sessions.current.has(tab.id)} disabled={!profile || busy} onAction={action => void transaction(action)} />}
-        <details className="sql-tools-menu"><summary>{t('SQL tools')}</summary><div className="sql-tools-popover"><button disabled={!!runReason || tab.preview} onClick={() => void runStatement(tab, 'script')}>{t('Run entire script')} <kbd>{(settings.keymap['run-script'] ?? 'Ctrl+Shift+Enter').replaceAll('+', ' ')}</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>{t('Explain')}</button><button disabled={!!runReason || tab.preview} onClick={() => void prepareExplain('analyze')}>{t('Explain analyze…')}</button></div></details><div className="run-spacer" />
+        {postgresTools && !tab.preview && <TransactionControls status={tab.status ?? 'disconnected'} hasSession={sessions.current.has(tab.id)} disabled={!profile || busy} onAction={action => void transaction(action)} />}
+        {postgresTools && <details className="sql-tools-menu"><summary>{t('SQL tools')}</summary><div className="sql-tools-popover"><button disabled={!!runReason || tab.preview} onClick={() => void runStatement(tab, 'script')}>{t('Run entire script')} <kbd>{(settings.keymap['run-script'] ?? 'Ctrl+Shift+Enter').replaceAll('+', ' ')}</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>{t('Explain')}</button><button disabled={!!runReason || tab.preview} onClick={() => void prepareExplain('analyze')}>{t('Explain analyze…')}</button></div></details>}<div className="run-spacer" />
         <button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.openFile} title={`${strings.openFile} (Ctrl+O)`} onClick={() => void openFile()}><FolderOpen size={17} /></button><button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.saveFile} title={`${strings.saveFile} (Ctrl+S)`} onClick={() => void saveFile()}><Save size={16} /></button></div>}
         {notice && <div className="workspace-notice" role="alert"><CircleAlert size={15} />{notice}<button className="icon-button" aria-label="Dismiss notice" onClick={() => setNotice('')}><X size={14} /></button></div>}</>}
-      editor={<Suspense fallback={<div className="editor-loading">Loading SQL editor…</div>}><SplitWorkspace primary={<SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} connectionId={profile?.id}
+      editor={<Suspense fallback={<div className="editor-loading">Loading SQL editor…</div>}><SplitWorkspace primary={<SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} language={engine === 'mysql' ? 'mysql' : 'sql'} connectionId={postgresTools ? profile?.id : undefined} readOnly={tab.preview}
         span={highlight?.tabId === tab.id ? highlight.span : undefined} issue={tab.issue} selection={tab.selection}
         onEdit={(id, text) => changeTab(id, item => ({ ...item, text, issue: undefined, restored: false }))}
         onSelection={(id, selection) => changeTab(id, item => ({ ...item, selection }))} />} companion={split ? {
           title: split.title, activate: () => { updateSettings(current => ({ ...current, splitTabId: tab.id })); setActiveId(split.id); },
           close: () => updateSettings(current => ({ ...current, splitTabId: null })),
-          editor: <SqlEditor tabId={split.id} tabIds={[split.id]} text={split.text} theme={theme} selection={split.selection} readOnly onEdit={() => {}} onSelection={() => {}} />,
+          editor: <SqlEditor tabId={split.id} tabIds={[split.id]} text={split.text} theme={theme} language={engineOf(profiles.find(item => item.id === split.connectionId)) === 'mysql' ? 'mysql' : 'sql'} selection={split.selection} readOnly onEdit={() => {}} onSelection={() => {}} />,
         } : undefined} /></Suspense>}
       results={<ResultsPreview key={`${tab.id}:${tab.resultId ?? ''}`} result={tab.result} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
       dataActive={!!tab.table} dataTabs={tabs.filter(item => item.table).map(item => <div key={`${item.id}:${tableRevisions[item.connectionId] ?? 0}`} className="data-tab-panel" tabIndex={-1} hidden={item.id !== tab.id} onFocus={event => {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
       }}><TableTab object={item.table!} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} locked={profiles.find(value => value.id === item.connectionId)?.gridReadOnly}
         onDirty={dirty => markTableDirty(item.id, dirty)} onApplying={pending => { if (pending) tableWrites.current.add(item.id); else tableWrites.current.delete(item.id); }} /></div>)}
-      status={<><span><span className={`connection-dot ${sessions.current.has(tab.id) ? 'local' : 'unassigned'}`} />{t(tab.status ? sessionLabels[tab.status] : sessions.current.has(tab.id) ? sessionLabels.idle : 'No active session')}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>PostgreSQL <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> {t('Switch panel')}</span></>}
+      status={<><span><span className={`connection-dot ${sessions.current.has(tab.id) ? 'local' : 'unassigned'}`} />{t(tab.status === 'unknown' && engine === 'mysql' && sessions.current.has(tab.id) ? 'Console session open' : tab.status ? sessionLabels[tab.status] : sessions.current.has(tab.id) ? sessionLabels.idle : 'No active session')}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>{profile ? engineNames[engine] : 'SQL'} <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> {t('Switch panel')}</span></>}
     />
-    {form && <ConnectionDialog profile={form.profile} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} />}
+    {form && <ConnectionDialog profile={form.profile} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} />}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
-    {details && <ObjectDetails object={details} close={() => setDetails(undefined)} follow={setDetails} />}
+    {details && <ObjectDetails object={details} engine={engineOf(profiles.find(item => item.id === details.connectionId))} close={() => setDetails(undefined)} follow={setDetails} />}
     {keymapOpen && <KeymapSettings actions={keymapActions} overrides={settings.keymap} onClose={() => setKeymapOpen(false)} onApply={keymap => { updateSettings(current => ({ ...current, keymap })); setKeymapOpen(false); }} />}
     {helpOpen && <HelpPanel actions={actions.list()} onClose={() => setHelpOpen(false)} />}
     {snippetsOpen && <SnippetsPanel sql={selectedSql(tab) || tab.text} snippets={settings.snippets} bookmarks={settings.bookmarks} close={() => setSnippetsOpen(false)}

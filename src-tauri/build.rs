@@ -11,6 +11,7 @@ fn main() {
             "save_sql_file",
             "open_ca_file",
             "choose_ssh_file",
+            "choose_sqlite_file",
             "open_session",
             "close_session",
             "session_alive",

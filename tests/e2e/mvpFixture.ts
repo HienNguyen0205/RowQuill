@@ -41,8 +41,17 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'plugin:event|listen': events.set(String(args.event), Number(args.handler)); return Number(args.handler);
           case 'plugin:event|unlisten': case 'plugin:window|destroy': return;
           case 'list_profiles': return profiles;
-          case 'save_profile': profiles = [args.profile]; localStorage.setItem('rowquill.fixture.profiles', JSON.stringify(profiles)); return args.profile;
-          case 'test_connection': return { database: 'postgres', serverVersion: '16.16' };
+          case 'save_profile': {
+            const profile = args.profile as typeof example;
+            profiles = [...profiles.filter((item: typeof example) => item.id !== profile.id), profile];
+            localStorage.setItem('rowquill.fixture.profiles', JSON.stringify(profiles));
+            return profile;
+          }
+          case 'test_connection': {
+            const profile = args.profile as typeof example & { engine?: string };
+            return { database: profile.database, serverVersion: profile.engine === 'mysql' ? '8.4.13' : profile.engine === 'sqlite' ? '3.50.2' : '16.16' };
+          }
+          case 'choose_sqlite_file': return 'C:\\fixtures\\orders.sqlite';
           case 'restore_workspace': return JSON.parse(localStorage.getItem('rowquill.fixture.workspace') ?? 'null');
           case 'productivity_settings': return JSON.parse(localStorage.getItem('rowquill.fixture.productivity') ?? '{"snippets":[],"bookmarks":[],"keymap":{}}');
           case 'save_productivity_settings': localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(args.settings)); return null;
@@ -50,16 +59,23 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'list_children': {
             const parent = args.parent as typeof schema;
             if (parent.kind === 'schema') loaded.add(parent.connectionId);
-            const children = parent.kind === 'database' ? [schema] : parent.kind === 'schema' ? [table] : [column];
-            return { parent, generation: ++generation, objects: children.map(object => ({ ...object, connectionId: parent.connectionId })) };
+            const profile = profiles.find((item: typeof example) => item.id === parent.connectionId) as (typeof example & { engine?: string }) | undefined;
+            const name = profile?.engine === 'mysql' ? parent.database : profile?.engine === 'sqlite' ? 'main' : 'public';
+            const children = parent.kind === 'database' ? [{ ...schema, name }] : parent.kind === 'schema' ? [table] : [column];
+            return { parent, generation: ++generation, objects: children.map(object => ({ ...object, connectionId: parent.connectionId, database: parent.database, schema: name })) };
           }
           case 'search_objects': return (args.connectionIds as string[]).filter(id => loaded.has(id))
             .flatMap(connectionId => [schema, table, column].map(object => ({ ...object, connectionId })))
             .filter(object => `${object.schema} ${object.name}`.includes(String(args.query).toLowerCase()));
           case 'preview_object': return 'SELECT *\nFROM "public"."orders"\nLIMIT 200;';
-          case 'browse_table': return { table: { object: table, endpoint: { host: 'localhost', port: 5432, user: 'postgres', ssh: null }, oid: 30, primaryKey: ['n'], columns: tableColumns },
-            rows: [{ cells: ['9223372036854775807', customer], identity: { originalPk: ['9223372036854775807'], rowVersion: '12' } }],
-            nextCursor: null, editable: true, readOnlyReason: null, canInsert: true, canUpdate: true, canDelete: true };
+          case 'browse_table': {
+            const { object } = args.request as { object: typeof table };
+            const profile = profiles.find((item: typeof example) => item.id === object.connectionId) as (typeof example & { engine?: string }) | undefined;
+            const editable = !profile?.engine || profile.engine === 'postgres';
+            return { table: { object, endpoint: { host: 'localhost', port: 5432, user: 'postgres', ssh: null }, oid: 30, primaryKey: ['n'], columns: tableColumns },
+              rows: [{ cells: ['9223372036854775807', customer], identity: editable ? { originalPk: ['9223372036854775807'], rowVersion: '12' } : null }],
+              nextCursor: null, editable, readOnlyReason: editable ? null : 'Table data is read-only for this engine. Use a SQL console to modify data.', canInsert: editable, canUpdate: editable, canDelete: editable };
+          }
           case 'apply_table_edits': {
             const { operations } = args.request as { operations: { values: Record<string, string> }[] };
             customer = operations[0].values.customer ?? customer;

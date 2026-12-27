@@ -1,7 +1,7 @@
-import { CheckCircle2, Database, LoaderCircle, ShieldCheck, X } from 'lucide-react';
+import { CheckCircle2, Database, FolderOpen, LoaderCircle, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { errorMessage, type ConnectionProfile, type ConnectionTest, type CredentialChange, type Environment } from '../../ipc/contracts';
-import { connectionCopy, environmentLabels, newConnection, sameSshCredentialScope } from './connections';
+import { errorMessage, type ConnectionProfile, type ConnectionTest, type CredentialChange, type Engine, type Environment } from '../../ipc/contracts';
+import { connectionCopy, engineNames, engineOf, environmentLabels, newConnection, sameSshCredentialScope } from './connections';
 import { SshSettings } from './SshSettings';
 import { useMessage } from '../../app/strings';
 
@@ -12,12 +12,15 @@ interface Props {
   onTest: (profile: ConnectionProfile, password?: string, sshPassword?: string) => Promise<ConnectionTest>;
   onOpenCa: () => Promise<string | null>;
   onChooseSsh?: (privateKey: boolean) => Promise<string | null>;
+  onChooseSqlite?: () => Promise<string | null>;
 }
 
-export function ConnectionDialog({ profile, onClose, onSave, onTest, onOpenCa, onChooseSsh }: Props) {
+export function ConnectionDialog({ profile, onClose, onSave, onTest, onOpenCa, onChooseSsh, onChooseSqlite }: Props) {
   const t = useMessage();
   const copy = Object.fromEntries(Object.entries(connectionCopy).map(([key, text]) => [key, t(text)])) as Record<keyof typeof connectionCopy, string>;
   const [draft, setDraft] = useState(() => profile ? { ...profile } : newConnection());
+  const engine = engineOf(draft);
+  const localFile = engine === 'sqlite';
   const [password, setPassword] = useState('');
   const [remember, setRemember] = useState(false);
   const [forget, setForget] = useState(false);
@@ -49,12 +52,28 @@ export function ConnectionDialog({ profile, onClose, onSave, onTest, onOpenCa, o
     update('ssh', value);
   }
 
+  function chooseEngine(next: Engine) {
+    const defaults = newConnection(next);
+    setDraft({ ...defaults, id: draft.id, label: draft.label === `Local ${engineNames[engine]}` ? defaults.label : draft.label,
+      group: draft.group, environment: draft.environment, saveHistory: draft.saveHistory });
+    setPassword(''); setRemember(false); setForget(false);
+    setSshPassword(''); setRememberSsh(false); setForgetSsh(false);
+    setError(''); setResult(null);
+  }
+
+  async function chooseSqlite() {
+    try { const path = await onChooseSqlite?.(); if (path) update('sqlitePath', path); }
+    catch (issue) { setError(errorMessage(issue)); }
+  }
+
   async function submit(kind: 'test' | 'save') {
-    const cleaned = { ...draft, label: draft.label.trim(), host: draft.host.trim(), group: draft.group?.trim() || null,
+    const sqlitePath = draft.sqlitePath?.trim();
+    const cleaned = { ...draft, sqlitePath, label: draft.label.trim(), host: draft.host.trim(), group: draft.group?.trim() || null,
       ssh: draft.ssh ? { ...draft.ssh, host: draft.ssh.host.trim(), user: draft.ssh.user.trim() } : null };
-    if (!cleaned.label || !cleaned.host || !cleaned.database.trim() || !cleaned.user.trim() ||
-        !Number.isInteger(cleaned.port) || cleaned.port < 1 || cleaned.port > 65535) {
-      setError(t(copy.profileError));
+    if (localFile) cleaned.database = sqlitePath?.split(/[\\/]/).pop() ?? '';
+    if (!cleaned.label || (localFile ? !cleaned.database : !cleaned.host || !cleaned.database.trim() || !cleaned.user.trim() ||
+        !Number.isInteger(cleaned.port) || cleaned.port < 1 || cleaned.port > 65535)) {
+      setError(localFile ? t('Enter a name and choose an existing SQLite database file.') : copy.profileError);
       return;
     }
     setPending(kind);
@@ -89,27 +108,34 @@ export function ConnectionDialog({ profile, onClose, onSave, onTest, onOpenCa, o
     <header className="dialog-header"><span className="section-icon"><Database size={20} /></span><div><h2 id="connection-title">{title}</h2><p>{t(copy.description)}</p></div><button className="icon-button" aria-label={t(copy.close)} disabled={!!pending} onClick={onClose}><X size={17} /></button></header>
     <form onSubmit={event => { event.preventDefault(); void submit('save'); }} noValidate>
       <fieldset disabled={!!pending} className="connection-fields">
+        <label className="wide-field">{t('Database engine')}<select value={engine} disabled={!!profile} onChange={event => chooseEngine(event.target.value as Engine)}>{Object.entries(engineNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
         <label>{copy.name}<input value={draft.label} onChange={event => update('label', event.target.value)} /></label>
         <label>{copy.group}<input value={draft.group ?? ''} onChange={event => update('group', event.target.value)} placeholder={t('Optional')} /></label>
+        {localFile ? <>
+          <div className="wide-field database-file-field"><label>{t('SQLite database file')}<input value={draft.sqlitePath ?? ''} onChange={event => update('sqlitePath', event.target.value)} /></label>
+            {onChooseSqlite && <button type="button" className="quiet-button" onClick={() => void chooseSqlite()}><FolderOpen size={16} /> {t('Choose SQLite file')}</button>}</div>
+          <label className="check-field wide-field"><input type="checkbox" checked={draft.sqliteReadOnly ?? false} onChange={event => update('sqliteReadOnly', event.target.checked)} /> {t('Open database file read-only')}</label>
+        </> : <>
         <label>{copy.host}<input value={draft.host} onChange={event => update('host', event.target.value)} /></label>
         <label>{copy.port}<input value={draft.port || ''} type="number" min={1} max={65535} onChange={event => update('port', Number(event.target.value))} /></label>
         <label>{copy.database}<input value={draft.database} onChange={event => update('database', event.target.value)} /></label>
         <label>{copy.user}<input value={draft.user} onChange={event => update('user', event.target.value)} /></label>
         <label className="wide-field">{copy.password}<input type="password" value={password} autoComplete="new-password" placeholder={profile ? copy.keepPassword : undefined} onChange={event => { setPassword(event.target.value); setForget(false); setResult(null); }} /></label>
         <label className="check-field wide-field"><input type="checkbox" checked={password ? remember : forget} onChange={event => password ? setRemember(event.target.checked) : setForget(event.target.checked)} disabled={!password && !profile} /> {profile && !password ? copy.forget : copy.remember}<small>{copy.credentialsHint}</small></label>
-        <label className="check-field wide-field"><input type="checkbox" checked={draft.saveHistory} onChange={event => update('saveHistory', event.target.checked)} /> {t('Save query history for this connection')}</label>
-        <label className="check-field wide-field"><input type="checkbox" checked={draft.gridReadOnly ?? false} onChange={event => update('gridReadOnly', event.target.checked)} /> {t('Open table data read-only')}</label>
         <label>{copy.tls}<select value={draft.tls.mode} onChange={event => update('tls', event.target.value === 'disabled' ? { mode: 'disabled' } : { mode: 'verifyFull' })}><option value="verifyFull">{copy.verify}</option><option value="disabled">{copy.disable}</option></select></label>
-        <label>{copy.environment}<select value={draft.environment} onChange={event => update('environment', event.target.value as Environment)}>{Object.entries(environmentLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
+        <label>{t('Connection timeout (seconds)')}<input type="number" min={3} max={120} value={draft.connectTimeoutSeconds ?? 10} onChange={event => update('connectTimeoutSeconds', Number(event.target.value))} /></label>
         <div className="wide-field tls-note">
           {draft.tls.mode === 'verifyFull' ? <><ShieldCheck size={15} /><button type="button" className="quiet-button" onClick={() => void chooseCa()}>{copy.caFile}</button>{draft.tls.caPem && <button type="button" className="quiet-button" onClick={() => update('tls', { mode: 'verifyFull' })}>{copy.removeCa}</button>}</> : <span className="notice-warning">{copy.insecure}</span>}
         </div>
-        <label>{t('Connection timeout (seconds)')}<input type="number" min={3} max={120} value={draft.connectTimeoutSeconds ?? 10} onChange={event => update('connectTimeoutSeconds', Number(event.target.value))} /></label>
-        {onChooseSsh && <SshSettings config={draft.ssh} onChange={updateSsh} password={sshPassword} onPassword={value => { setSshPassword(value); setForgetSsh(false); setResult(null); }} remember={rememberSsh} onRemember={setRememberSsh} forget={forgetSsh} onForget={setForgetSsh} saved={!!profile?.ssh && sameSshCredentialScope(profile.ssh, draft.ssh)} onChoose={key => void chooseSsh(key)} />}
+        {engine === 'postgres' && onChooseSsh && <SshSettings config={draft.ssh} onChange={updateSsh} password={sshPassword} onPassword={value => { setSshPassword(value); setForgetSsh(false); setResult(null); }} remember={rememberSsh} onRemember={setRememberSsh} forget={forgetSsh} onForget={setForgetSsh} saved={!!profile?.ssh && sameSshCredentialScope(profile.ssh, draft.ssh)} onChoose={key => void chooseSsh(key)} />}
+        </>}
+        <label>{copy.environment}<select value={draft.environment} onChange={event => update('environment', event.target.value as Environment)}>{Object.entries(environmentLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
+        <label className="check-field wide-field"><input type="checkbox" checked={draft.saveHistory} onChange={event => update('saveHistory', event.target.checked)} /> {t('Save query history for this connection')}</label>
+        {engine === 'postgres' && <label className="check-field wide-field"><input type="checkbox" checked={draft.gridReadOnly ?? false} onChange={event => update('gridReadOnly', event.target.checked)} /> {t('Open table data read-only')}</label>}
       </fieldset>
       <div className="dialog-feedback" aria-live="polite">
         {error && <p role="alert" className="notice-error">{error}</p>}
-        {result && <p className="notice-success"><CheckCircle2 size={15} /> {copy.testSuccess} {result.database} · PostgreSQL {result.serverVersion}</p>}
+        {result && <p className="notice-success"><CheckCircle2 size={15} /> {copy.testSuccess} {result.database} · {engineNames[engine]} {result.serverVersion}</p>}
       </div>
       <footer className="dialog-footer"><button type="button" className="quiet-button" disabled={!!pending} onClick={() => void submit('test')}>{pending === 'test' && <LoaderCircle size={15} className="spin" />}{pending === 'test' ? copy.testing : copy.test}</button><div><button type="button" className="quiet-button" disabled={!!pending} onClick={onClose}>{copy.cancel}</button><button className="primary-button" disabled={!!pending}>{pending === 'save' ? copy.saving : copy.save}</button></div></footer>
     </form>

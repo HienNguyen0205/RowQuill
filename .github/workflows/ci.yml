@@ -37,7 +37,7 @@ jobs:
           path: test-results/desktop.xml
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test sql_span --test ipc_contract --test export --test workspace --test sql_assist
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test sql_span --test ipc_contract --test export --test workspace --test sql_assist --test engines
       - run: npm run tauri build -- --bundles msi -- --locked
       - name: Hash Windows installers
         shell: pwsh
@@ -73,3 +73,20 @@ jobs:
         with:
           name: postgres-${{ matrix.postgres }}-test-report
           path: postgres-tests.log
+  mysql-sqlite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bash tests/fixtures/mysql/start-ci.sh
+      - name: Test MySQL and SQLite workloads
+        shell: bash
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test engines -- --include-ignored 2>&1 | tee engines-tests.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mysql-sqlite-test-report
+          path: engines-tests.log
+      - name: Stop MySQL fixture
+        if: always()
+        run: docker rm -f rowquill-mysql || true

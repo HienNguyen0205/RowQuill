@@ -22,7 +22,8 @@ export const getObjectDetails = (object: ObjectRef) => invoke<ObjectDetails>('ge
 export const previewObject = (object: ObjectRef) => invoke<string>('preview_object', { object });
 export const browseTable = (request: TableBrowseRequest) => invoke<TablePage>('browse_table', { request });
 export const applyTableEdits = (request: EditBatch) => invoke<EditReport>('apply_table_edits', { request });
-export const resolveStatement = (text: string, selection: TextSelection) => invoke<StatementSpan>('resolve_statement', { text, selection });
+export const resolveStatement = (text: string, selection: TextSelection, engine?: ConnectionProfile['engine']) => invoke<StatementSpan>('resolve_statement', { text, selection, engine });
+export const chooseSqliteFile = () => invoke<string | null>('choose_sqlite_file');
 export const openSqlFile = () => invoke<SqlFile | null>('open_sql_file');
 export const saveSqlFile = (name: string, text: string) => invoke<SavedSqlFile | null>('save_sql_file', { name, text });
 export const openSession = (connectionId: string, preview = false) => invoke<SessionId>('open_session', { connectionId, preview });

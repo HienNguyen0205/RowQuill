@@ -4,7 +4,7 @@ import { catalogRevision, completeSql } from '../../ipc/client';
 const keywords = ['SELECT', 'FROM', 'WHERE', 'JOIN', 'LEFT JOIN', 'ON', 'AS', 'GROUP BY', 'HAVING', 'ORDER BY', 'LIMIT', 'OFFSET', 'WITH', 'UNION', 'DISTINCT', 'RETURNING', 'INSERT INTO', 'UPDATE', 'DELETE FROM', 'CREATE TABLE', 'EXPLAIN', 'BEGIN', 'COMMIT', 'ROLLBACK', 'NULL', 'IS NOT NULL', 'COUNT', 'SUM'];
 
 export function registerCompletion(monaco: typeof Monaco, getConnection: () => string | undefined, ownsModel: (model: Monaco.editor.ITextModel) => boolean) {
-  return monaco.languages.registerCompletionItemProvider('sql', { triggerCharacters: ['.'], async provideCompletionItems(model, position, _context, token) {
+  return monaco.languages.registerCompletionItemProvider(['sql', 'mysql'], { triggerCharacters: ['.'], async provideCompletionItems(model, position, _context, token) {
     if (!ownsModel(model)) return { suggestions: [] };
     const word = model.getWordUntilPosition(position);
     const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);

@@ -1,10 +1,5 @@
 use crate::{
-    error::AppError,
-    postgres::{
-        catalog as pg,
-        connection::{ConnectCredentials, connect_with_credentials},
-    },
-    profiles::ConnectionProfile,
+    driver, error::AppError, postgres::connection::ConnectCredentials, profiles::ConnectionProfile,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -186,10 +181,7 @@ impl Catalog {
         };
         let objects = tokio::time::timeout(
             Duration::from_secs(u64::from(profile.connect_timeout_seconds) + 10),
-            async {
-                let connection = connect_with_credentials(profile, credentials).await?;
-                pg::children(&connection.client, &parent).await
-            },
+            driver::children(profile, credentials, &parent),
         )
         .await
         .map_err(|_| {
@@ -267,8 +259,8 @@ impl Catalog {
         }
         Ok(format!(
             "SELECT *\nFROM {}.{}\nLIMIT 200;",
-            quote_identifier(schema),
-            quote_identifier(&object.name)
+            driver::identifier(profile.engine, schema),
+            driver::identifier(profile.engine, &object.name)
         ))
     }
 }
