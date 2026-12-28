@@ -1,0 +1,24 @@
+name: RowquillInstalled
+options:
+  deploymentTarget:
+    macOS: '15.0'
+targets:
+  RowquillInstalledTests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - InstalledAppTests.swift
+      - SmokePath.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.rowquill.ci.installed-tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: '-'
+        SWIFT_VERSION: '5.0'
+schemes:
+  RowquillInstalled:
+    build:
+      targets:
+        RowquillInstalledTests: [test]
+    test:
+      targets: [RowquillInstalledTests]

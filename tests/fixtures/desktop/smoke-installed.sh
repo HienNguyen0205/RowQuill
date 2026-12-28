@@ -25,11 +25,19 @@ case "$(uname -s)" in
     identity="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")"
     [[ "$identity" == "com.rowquill.desktop" ]]
     executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
-    binary="$app/Contents/MacOS/$executable"
-    swiftc "$scripts/macos-key.swift" -o "$root/macos-key"
-    key_new=17 # T
-    key_explorer=11 # B
-    send_key() { "$root/macos-key" "$pid" "$1"; }
+    [[ -x "$app/Contents/MacOS/$executable" ]]
+    mkdir "$root/ui-tests"
+    cp "$scripts"/macos/{project.yml,InstalledAppTests.swift} "$root/ui-tests"
+    python3 - "$root" > "$root/ui-tests/SmokePath.swift" <<'PYTHON'
+import json
+import sys
+print("let workspaceRoot = " + json.dumps(sys.argv[1], ensure_ascii=False))
+PYTHON
+    cd "$root/ui-tests"
+    xcodegen generate
+    xcodebuild test -scheme RowquillInstalled -destination 'platform=macOS' \
+      -parallel-testing-enabled NO -derivedDataPath "$root/DerivedData"
+    exit 0
     ;;
   Linux)
     sudo apt-get install -y "$bundle"
