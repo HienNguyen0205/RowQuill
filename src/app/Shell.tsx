@@ -1,6 +1,6 @@
 import { ChevronRight, Feather, Search } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ActionRegistry, ignoreShortcut, keyboardShortcut, paletteShortcut, shortcutLabel } from './actions';
+import { ActionRegistry, keyboardShortcut, paletteShortcut, shortcutLabel } from './actions';
 import { searchKey, useStrings } from './strings';
 import { CommandPalette } from './CommandPalette';
 
@@ -62,7 +62,7 @@ export function WorkspaceShell(props: Props) {
 
   useLayoutEffect(() => {
     function keyDown(event: KeyboardEvent) {
-      if (ignoreShortcut(event)) return;
+      if (event.isComposing || event.keyCode === 229 || event.getModifierState('AltGraph')) return;
       if (paletteOpen) {
         if (event.key === 'Escape') { event.preventDefault(); closePalette(); }
         if (event.key === 'Tab' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -78,7 +78,7 @@ export function WorkspaceShell(props: Props) {
         return;
       }
       if (document.querySelector('dialog[open]')) return;
-      if (keyboardShortcut(event) === paletteShortcut()) {
+      if (!event.repeat && keyboardShortcut(event) === paletteShortcut()) {
         event.preventDefault();
         event.stopPropagation();
         openPalette();

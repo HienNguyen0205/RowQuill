@@ -5,7 +5,11 @@ Windows x64 tiếp tục dùng MSI và Windows Credential Manager. CI có thêm 
 | Nền tảng | Build | Kiểm thử tự động |
 | --- | --- | --- |
 | Windows x64 | MSI | Clippy, Rust, Playwright và đóng gói |
-| macOS | app, đóng tar.gz giữ quyền thực thi | Rust với SQLite và Git tạm, Playwright Chromium và đóng gói native |
-| Ubuntu 24.04 x64 | deb | Rust với SQLite và Git tạm, Playwright Chromium và đóng gói native |
+| macOS Apple silicon | app, đóng tar.gz giữ quyền thực thi | Rust với SQLite và Git tạm, Playwright, Keychain tạm, mở app đã giải nén và thao tác trong WKWebView |
+| Ubuntu 24.04 x64 | deb | Rust với SQLite và Git tạm, Playwright, cài gói deb và thao tác trong WebKitGTK |
 
-PostgreSQL 16–18 và MySQL 8.4 tiếp tục có fixture riêng trong CI. Kiểm tra trên runner xác minh build và luồng bàn phím. Việc mở ứng dụng đã cài, quyền Keychain và phím tắt trong WebView native được dùng để đánh giá mức ổn định khi mở rộng. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) · [Tauri distribution](https://v2.tauri.app/distribute/) · [keyring platform features](https://docs.rs/crate/keyring/3.6.3/features)
+Trên macOS, các lệnh chung dùng `Cmd` và hiển thị đúng trong thanh công cụ, bảng lệnh, trang trợ giúp và trang cài đặt phím. Lịch sử dùng `Cmd+Shift+H`, debugger dùng `Cmd+Shift+D` và gợi ý SQL dùng `Cmd+I`. Các phím `F6` và `Shift+F6` vẫn chuyển vùng làm việc. Ubuntu dùng `Ctrl` cho các lệnh tương ứng. [Phím tắt macOS](https://support.apple.com/en-us/102650)
+
+CI tạo gói bằng thiết lập mặc định của từng nền tảng. Bài smoke test mở bản đã cài với workspace tạm, kiểm tra phím tạo console và ẩn cây kết nối, rồi mở lại ứng dụng để xác nhận phục hồi workspace. Job macOS kiểm tra riêng việc tạo, đọc, cập nhật và xóa một mục mật khẩu trong Keychain tạm. CI đính kèm checksum SHA-256 với gói đã kiểm thử.
+
+PostgreSQL 16–18 và MySQL 8.4 tiếp tục có fixture riêng. Bản macOS từ CI là ứng viên cho Apple silicon. Apple Developer ID và notarization thuộc bước phát hành riêng. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) · [Tauri distribution](https://v2.tauri.app/distribute/)

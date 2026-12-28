@@ -4,7 +4,7 @@ import { mountFixture } from './mvpFixture';
 test('large results stay virtualized and export exactly the visible rows and columns', async ({ page }) => {
   await mountFixture(page, { large: true });
   await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
-  await page.getByRole('button', { name: 'Run Ctrl Enter' }).click();
+  await page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ }).click();
   const grid = page.getByRole('grid', { name: 'Query result grid' });
   await expect(grid).toBeVisible();
   await expect(grid.getByRole('gridcell', { name: '9223372036854775807' })).toBeVisible();
