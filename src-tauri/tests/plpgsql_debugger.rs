@@ -73,6 +73,13 @@ BEGIN
   END IF;
 END;
 $body$;
+        CREATE FUNCTION {schema}."Add value"(n text) RETURNS text LANGUAGE plpgsql AS $body$
+DECLARE result text;
+BEGIN
+  result := COALESCE(n, 'received null');
+  RETURN result;
+END;
+$body$;
         RESET ROLE;
         GRANT EXECUTE ON PROCEDURE {schema}."Add value"(integer) TO {guest};
     "#
@@ -215,6 +222,47 @@ $body$;
             }
         }).await.expect("owned debugger sessions must close");
     }
+    let function = inspect(
+        &profile,
+        credentials,
+        &ObjectRef {
+            data_type: Some("n text".into()),
+            ..object.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(function.preview.call_sql.starts_with("SELECT "));
+    let (tx, rx) = mpsc::channel(1);
+    let (_stop, cancelled) = watch::channel(false);
+    let (events, mut updates) = mpsc::unbounded_channel();
+    let (end, ()) = tokio::join!(
+        run(
+            &profile,
+            credentials,
+            &function,
+            RunRequest {
+                arguments: vec![None],
+                breakpoints: vec![5],
+            },
+            Controls {
+                commands: rx,
+                cancelled,
+            },
+            move |event| {
+                let _ = events.send(event);
+            },
+        ),
+        async {
+            assert_eq!(paused(&mut updates).await.0, 4);
+            tx.send(Action::Continue).await.unwrap();
+            let (line, variables) = paused(&mut updates).await;
+            assert_eq!(line, 5);
+            assert!(variables.contains(&("result".into(), Some("received null".into()))));
+            tx.send(Action::Continue).await.unwrap();
+        }
+    );
+    assert_eq!(end.unwrap(), DebugEnd::Finished);
     profile.user = guest.clone();
     assert_eq!(
         inspect(&profile, credentials, &object)

@@ -13,7 +13,7 @@ use tokio::{
     sync::{broadcast, mpsc, watch},
     time::timeout,
 };
-use tokio_postgres::{Row, types::ToSql};
+use tokio_postgres::{Client, Row, types::ToSql};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(20);
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -241,18 +241,6 @@ impl Pair {
         })
     }
 
-    async fn attach(&self, schema: &str, address: i32) -> Result<i32, AppError> {
-        self.proxy
-            .client
-            .query_one(
-                &format!("SELECT {schema}.pldbg_attach_to_port($1)"),
-                &[&address],
-            )
-            .await
-            .map(|row| row.get(0))
-            .map_err(server_error)
-    }
-
     async fn breakpoint(
         &self,
         schema: &str,
@@ -268,6 +256,17 @@ impl Pair {
             .await
             .map_err(server_error)
     }
+}
+
+async fn attach_proxy(client: &Client, schema: &str, address: i32) -> Result<i32, AppError> {
+    client
+        .query_one(
+            &format!("SELECT {schema}.pldbg_attach_to_port($1)"),
+            &[&address],
+        )
+        .await
+        .map(|row| row.get(0))
+        .map_err(server_error)
 }
 
 async fn paused_action(
@@ -434,7 +433,7 @@ async fn drive(
     let handle = bounded(
         CONTROL_TIMEOUT,
         &mut controls.cancelled,
-        pair.attach(&prepared.adapter, address),
+        attach_proxy(&pair.proxy.client, &prepared.adapter, address),
     )
     .await?;
     attach.handle = Some(handle);
@@ -515,7 +514,12 @@ async fn drive(
             .await?
             {
                 Wait::Data(command) => command,
-                Wait::TargetDone => return Ok(()),
+                Wait::TargetDone => {
+                    return Err(issue(
+                        "debug_connection",
+                        "The PostgreSQL debugger connection closed.",
+                    ));
+                }
             };
             let Action::ToggleBreakpoint { line } = command else {
                 break command;
@@ -591,10 +595,13 @@ async fn shutdown(
     if attach.handle.is_none()
         && let Some(address) = attach.address
     {
-        attach.handle = timeout(CONTROL_TIMEOUT, pair.attach(schema, address))
-            .await
-            .ok()
-            .and_then(Result::ok);
+        attach.handle = timeout(
+            CONTROL_TIMEOUT,
+            attach_proxy(&pair.proxy.client, schema, address),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok);
     }
     if let Some(handle) = attach.handle {
         let statement = format!("SELECT {schema}.pldbg_abort_target($1)");
@@ -614,9 +621,30 @@ async fn shutdown(
         identity,
     } = pair;
     drop(proxy);
-    drop(target);
-    timeout(Duration::from_secs(6), async {
+    timeout(Duration::from_secs(8), async {
         let control = connect_with_credentials(profile, credentials).await?;
+        // After losing a proxy, pldbg can pause again before PostgreSQL can process
+        // a cancel. Only attach to a fresh notice from the connection we already own.
+        if let Ok(Ok(address)) = timeout(Duration::from_millis(400), notices.recv()).await {
+            let same_target = control.client.query_one(
+                &format!("SELECT {SERVER_ID} = $3 AND EXISTS (
+                    SELECT FROM pg_catalog.pg_stat_activity WHERE {TARGET_MATCH})"),
+                &[&identity.pid, &identity.tag, &identity.server],
+            ).await.map_err(server_error)?.get::<_, bool>(0);
+            if same_target {
+                let _ = timeout(Duration::from_secs(2), async {
+                    let handle = attach_proxy(&control.client, schema, address).await?;
+                    control.client.query(&format!("SELECT {schema}.pldbg_abort_target($1)"), &[&handle])
+                        .await.map_err(server_error)
+                }).await;
+                if timeout(Duration::from_secs(1), target.client.batch_execute("ROLLBACK"))
+                    .await.is_ok_and(|result| result.is_ok())
+                {
+                    return Ok(());
+                }
+            }
+        }
+        drop(target);
         let closed: bool = control.client.query_one(
             &format!("SELECT CASE
                 WHEN {SERVER_ID} <> $3 THEN false

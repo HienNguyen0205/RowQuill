@@ -8,6 +8,8 @@ Cài gói PL/pgSQL debugger tương ứng với phiên bản máy chủ. Thêm `
 
 Rust mở hai kết nối riêng cùng máy chủ, database và role. `pldbg_oid_debug` đặt breakpoint cục bộ cho lời gọi mà Rowquill khởi tạo. Rowquill truyền đối số dạng tham số và thực thi trong giao dịch riêng rồi rollback. Thay đổi sequence hoặc tác động lên hệ thống ngoài PostgreSQL vẫn có thể tồn tại sau rollback. Dùng database thử nghiệm khi routine có tác động như vậy. Giá trị biến chỉ hiện khi phiên tạm dừng.
 
+Nếu mất kết nối đột ngột và máy chủ chưa xác nhận đã kết thúc phiên, Rowquill báo lỗi dọn phiên. Quản trị viên có thể xem các backend có tên ứng dụng bắt đầu bằng `Rowquill debug target` trong công cụ **Phiên và khóa**.
+
 Phạm vi hỗ trợ gồm `SECURITY INVOKER`, kiểu đối số cụ thể, và hàm không trả tập kết quả. PostgreSQL yêu cầu thủ tục chạy được trong một transaction block. Breakpoint có hiệu lực ở dòng có câu lệnh PL/pgSQL thực thi. Phiên bắt đầu tại câu lệnh đầu tiên. Chọn **Tiếp tục** để chạy đến breakpoint kế tiếp. Phiên tự dừng sau năm phút chờ lệnh tại một breakpoint.
 
 ## Ma trận kiểm thử
