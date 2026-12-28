@@ -9,7 +9,7 @@ Download the macOS or Linux x64 artifact from a passing Rowquill CI run. The art
 - **macOS Apple silicon**. Extract `Rowquill.app.tar.gz`, move **Rowquill.app** to **Applications**, and open it. These CI previews are distributed without Apple Developer ID notarization. Rowquill stores remembered credentials in your macOS Keychain.
 - **Ubuntu 24.04 x64**. Install the downloaded `.deb` with `sudo apt install ./<filename>.deb` and open Rowquill from the applications menu. Rowquill keeps passwords in memory until the application exits.
 
-For a local build, install Node.js 24, stable Rust and the Tauri prerequisites, then run `npm ci` and `npm run tauri build -- --locked` from the repository root. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+For a local build, install Node.js 24, stable Rust and the Tauri prerequisites, then run `npm ci` and `npm run tauri build -- -- --locked` from the repository root. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 On macOS, use `Cmd` in place of `Ctrl` for the main SQL and workspace shortcuts below. Use `Cmd+Shift+H` for query history, `Cmd+Shift+D` to debug the selected routine, and `Cmd+I` for SQL completion. The command palette and **Keyboard shortcuts** display the current bindings. [macOS keyboard shortcuts](https://support.apple.com/en-us/102650)
 

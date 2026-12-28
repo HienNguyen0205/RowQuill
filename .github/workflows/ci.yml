@@ -87,7 +87,7 @@ jobs:
         if: runner.os == 'macOS'
         run: npx playwright install chromium
       - run: npm run test:e2e -- --reporter=line
-      - run: npm run tauri build -- --locked
+      - run: npm run tauri build -- -- --locked
       - name: Collect Linux installer
         if: runner.os == 'Linux'
         run: |
