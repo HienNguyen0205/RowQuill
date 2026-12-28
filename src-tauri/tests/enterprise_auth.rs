@@ -66,13 +66,19 @@ async fn switching_to_entra_does_not_reuse_an_existing_password() {
         .unwrap();
     let mut proposed = serde_json::to_value(entra_profile()).unwrap();
     proposed["id"] = json!(saved.id);
-    let enterprise = profiles
+    let error = profiles
         .save(
             serde_json::from_value(proposed).unwrap(),
             CredentialChange::Keep,
         )
-        .unwrap();
-    assert!(profiles.password(&enterprise.id).unwrap().is_none());
-    let error = profiles.database_secret_for(&enterprise).await.unwrap_err();
+        .unwrap_err();
     assert_eq!(error.code, "entra_sign_in");
+    assert_eq!(
+        profiles
+            .password(&saved.id)
+            .unwrap()
+            .as_deref()
+            .map(String::as_str),
+        Some("user password")
+    );
 }

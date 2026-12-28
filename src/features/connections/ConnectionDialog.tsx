@@ -1,7 +1,7 @@
 import { CheckCircle2, Database, FolderOpen, LoaderCircle, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage, type ConnectionProfile, type ConnectionTest, type CredentialChange, type CredentialStorage, type Engine, type Environment } from '../../ipc/contracts';
-import { connectionCopy, engineNames, engineOf, environmentLabels, newConnection, sameSshCredentialScope } from './connections';
+import { connectionCopy, engineNames, engineOf, environmentLabels, newConnection, sameEntraTarget, sameSshCredentialScope } from './connections';
 import { SshSettings } from './SshSettings';
 import { EntraSignIn, useEntraSignIn } from './EntraSignIn';
 import { useMessage } from '../../app/strings';
@@ -44,6 +44,7 @@ export function ConnectionDialog({ profile, credentialStorage = 'windows', onClo
   const dialog = useRef<HTMLDialogElement>(null);
   const save = useRef<HTMLButtonElement>(null);
   const working = !!pending || !!login.flow;
+  const needsSignIn = !!entra && !sameEntraTarget(profile, draft) && !login.verified;
   const connected = login.verified?.result.connection ?? result;
 
   useEffect(() => {
@@ -147,7 +148,7 @@ export function ConnectionDialog({ profile, credentialStorage = 'windows', onClo
   }
 
   async function submit(kind: 'test' | 'save') {
-    if (working) return;
+    if (working || (kind === 'save' && needsSignIn)) return;
     const cleaned = validatedDraft();
     if (!cleaned) return;
     setPending(kind);
@@ -218,13 +219,14 @@ export function ConnectionDialog({ profile, credentialStorage = 'windows', onClo
         {engine === 'postgres' && <label className="check-field wide-field"><input type="checkbox" checked={draft.gridReadOnly ?? false} onChange={event => update('gridReadOnly', event.target.checked)} /> {t('Open table data read-only')}</label>}
       </fieldset>
       {entra && <EntraSignIn login={login} disabled={!!pending} canRemember={canRemember} remember={rememberEntra} setRemember={setRememberEntra}
+        required={needsSignIn}
         onStart={startEntra} onForget={profile?.entra && onForgetEntra ? () => void forgetCurrentEntra() : undefined}
         onRemove={profile?.entra && onRemoveEntra ? () => void removeCurrentEntra() : undefined} credentialHint={credentialHint} />}
       <div className="dialog-feedback" aria-live="polite">
         {error && <p role="alert" className="notice-error">{error}</p>}
         {connected && <p className="notice-success"><CheckCircle2 size={15} /> {copy.testSuccess} {connected.database} · {engineNames[engine]} {connected.serverVersion}</p>}
       </div>
-      <footer className="dialog-footer"><button type="button" className="quiet-button" disabled={working || (!!entra && !profile?.entra) || !!login.verified} onClick={() => void submit('test')}>{pending === 'test' && <LoaderCircle size={15} className="spin" />}{pending === 'test' ? copy.testing : copy.test}</button><div><button type="button" className="quiet-button" disabled={working} onClick={onClose}>{copy.cancel}</button><button ref={save} className="primary-button" disabled={working}>{pending === 'save' ? copy.saving : copy.save}</button></div></footer>
+      <footer className="dialog-footer"><button type="button" className="quiet-button" disabled={working || needsSignIn || !!login.verified} onClick={() => void submit('test')}>{pending === 'test' && <LoaderCircle size={15} className="spin" />}{pending === 'test' ? copy.testing : copy.test}</button><div><button type="button" className="quiet-button" disabled={working} onClick={onClose}>{copy.cancel}</button><button ref={save} className="primary-button" disabled={working || needsSignIn}>{pending === 'save' ? copy.saving : copy.save}</button></div></footer>
     </form>
   </dialog>;
 }

@@ -74,8 +74,8 @@ export function useEntraSignIn() {
   return { flow, verified, error, status, revision, start, discard, cancel, open, copy, setStatus };
 }
 
-export function EntraSignIn({ login, disabled, canRemember, remember, setRemember, onStart, onForget, onRemove, credentialHint }: {
-  login: ReturnType<typeof useEntraSignIn>; disabled: boolean; canRemember: boolean; remember: boolean;
+export function EntraSignIn({ login, disabled, required, canRemember, remember, setRemember, onStart, onForget, onRemove, credentialHint }: {
+  login: ReturnType<typeof useEntraSignIn>; disabled: boolean; required: boolean; canRemember: boolean; remember: boolean;
   setRemember: (value: boolean) => void; onStart: () => void; onForget?: () => void; onRemove?: () => void; credentialHint: string;
 }) {
   const t = useMessage();
@@ -112,6 +112,7 @@ export function EntraSignIn({ login, disabled, canRemember, remember, setRemembe
         {onRemove && <button type="button" disabled={disabled} className="quiet-button notice-error" onClick={onRemove}>{t('Remove connection…')}</button>}
       </div>
       {login.verified && <p role="status" className="notice-success">{t('Sign-in verified. Save the connection to use it in the workspace.')}</p>}
+      {required && <small className="entra-url">{t('Sign in and test to save this connection.')}</small>}
       {login.verified && remember && !login.verified.result.canRemember && <p className="notice-warning">{t('Microsoft did not issue a refresh token. This sign-in lasts for this app session.')}</p>}
     </>}
     {login.error && <p role="alert" className="notice-error">{login.error}</p>}

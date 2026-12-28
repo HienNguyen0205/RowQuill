@@ -511,6 +511,7 @@ export function App() {
     if (reconnect && tabs.some(item => item.connectionId === connection.id && tableEdits.current.has(item.id))) {
       throw new Error('Apply or discard the pending table edits before changing this connection.');
     }
+    if (reconnect && (previous?.entra || connection.entra)) await requireClosedEntraTransactions(connection.id);
     const saved = await ipc.saveProfile(connection, credential, sshCredential, entraReceipt);
     if (previous) setCatalogEpoch(epoch => epoch + 1);
     if (reconnect) {
@@ -526,10 +527,22 @@ export function App() {
     }
   }
 
+  async function requireClosedEntraTransactions(connectionId: string) {
+    const active = tabs.filter(item => item.connectionId === connectionId).flatMap(item => {
+      const session = sessions.current.get(item.id);
+      return session ? [session] : [];
+    });
+    const statuses = await Promise.all(active.map(ipc.transactionStatus));
+    if (statuses.some(status => status !== 'idle' && status !== 'disconnected')) {
+      throw new Error('Commit or roll back open transactions before changing this sign-in.');
+    }
+  }
+
   async function forgetEnterpriseSignIn(connectionId: string) {
     if (tabs.some(item => item.connectionId === connectionId && (runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id)))) {
       throw new Error('Wait for queries on this connection to finish before clearing its sign-in.');
     }
+    await requireClosedEntraTransactions(connectionId);
     await ipc.forgetEntraSignIn(connectionId);
     tabs.filter(item => item.connectionId === connectionId).forEach(item => forgetSession(item.id));
     setCatalogEpoch(epoch => epoch + 1);
@@ -543,6 +556,7 @@ export function App() {
     if (connected.some(item => tableEdits.current.has(item.id))) {
       throw new Error('Apply or discard pending table edits before removing this connection.');
     }
+    await requireClosedEntraTransactions(connectionId);
     await ipc.removeEntraConnection(connectionId);
     const closed = new Set(connected.filter(item => item.table || item.preview).map(item => item.id));
     connected.forEach(item => forgetSession(item.id));

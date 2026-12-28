@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean } = {}) {
-  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource }) => {
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean } = {}) {
+  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
     const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
@@ -34,7 +34,10 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let externallyStaged = false;
     let activityUnavailable = false;
     const sqlite = { ...example, id: '7d4fa964-b519-4cc2-9c7d-caf8dd2391e1', label: 'Local SQLite', engine: 'sqlite', database: 'main' };
-    let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : crossSource ? [example, sqlite] : [example]));
+    const azure = { ...example, host: 'qa.postgres.database.azure.com', user: 'reader@example.com', entra: {
+      tenantId: 'ddddd9a8-715b-461a-b010-9cfeec4abea9', clientId: '444449a8-715b-461a-b010-9cfeec4abea9',
+    } };
+    let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : crossSource ? [example, sqlite] : entraTransaction ? [azure] : [example]));
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
     host.__rowquillFixture = { exports, invocations, stageGitFile: () => { externallyStaged = true; },
@@ -97,7 +100,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           }
           case 'list_profiles': return profiles;
           case 'save_profile': {
-            const profile = args.profile as typeof example;
+            const { profile } = args.request as { profile: typeof example };
             profiles = [...profiles.filter((item: typeof example) => item.id !== profile.id), profile];
             localStorage.setItem('rowquill.fixture.profiles', JSON.stringify(profiles));
             return profile;
@@ -183,6 +186,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'open_session': return crypto.randomUUID();
           case 'close_session': case 'release_result': case 'cancel_query': return;
           case 'session_alive': return true;
+          case 'transaction_status': return entraTransaction ? 'inTransaction' : 'idle';
           case 'ack_rows': pending.get(String(args.runId))?.(); return;
           case 'start_query': {
             const { runId, sql, mode } = args.request as { runId: string; sql: string; mode?: string };
@@ -207,7 +211,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             function next() {
               if (offset >= count) {
                 pending.delete(runId);
-                deliver({ type: 'finished', runId, status: 'succeeded', elapsedMs: 420, truncated: !!large, displayedRows: count, affectedRows: String(large ? 100000 : count), error: null, sessionClosed: false });
+                deliver({ type: 'finished', runId, status: 'succeeded', elapsedMs: 420, truncated: !!large, displayedRows: count, affectedRows: String(large ? 100000 : count), error: null, sessionClosed: false, sessionStatus: entraTransaction ? 'inTransaction' : 'idle' });
                 return;
               }
               const size = Math.min(offset === 0 ? 1 : 256, count - offset);

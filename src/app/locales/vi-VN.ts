@@ -34,6 +34,8 @@ export const viMessages: Record<string, string> = {
   'Stay signed in on this device': 'Duy trì đăng nhập trên thiết bị này',
   'Entra sign-in is kept for this app session.': 'Đăng nhập Entra được giữ trong phiên ứng dụng này.',
   'Sign in and test': 'Đăng nhập và kiểm tra', 'Sign in again': 'Đăng nhập lại',
+  'Sign in and test to save this connection.': 'Đăng nhập và kiểm tra trước khi lưu kết nối.',
+  'Commit or roll back open transactions before changing this sign-in.': 'Commit hoặc rollback các giao dịch đang mở trước khi thay đổi đăng nhập.',
   'Clear saved sign-in': 'Xóa đăng nhập đã lưu',
   'Remove connection…': 'Xóa kết nối…',
   'Remove this connection and clear its local Microsoft Entra sign-in?': 'Xóa kết nối này và thông tin đăng nhập Microsoft Entra đã lưu trên máy?',

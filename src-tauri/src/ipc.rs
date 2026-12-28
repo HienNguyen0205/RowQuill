@@ -100,17 +100,29 @@ pub(crate) fn list_profiles(
     profiles.list()
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SaveProfileRequest {
+    profile: ConnectionProfile,
+    credential: CredentialInput,
+    ssh_credential: Option<CredentialInput>,
+    entra_receipt: Option<uuid::Uuid>,
+}
+
 #[tauri::command]
 pub(crate) fn save_profile(
     window: WebviewWindow,
     entra: State<'_, crate::ipc_entra::EntraJobs>,
     profiles: State<'_, Arc<Profiles>>,
     catalog: State<'_, Catalog>,
-    profile: ConnectionProfile,
-    credential: CredentialInput,
-    ssh_credential: Option<CredentialInput>,
-    entra_receipt: Option<uuid::Uuid>,
+    request: SaveProfileRequest,
 ) -> Result<ConnectionProfile, AppError> {
+    let SaveProfileRequest {
+        profile,
+        credential,
+        ssh_credential,
+        entra_receipt,
+    } = request;
     let saved = entra.save(window.label(), entra_receipt, |login| {
         profiles.save_with_entra(
             profile,

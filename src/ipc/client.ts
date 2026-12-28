@@ -11,7 +11,7 @@ export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
 export const listProfiles = () => invoke<ConnectionProfile[]>('list_profiles');
 export const saveProfile = (profile: ConnectionProfile, credential: CredentialChange, sshCredential?: CredentialChange, entraReceipt?: string) =>
-  invoke<ConnectionProfile>('save_profile', { profile, credential, sshCredential, entraReceipt });
+  invoke<ConnectionProfile>('save_profile', { request: { profile, credential, sshCredential, entraReceipt } });
 export const testConnection = (profile: ConnectionProfile, password?: string, sshPassword?: string) =>
   invoke<ConnectionTest>('test_connection', { profile, password, sshPassword });
 export const beginEntraSignIn = (profile: ConnectionProfile, flowId: string, remember: boolean) =>

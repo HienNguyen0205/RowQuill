@@ -201,7 +201,8 @@ mod tests {
             ("200 OK", r#"{"user_code":"TEST-1234","device_code":"private-device-code","expires_in":20,"interval":1}"#),
             ("400 Bad Request", r#"{"error":"authorization_pending"}"#),
             ("200 OK", r#"{"access_token":"test-password","refresh_token":"test-refresh","expires_in":3600,"token_type":"Bearer"}"#),
-            ("400 Bad Request", r#"{"error":"invalid_grant","error_description":"test-refresh"}"#),
+            ("200 OK", r#"{"access_token":"renewed-access","refresh_token":"renewed-refresh","expires_in":3600,"token_type":"Bearer"}"#),
+            ("400 Bad Request", r#"{"error":"invalid_grant","error_description":"renewed-refresh"}"#),
         ]).await;
         let config = config();
         let device = client.begin(&config, true).await.unwrap();
@@ -211,13 +212,18 @@ mod tests {
         );
         let tokens = client.poll(&config, device, true).await.unwrap();
         assert_eq!(&*tokens.access, "test-password");
-        let error = client
+        let renewed = client
             .refresh(&config, &tokens.refresh.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(&*renewed.access, "renewed-access");
+        let error = client
+            .refresh(&config, &renewed.refresh.unwrap())
             .await
             .err()
             .unwrap();
         assert_eq!(error.code, "entra_sign_in");
-        assert!(!error.message.contains("test-refresh"));
+        assert!(!error.message.contains("renewed-refresh"));
         let requests = log.await.unwrap();
         assert!(requests[0].starts_with(&format!(
             "POST /{}/oauth2/v2.0/devicecode",
@@ -229,6 +235,7 @@ mod tests {
         );
         assert!(requests[1].contains("device_code=private-device-code"));
         assert!(requests[3].contains("refresh_token=test-refresh"));
+        assert!(requests[4].contains("refresh_token=renewed-refresh"));
         assert!(
             requests
                 .iter()

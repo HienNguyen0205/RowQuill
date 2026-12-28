@@ -4,7 +4,7 @@ use crate::{
     secrets::{CredentialStore, MemorySecrets},
     storage,
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -103,7 +103,7 @@ pub struct Profiles {
     connection: Mutex<Connection>,
     system_secrets: Arc<dyn CredentialStore>,
     session_secrets: MemorySecrets,
-    entra_access: Mutex<HashMap<String, Tokens>>,
+    entra_access: Mutex<HashMap<String, (Uuid, Tokens)>>,
     entra_refresh: tokio::sync::Mutex<()>,
 }
 
@@ -121,7 +121,16 @@ fn local_error() -> AppError {
     AppError::new("storage", "Local profile storage is unavailable.", true)
 }
 
-fn read_profile(connection: &Connection, id: &str) -> Result<Option<ConnectionProfile>, AppError> {
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileRecord {
+    #[serde(flatten)]
+    profile: ConnectionProfile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    entra_login_id: Option<Uuid>,
+}
+
+fn read_record(connection: &Connection, id: &str) -> Result<Option<ProfileRecord>, AppError> {
     let contents: Option<String> = connection
         .query_row(
             "SELECT profile_json FROM profiles WHERE id=?1",
@@ -133,6 +142,29 @@ fn read_profile(connection: &Connection, id: &str) -> Result<Option<ConnectionPr
     contents
         .map(|json| serde_json::from_str(&json).map_err(|_| local_error()))
         .transpose()
+}
+
+fn read_profile(connection: &Connection, id: &str) -> Result<Option<ConnectionProfile>, AppError> {
+    Ok(read_record(connection, id)?.map(|record| record.profile))
+}
+
+fn saved_entra(
+    connection: &Connection,
+    profile: &ConnectionProfile,
+) -> Result<(Uuid, ProfileRecord), AppError> {
+    let record = read_record(connection, &profile.id)?
+        .filter(|record| entra::same_target(&record.profile, profile))
+        .ok_or_else(entra::sign_in_required)?;
+    Ok((
+        record.entra_login_id.ok_or_else(entra::sign_in_required)?,
+        record,
+    ))
+}
+
+fn stored_refresh(login_id: Uuid, token: &str) -> Result<Zeroizing<String>, AppError> {
+    serde_json::to_string(&(login_id, token))
+        .map(Zeroizing::new)
+        .map_err(|_| local_error())
 }
 
 fn same_ssh_credential_scope(
@@ -293,18 +325,16 @@ impl Profiles {
         profile.validate()?;
         let live = || -> Result<Option<Zeroizing<String>>, AppError> {
             let database = self.connection.lock().map_err(|_| local_error())?;
-            if !read_profile(&database, &profile.id)?
-                .is_some_and(|saved| entra::same_target(&saved, profile))
-            {
-                return Err(entra::sign_in_required());
-            }
+            let (login_id, _) = saved_entra(&database, profile)?;
             Ok(self
                 .entra_access
                 .lock()
                 .map_err(|_| local_error())?
                 .get(&profile.id)
-                .filter(|entry| entry.expires > Instant::now() + Duration::from_secs(30))
-                .map(|entry| entry.access.clone()))
+                .filter(|(id, entry)| {
+                    *id == login_id && entry.expires > Instant::now() + Duration::from_secs(30)
+                })
+                .map(|(_, entry)| entry.access.clone()))
         };
         if let Some(access) = live()? {
             return Ok(Some(access));
@@ -314,38 +344,46 @@ impl Profiles {
             return Ok(Some(access));
         }
         let key = entra_key(&profile.id);
-        let refresh = {
+        let (login_id, stored) = {
             let database = self.connection.lock().map_err(|_| local_error())?;
-            if !read_profile(&database, &profile.id)?
-                .is_some_and(|saved| entra::same_target(&saved, profile))
-            {
-                return Err(entra::sign_in_required());
-            }
-            self.system_secrets
+            let (login_id, _) = saved_entra(&database, profile)?;
+            let stored = self
+                .system_secrets
                 .get(&key)?
-                .ok_or_else(entra::sign_in_required)?
+                .ok_or_else(entra::sign_in_required)?;
+            (login_id, stored)
         };
+        let (credential_id, refresh): (Uuid, String) =
+            serde_json::from_str(&stored).map_err(|_| entra::sign_in_required())?;
+        let refresh = Zeroizing::new(refresh);
+        if credential_id != login_id {
+            return Err(entra::sign_in_required());
+        }
         let renewed = entra::refresh(config, &refresh).await;
-        let database = self.connection.lock().map_err(|_| local_error())?;
+        let mut database = self.connection.lock().map_err(|_| local_error())?;
+        // Coordinate with profile updates in other Rowquill instances before rotating a credential.
+        let transaction = database
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage::sqlite_error)?;
+        let (current_id, record) = saved_entra(&transaction, profile)?;
         let mut access = self.entra_access.lock().map_err(|_| local_error())?;
-        if !read_profile(&database, &profile.id)?
-            .is_some_and(|saved| entra::same_target(&saved, profile))
-            || self.system_secrets.get(&key)?.as_ref() != Some(&refresh)
-        {
+        if current_id != login_id || self.system_secrets.get(&key)?.as_ref() != Some(&stored) {
             return Err(entra::sign_in_required());
         }
         match renewed {
             Ok(mut renewed) => {
                 if let Some(next) = renewed.refresh.take() {
-                    self.system_secrets.put(&key, Some(&next))?;
+                    self.system_secrets
+                        .put(&key, Some(&stored_refresh(login_id, &next)?))?;
                 }
+                transaction.commit().map_err(storage::sqlite_error)?;
                 let token = renewed.access.clone();
-                access.insert(profile.id.clone(), renewed);
+                access.insert(profile.id.clone(), (login_id, renewed));
                 Ok(Some(token))
             }
             Err(error) => {
                 if error.code == "entra_sign_in" {
-                    self.system_secrets.put(&key, None)?;
+                    self.clear_entra_login(transaction, record)?;
                     access.remove(&profile.id);
                 }
                 Err(error)
@@ -355,14 +393,34 @@ impl Profiles {
 
     #[cfg(any(feature = "desktop", test))]
     pub(crate) fn forget_entra(&self, id: &str) -> Result<(), AppError> {
-        let database = self.connection.lock().map_err(|_| local_error())?;
-        if !read_profile(&database, id)?.is_some_and(|profile| profile.entra.is_some()) {
-            return Err(entra::sign_in_required());
-        }
+        let mut database = self.connection.lock().map_err(|_| local_error())?;
+        let transaction = database
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage::sqlite_error)?;
+        let record = read_record(&transaction, id)?
+            .filter(|record| record.profile.entra.is_some())
+            .ok_or_else(entra::sign_in_required)?;
         let mut access = self.entra_access.lock().map_err(|_| local_error())?;
-        self.system_secrets.put(&entra_key(id), None)?;
+        self.clear_entra_login(transaction, record)?;
         access.remove(id);
         Ok(())
+    }
+
+    fn clear_entra_login(
+        &self,
+        transaction: Transaction<'_>,
+        mut record: ProfileRecord,
+    ) -> Result<(), AppError> {
+        record.entra_login_id = None;
+        let json = serde_json::to_string(&record).map_err(|_| local_error())?;
+        let id = &record.profile.id;
+        transaction
+            .execute(
+                "UPDATE profiles SET profile_json = ?1 WHERE id = ?2",
+                params![json, id],
+            )
+            .map_err(storage::sqlite_error)?;
+        self.commit_credentials(transaction, &[(&entra_key(id), CredentialChange::Forget)])
     }
 
     pub fn ssh_password_for(
@@ -424,7 +482,21 @@ impl Profiles {
         }
         let mut connection = self.connection.lock().map_err(|_| local_error())?;
         let transaction = connection.transaction().map_err(storage::sqlite_error)?;
-        let previous = read_profile(&transaction, &profile.id)?;
+        let previous = read_record(&transaction, &profile.id)?;
+        let same_target = previous
+            .as_ref()
+            .is_some_and(|saved| entra::same_target(&saved.profile, &profile));
+        if profile.entra.is_some() && login.is_none() && !same_target {
+            return Err(entra::sign_in_required());
+        }
+        let new_login_id = login.as_ref().map(|_| Uuid::new_v4());
+        let binding = new_login_id.or_else(|| {
+            previous
+                .as_ref()
+                .filter(|_| same_target)
+                .and_then(|saved| saved.entra_login_id)
+        });
+        let previous = previous.map(|record| record.profile);
         let change = if profile.engine == Engine::Sqlite || profile.entra.is_some() {
             if previous
                 .as_ref()
@@ -452,7 +524,11 @@ impl Profiles {
         } else {
             ssh_change
         };
-        let contents = serde_json::to_string(&profile).map_err(|_| local_error())?;
+        let contents = serde_json::to_string(&ProfileRecord {
+            profile: profile.clone(),
+            entra_login_id: binding,
+        })
+        .map_err(|_| local_error())?;
         transaction.execute("INSERT INTO profiles (id, label, profile_json) VALUES (?1, ?2, ?3)
             ON CONFLICT(id) DO UPDATE SET label = excluded.label, profile_json = excluded.profile_json",
             params![profile.id, profile.label, contents]).map_err(storage::sqlite_error)?;
@@ -460,13 +536,15 @@ impl Profiles {
         let enterprise_id = entra_key(&profile.id);
         let changed_target = previous
             .as_ref()
-            .is_some_and(|saved| saved.entra.is_some() && !entra::same_target(saved, &profile));
+            .is_some_and(|saved| saved.entra.is_some() && !same_target);
         let mut login = login.map(|login| login.tokens);
-        let entra_change = if let Some(tokens) = &mut login {
+        let entra_change = if let Some((login_id, tokens)) = new_login_id.zip(login.as_mut()) {
             tokens
                 .refresh
                 .take()
                 .filter(|_| cfg!(any(windows, target_os = "macos")))
+                .map(|token| stored_refresh(login_id, &token))
+                .transpose()?
                 .map_or(CredentialChange::Forget, |password| CredentialChange::Set {
                     password,
                     remember: true,
@@ -483,8 +561,8 @@ impl Profiles {
         ];
         let mut access = self.entra_access.lock().map_err(|_| local_error())?;
         self.commit_credentials(transaction, &changes)?;
-        if let Some(tokens) = login {
-            access.insert(profile.id.clone(), tokens);
+        if let Some(entry) = new_login_id.zip(login) {
+            access.insert(profile.id.clone(), entry);
         } else if changed_target {
             access.remove(&profile.id);
         }
@@ -685,15 +763,64 @@ mod entra_tests {
                 Some(login(&profile)),
             )
             .unwrap();
-        let saved = profiles.save(moved, CredentialChange::Keep).unwrap();
+        let denied = profiles
+            .save(moved.clone(), CredentialChange::Keep)
+            .unwrap_err();
+        assert_eq!(denied.code, "entra_sign_in");
+        assert_eq!(profiles.get(&profile.id).unwrap().host, profile.host);
+        let mut replacement = login(&moved);
+        replacement.tokens.refresh = None;
+        let saved = profiles
+            .save_with_entra(
+                moved,
+                CredentialChange::Keep,
+                CredentialChange::Keep,
+                Some(replacement),
+            )
+            .unwrap();
         assert!(store.get(&entra_key(&saved.id)).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn reauthentication_in_another_instance_invalidates_the_old_access_cache() {
+        let (root, store, first, profile) = setup();
+        first
+            .save_with_entra(
+                profile.clone(),
+                CredentialChange::Keep,
+                CredentialChange::Keep,
+                Some(login(&profile)),
+            )
+            .unwrap();
+        let database = root.path().join("profiles.sqlite");
+        let first_binding = read_record(&first.connection.lock().unwrap(), &profile.id)
+            .unwrap()
+            .unwrap()
+            .entra_login_id
+            .unwrap();
+        let second = Profiles::open(&database, store.clone()).unwrap();
+        let mut moved = profile.clone();
+        moved.host = "other.postgres.database.azure.com".into();
+        let mut replacement = login(&moved);
+        replacement.tokens.refresh = None;
+        let saved = second
+            .save_with_entra(
+                moved,
+                CredentialChange::Keep,
+                CredentialChange::Keep,
+                Some(replacement),
+            )
+            .unwrap();
+        let current = first.get(&saved.id).unwrap();
+        let denied = first
+            .database_secret_for(&current)
+            .await
+            .expect_err("must not reuse another instance's old access token");
+        assert_eq!(denied.code, "entra_sign_in");
+        let stale = stored_refresh(first_binding, "stale-fixture-refresh").unwrap();
+        store.put(&entra_key(&current.id), Some(&stale)).unwrap();
         assert_eq!(
-            profiles
-                .database_secret_for(&saved)
-                .await
-                .err()
-                .unwrap()
-                .code,
+            first.database_secret_for(&current).await.unwrap_err().code,
             "entra_sign_in"
         );
     }

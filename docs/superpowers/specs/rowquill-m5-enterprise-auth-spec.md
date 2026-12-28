@@ -10,7 +10,9 @@ Quản trị viên bật Entra authentication trên Flexible Server, cấp role 
 
 Rust trao đổi mã với máy chủ Microsoft qua HTTPS và dùng access token làm thông tin xác thực PostgreSQL. Kết nối trực tiếp qua cổng 5432 với chứng chỉ hệ điều hành và xác minh tên máy chủ. Access token và mã thiết bị nằm trong bộ nhớ Rust. Workspace và giao diện lưu hoặc hiển thị cấu hình công khai và mã người dùng.
 
-Windows và macOS cho phép chọn **Stay signed in on this device**. Lựa chọn này xin thêm `offline_access` và lưu refresh token trong kho xác thực hệ điều hành nếu Microsoft cấp. Lần kết nối tiếp theo làm mới token gần hết hạn. Ubuntu giữ đăng nhập cho phiên ứng dụng. **Clear saved sign-in** và **Remove connection…** dọn token lưu tại máy. Hủy dừng lượt đăng nhập hiện tại. Khi đổi tenant, ứng dụng, máy chủ, database hoặc role, lưu cấu hình sẽ bỏ thông tin xác thực của đích cũ.
+Windows và macOS cho phép chọn **Stay signed in on this device**. Lựa chọn này xin thêm `offline_access` và lưu refresh token trong kho xác thực hệ điều hành nếu Microsoft cấp. Lần kết nối tiếp theo làm mới token gần hết hạn. Ubuntu giữ đăng nhập cho phiên ứng dụng. Mỗi lượt đăng nhập được gắn với đích đã xác minh. Các bản Rowquill cùng mở một workspace chỉ đọc token khớp lượt đăng nhập hiện tại.
+
+**Clear saved sign-in** và **Remove connection…** dọn token lưu tại máy. Hủy bỏ lượt đăng nhập hiện tại. Thay đổi tenant, ứng dụng, máy chủ, database hoặc role yêu cầu xác minh trước khi lưu. Khi có giao dịch đang mở, người dùng commit hoặc rollback trước khi thay phiên đăng nhập, xóa xác thực hoặc xóa kết nối.
 
 ## Ma trận kiểm thử
 

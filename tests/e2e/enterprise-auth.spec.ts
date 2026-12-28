@@ -15,6 +15,7 @@ test('signs in with Entra from the keyboard, cancels once and saves a verified c
   await dialog.getByLabel('User', { exact: true }).fill('reader@example.com');
   await dialog.getByLabel('Tenant ID').fill('ddddd9a8-715b-461a-b010-9cfeec4abea9');
   await dialog.getByLabel('Application ID').fill('444449a8-715b-461a-b010-9cfeec4abea9');
+  await expect(dialog.getByRole('button', { name: 'Save connection' })).toBeDisabled();
   const signIn = dialog.getByRole('button', { name: 'Sign in and test' });
   await signIn.press('Enter');
   const browser = dialog.getByRole('button', { name: 'Open Microsoft sign-in' });
@@ -40,4 +41,21 @@ test('signs in with Entra from the keyboard, cancels once and saves a verified c
   await edit.getByRole('button', { name: 'Remove connection…' }).press('Enter');
   await expect(edit).toHaveCount(0);
   await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toHaveCount(0);
+});
+
+test('keeps a live PostgreSQL transaction when clearing an Entra sign-in', async ({ page }) => {
+  await mountFixture(page, { entraTransaction: true });
+  const connection = page.getByRole('treeitem', { name: 'Local PostgreSQL' });
+  await connection.press('Enter');
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('BEGIN;');
+  await page.keyboard.press('Control+Enter');
+  await expect(page.getByText('In transaction', { exact: true }).first()).toBeVisible();
+  await connection.press('Shift+F10');
+  await page.getByRole('button', { name: 'Edit connection' }).press('Enter');
+  const edit = page.getByRole('dialog', { name: 'Edit connection' });
+  await edit.getByRole('button', { name: 'Clear saved sign-in' }).press('Enter');
+  await expect(edit.getByRole('alert')).toContainText('Commit or roll back open transactions');
+  await expect(page.getByText('Saved Microsoft Entra sign-in cleared.')).toHaveCount(0);
 });

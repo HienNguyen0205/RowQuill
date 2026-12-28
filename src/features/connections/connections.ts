@@ -36,6 +36,14 @@ export function connectionRequiresReconnect(previous: ConnectionProfile, next: C
     (previous.tls.mode === 'verifyFull' && next.tls.mode === 'verifyFull' && previous.tls.caPem !== next.tls.caPem);
 }
 
+export function sameEntraTarget(previous: ConnectionProfile | null, next: ConnectionProfile) {
+  if (!previous?.entra || !next.entra || previous.id !== next.id) return false;
+  const same = (left: string, right: string) => left.trim().toLowerCase() === right.trim().toLowerCase();
+  return same(previous.host, next.host) && previous.port === next.port
+    && previous.database === next.database && previous.user === next.user
+    && same(previous.entra.tenantId, next.entra.tenantId) && same(previous.entra.clientId, next.entra.clientId);
+}
+
 export function sameSshCredentialScope(left?: SshConfig | null, right?: SshConfig | null) {
   if (!left || !right) return !left && !right;
   return left.host.trim() === right.host.trim() && left.port === right.port && left.user.trim() === right.user.trim() &&
