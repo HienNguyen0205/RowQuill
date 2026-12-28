@@ -66,6 +66,9 @@ expect_workspace() {
     sleep 0.25
   done
   printf 'Expected workspace %s, observed %s\n' "$expected" "$actual" >&2
+  if [[ -f "$root/workspace.sqlite" ]]; then
+    sqlite3 -readonly "$root/workspace.sqlite" 'PRAGMA user_version; SELECT count(*) FROM workspace;' >&2
+  fi
   return 1
 }
 

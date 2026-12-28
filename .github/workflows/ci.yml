@@ -74,7 +74,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev xvfb xauth xdotool sqlite3
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev xvfb xauth xdotool sqlite3 dbus at-spi2-core
       - run: npm ci
       - run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib --test operations --test workspace --test engines --test cross_source --test enterprise_auth
       - name: Test the macOS Keychain credential lifecycle
@@ -104,7 +104,7 @@ jobs:
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: '1'
         run: |
-          xvfb-run -a -s '-screen 0 1600x1000x24' bash tests/fixtures/desktop/smoke-installed.sh "$RUNNER_TEMP"/rowquill-bundle/*.deb
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash tests/fixtures/desktop/smoke-installed.sh "$RUNNER_TEMP"/rowquill-bundle/*.deb
       - name: Open and exercise the macOS app bundle in WKWebView
         if: runner.os == 'macOS'
         timeout-minutes: 4

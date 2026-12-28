@@ -6,7 +6,7 @@ edition = "2024"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:open", "dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog"]
+desktop = ["dep:open", "dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:webkit2gtk"]
 
 [[bin]]
 name = "rowquill"
@@ -50,3 +50,6 @@ windows-native-keyring-store = { version = "1.1", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
 keyring-core = "1.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "3.1", optional = true, features = ["v2_2"] }

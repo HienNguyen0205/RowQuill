@@ -45,7 +45,19 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let data = match std::env::var_os("ROWQUILL_ACCEPTANCE_WORKSPACE") {
+            let acceptance = std::env::var_os("ROWQUILL_ACCEPTANCE_WORKSPACE");
+            #[cfg(target_os = "linux")]
+            if acceptance.is_some()
+                && let Some(window) = app.get_webview_window("main")
+            {
+                use webkit2gtk::{SettingsExt, WebViewExt};
+                window.with_webview(|webview| {
+                    if let Some(settings) = webview.inner().settings() {
+                        settings.set_enable_write_console_messages_to_stdout(true);
+                    }
+                })?;
+            }
+            let data = match acceptance {
                 Some(path) => {
                     let path = std::path::PathBuf::from(path);
                     if !path.is_absolute() || !path.is_dir() {
