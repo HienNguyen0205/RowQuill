@@ -207,7 +207,7 @@ async fn marks_an_oversized_value_without_turning_it_into_null() {
         "Left",
         "
         CREATE TABLE items(key INTEGER, payload BLOB);
-        INSERT INTO items VALUES (1,zeroblob(80000));",
+        INSERT INTO items VALUES (1,zeroblob(40000));",
     );
     let right = sqlite(
         &dir.path().join("right.sqlite"),
@@ -324,6 +324,22 @@ async fn postgres_and_sqlite_join_and_postgres_denies_a_column_on_either_side() 
         assert!(error.message.starts_with(side), "{error:?}");
         assert!(error.message.contains("permission denied"), "{error:?}");
     }
+    let observer = connect(&profile, password).await.unwrap();
+    let relation_name = format!("\"{schema}\".\"items\"");
+    let lock_waiter = || async {
+        observer
+            .client
+            .query_one(
+                r#"
+            SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+                AND pid <> pg_backend_pid() AND strpos(query, $1) > 0)
+        "#,
+                &[&relation_name],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    };
     db.client
         .batch_execute(&format!(
             "BEGIN; LOCK TABLE {schema}.items IN ACCESS EXCLUSIVE MODE;"
@@ -331,11 +347,25 @@ async fn postgres_and_sqlite_join_and_postgres_denies_a_column_on_either_side() 
         .await
         .unwrap();
     let interrupt = JoinCancellation::default();
-    let (stopped, ()) = tokio::join!(execute(full, source(&sqlite), &interrupt, None), async {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        interrupt.cancel();
-    });
+    let (stopped, observed) =
+        tokio::join!(execute(full, source(&sqlite), &interrupt, None), async {
+            let observed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !lock_waiter().await {
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                }
+            })
+            .await;
+            interrupt.cancel();
+            observed
+        });
     assert_eq!(stopped.err().unwrap().code, "join_cancelled");
+    observed.expect("join reader must reach a real server-side lock wait");
+    let released = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while lock_waiter().await {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await;
     db.client.batch_execute("ROLLBACK;").await.unwrap();
     db.client
         .batch_execute(&format!(
@@ -343,6 +373,7 @@ async fn postgres_and_sqlite_join_and_postgres_denies_a_column_on_either_side() 
         ))
         .await
         .unwrap();
+    released.expect("cancel must clear the server reader while the lock remains held");
 }
 
 #[tokio::test]
@@ -438,6 +469,31 @@ async fn postgres_and_mysql_preserve_integer_and_text_semantics() {
                 .iter()
                 .all(|row| row[0].as_deref() == Some("9007199254740993"))
         );
+    }
+    if let Ok(restricted_password) = std::env::var("ROWQUILL_TEST_MYSQL_RESTRICTED_PASSWORD") {
+        let restricted_profile = ConnectionProfile {
+            user: "rq_join_read".into(),
+            ..mysql.clone()
+        };
+        let restricted = Source {
+            profile: &restricted_profile,
+            input: &right,
+            credentials: ConnectCredentials {
+                database: Some(&restricted_password),
+                ..Default::default()
+            },
+        };
+        let full = Source {
+            profile: &pg,
+            input: &left,
+            credentials: left_credentials,
+        };
+        let cancel = JoinCancellation::default();
+        for (left, right, side) in [(restricted, full, "Left"), (full, restricted, "Right")] {
+            let error = preview(left, right, &cancel).await.err().unwrap();
+            assert_eq!(error.code, "data_table", "{error:?}");
+            assert!(error.message.starts_with(side), "{error:?}");
+        }
     }
     mysql_db
         .query_drop(format!("DROP TABLE {item}"))

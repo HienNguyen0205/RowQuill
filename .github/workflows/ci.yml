@@ -105,6 +105,7 @@ jobs:
   postgres:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         postgres: [16, 17, 18]
     steps:
@@ -127,7 +128,14 @@ jobs:
         run: bash tests/fixtures/mysql/start-ci.sh
       - name: Test cross-source joins with PostgreSQL, MySQL and SQLite
         shell: bash
-        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cross_source -- --ignored 2>&1 | tee -a postgres-tests.log
+        env:
+          ROWQUILL_TEST_MYSQL_RESTRICTED_PASSWORD: rowquill-join-fixture
+        run: |
+          docker exec -e MYSQL_PWD=rowquill-ci-root rowquill-mysql mysql --user=root -e "
+            CREATE USER 'rq_join_read'@'%' IDENTIFIED BY '$ROWQUILL_TEST_MYSQL_RESTRICTED_PASSWORD';
+            CREATE TABLE rowquill.rq_join_visible (key_id BIGINT);
+            GRANT SELECT ON rowquill.rq_join_visible TO 'rq_join_read'@'%';"
+          cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cross_source -- --ignored 2>&1 | tee -a postgres-tests.log
       - name: Stop MySQL fixture
         if: always()
         run: docker rm -f rowquill-mysql || true

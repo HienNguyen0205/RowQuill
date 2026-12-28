@@ -11,7 +11,7 @@ use crate::{
     error::AppError,
     export::{ExportReport, write_row},
     postgres::{
-        connection::{ConnectCredentials, connect_with_credentials},
+        connection::{ConnectCredentials, PgConnection, connect_with_credentials},
         table::table_error,
     },
     profiles::{ConnectionProfile, Engine},
@@ -131,6 +131,21 @@ trait Sink: Send + 'static {
     }
 }
 
+struct CancelPgRead(Option<Arc<PgConnection>>);
+
+impl Drop for CancelPgRead {
+    fn drop(&mut self) {
+        // Keep the dedicated connection alive until its server-side cancel request is sent.
+        if let Some(connection) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(2), connection.cancel()).await;
+            });
+        }
+    }
+}
+
 async fn scan<T: Sink>(
     profile: &ConnectionProfile,
     credentials: ConnectCredentials<'_>,
@@ -149,10 +164,16 @@ async fn scan_controlled<T: Sink>(
 ) -> Result<T, AppError> {
     match profile.engine {
         Engine::Postgres => {
-            let connection = connect_with_credentials(profile, credentials).await?;
+            let connection = Arc::new(connect_with_credentials(profile, credentials).await?);
+            let mut cancellation = CancelPgRead(stop.as_ref().map(|_| connection.clone()));
+            let setup = if stop.is_some() {
+                "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'; SET LOCAL statement_timeout = '24s'"
+            } else {
+                "BEGIN READ ONLY"
+            };
             connection
                 .client
-                .batch_execute("BEGIN READ ONLY")
+                .batch_execute(setup)
                 .await
                 .map_err(table_error)?;
             let stream = connection
@@ -169,13 +190,21 @@ async fn scan_controlled<T: Sink>(
                             .collect(),
                     )?;
                     if sink.complete() {
-                        break;
+                        return Ok(sink);
                     }
                 }
             }
+            cancellation.0.take();
         }
         Engine::Mysql => {
             let mut conn = mysql::connect_profile(profile, credentials.database).await?;
+            if stop.is_some() {
+                conn.query_drop(
+                    "SET SESSION max_execution_time = 24000, SESSION lock_wait_timeout = 4",
+                )
+                .await
+                .map_err(|error| mysql::query_error(&error))?;
+            }
             conn.query_drop("START TRANSACTION READ ONLY")
                 .await
                 .map_err(|error| mysql::query_error(&error))?;

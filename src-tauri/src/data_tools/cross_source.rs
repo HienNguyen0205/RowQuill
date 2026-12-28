@@ -156,9 +156,17 @@ fn domain(engine: Engine, data_type: &str) -> Option<Domain> {
     let name = data_type.to_ascii_lowercase();
     let base = name.split_once('(').map_or(name.as_str(), |(base, _)| base);
     match engine {
-        Engine::Postgres => match base {
+        Engine::Postgres => match name.as_str() {
             "smallint" | "integer" | "bigint" => Some(Domain::Integer),
             "text" | "character varying" => Some(Domain::Text),
+            sized
+                if sized
+                    .strip_prefix("character varying(")
+                    .and_then(|width| width.strip_suffix(')'))
+                    .is_some_and(|width| width.parse::<u32>().is_ok()) =>
+            {
+                Some(Domain::Text)
+            }
             _ => None,
         },
         Engine::Mysql => match base.split_ascii_whitespace().next()? {
@@ -381,7 +389,12 @@ impl Sink for InputRows {
         let large = row.first().and_then(|cell| cell.value.as_deref()) == Some("1");
         row.remove(0);
         let next = self.bytes + size_of::<Vec<Cell>>() + row_bytes(row.iter());
-        if large || next > DATA_BYTES {
+        let decoded_value_too_large = row.iter().any(|cell| {
+            cell.value
+                .as_ref()
+                .is_some_and(|value| value.len() > CELL_BYTES)
+        });
+        if large || decoded_value_too_large || next > DATA_BYTES {
             self.read.byte_limited = true;
         } else {
             self.bytes = next;
@@ -540,4 +553,15 @@ fn combine(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Domain, Engine, domain};
+
+    #[test]
+    fn postgres_varchar_arrays_are_not_scalar_keys() {
+        assert!(domain(Engine::Postgres, "character varying(12)") == Some(Domain::Text));
+        assert!(domain(Engine::Postgres, "character varying(12)[]").is_none());
+    }
 }
