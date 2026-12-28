@@ -40,6 +40,16 @@ async fn owner_can_step_read_variables_continue_and_stop_in_a_rolled_back_sessio
     let schema = format!("rq_dbg_{suffix}");
     let owner = format!("rq_own_{suffix}");
     let guest = format!("rq_guest_{suffix}");
+    let api_schema: String = observer
+        .client
+        .query_one(
+            "SELECT pg_catalog.quote_ident(n.nspname) FROM pg_catalog.pg_extension e
+         JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pldbgapi'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
     observer
         .client
         .batch_execute(&format!(
@@ -48,6 +58,8 @@ async fn owner_can_step_read_variables_continue_and_stop_in_a_rolled_back_sessio
         CREATE ROLE {guest} LOGIN;
         CREATE SCHEMA {schema} AUTHORIZATION {owner};
         GRANT USAGE ON SCHEMA {schema} TO {guest};
+        GRANT USAGE ON SCHEMA {api_schema} TO {owner};
+        GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {api_schema} TO {owner};
         SET ROLE {owner};
         CREATE TABLE {schema}.effects(v integer);
         CREATE PROCEDURE {schema}."Add value"(n integer) LANGUAGE plpgsql AS $body$
@@ -56,6 +68,9 @@ BEGIN
   total := n + 1;
   INSERT INTO {schema}.effects VALUES (total);
   total := total + 2;
+  IF n < 0 THEN
+    PERFORM pg_catalog.pg_sleep(30);
+  END IF;
 END;
 $body$;
         RESET ROLE;
@@ -88,11 +103,27 @@ $body$;
         prepared.preview.source.lines().nth(4).unwrap().trim_start(),
         format!("INSERT INTO {schema}.effects VALUES (total);")
     );
-    let request = || RunRequest {
-        arguments: vec![Some("7".into())],
-        breakpoints: vec![5],
-    };
-    for should_stop in [false, true] {
+    #[derive(PartialEq, Eq)]
+    enum Scenario {
+        Finish,
+        StopPaused,
+        StopRunning,
+        #[cfg(not(windows))]
+        LoseController,
+    }
+    for scenario in [
+        Scenario::Finish,
+        Scenario::StopPaused,
+        Scenario::StopRunning,
+        // The Windows distribution's debugger can get stuck in its socket error handler.
+        #[cfg(not(windows))]
+        Scenario::LoseController,
+    ] {
+        let stop_running = scenario == Scenario::StopRunning;
+        let request = RunRequest {
+            arguments: vec![Some(if stop_running { "-1" } else { "7" }.into())],
+            breakpoints: if stop_running { vec![] } else { vec![5] },
+        };
         let (tx, rx) = mpsc::channel(4);
         let (stop, cancelled) = watch::channel(false);
         let (events, mut updates) = mpsc::unbounded_channel();
@@ -101,7 +132,7 @@ $body$;
                 &profile,
                 credentials,
                 &prepared,
-                request(),
+                request,
                 Controls {
                     commands: rx,
                     cancelled,
@@ -110,19 +141,45 @@ $body$;
                     let _ = events.send(event);
                 },
             )
-            .await
-            .expect("debug session ends cleanly");
+            .await;
             drop(events);
             end
         };
         let (end, ()) = tokio::join!(execution, async {
             let (line, _) = paused(&mut updates).await;
             assert_eq!(line, 4);
-            if should_stop {
+            if scenario == Scenario::StopPaused {
                 stop.send(true).unwrap();
                 return;
             }
+            #[cfg(not(windows))]
+            if scenario == Scenario::LoseController {
+                let closed = observer.client.query_one(
+                    "SELECT pg_catalog.pg_terminate_backend(pid, 1000) FROM pg_catalog.pg_stat_activity
+                     WHERE usename=$1 AND application_name='Rowquill debug controller'",
+                    &[&owner],
+                ).await.unwrap().get::<_, bool>(0);
+                assert!(closed, "fixture controller disconnected");
+                return;
+            }
             tx.send(Action::Continue).await.unwrap();
+            if stop_running {
+                timeout(Duration::from_secs(5), async {
+                    loop {
+                        let sleeping = observer.client.query_one(
+                            "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity
+                             WHERE usename=$1 AND application_name LIKE 'Rowquill debug target %' AND wait_event = 'PgSleep')",
+                            &[&owner],
+                        ).await.unwrap().get::<_, bool>(0);
+                        if sleeping {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                }).await.expect("target entered the long-running statement");
+                stop.send(true).unwrap();
+                return;
+            }
             let (line, variables) = paused(&mut updates).await;
             assert_eq!(line, 5);
             assert!(
@@ -133,14 +190,14 @@ $body$;
             assert_eq!(paused(&mut updates).await.0, 6);
             tx.send(Action::Continue).await.unwrap();
         });
-        assert_eq!(
-            end,
-            if should_stop {
-                DebugEnd::Stopped
-            } else {
-                DebugEnd::Finished
+        match scenario {
+            Scenario::Finish => assert_eq!(end.unwrap(), DebugEnd::Finished),
+            Scenario::StopPaused | Scenario::StopRunning => {
+                assert_eq!(end.unwrap(), DebugEnd::Stopped);
             }
-        );
+            #[cfg(not(windows))]
+            Scenario::LoseController => assert_eq!(end.unwrap_err().code, "debug_connection"),
+        }
         let count: i64 = observer
             .client
             .query_one(&format!("SELECT count(*) FROM {schema}.effects"), &[])
@@ -148,8 +205,15 @@ $body$;
             .unwrap()
             .get(0);
         assert_eq!(count, 0, "fixture execution must roll back");
-        let leaked = observer.client.query_one("SELECT count(*) FROM pg_stat_activity WHERE usename=$1 AND application_name LIKE 'Rowquill debug%'", &[&owner]).await.unwrap().get::<_, i64>(0);
-        assert_eq!(leaked, 0, "owned debugger sessions must close");
+        timeout(Duration::from_secs(3), async {
+            loop {
+                let leaked = observer.client.query_one("SELECT count(*) FROM pg_stat_activity WHERE usename=$1 AND application_name LIKE 'Rowquill debug%'", &[&owner]).await.unwrap().get::<_, i64>(0);
+                if leaked == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.expect("owned debugger sessions must close");
     }
     profile.user = guest.clone();
     assert_eq!(
@@ -163,7 +227,7 @@ $body$;
     observer
         .client
         .batch_execute(&format!(
-            "DROP SCHEMA {schema} CASCADE; DROP ROLE {guest}; DROP ROLE {owner};"
+            "DROP SCHEMA {schema} CASCADE; DROP OWNED BY {owner}; DROP ROLE {guest}; DROP ROLE {owner};"
         ))
         .await
         .unwrap();

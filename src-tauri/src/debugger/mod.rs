@@ -158,10 +158,15 @@ pub async fn inspect(
 struct TargetIdentity {
     pid: i32,
     tag: String,
+    server: String,
 }
 
 const TARGET_MATCH: &str = "pid = $1 AND application_name = $2 AND
     datname = pg_catalog.current_database() AND usename = CURRENT_USER AND backend_type = 'client backend'";
+
+const SERVER_ID: &str =
+    "pg_catalog.concat_ws('/', pg_catalog.inet_server_addr(), pg_catalog.inet_server_port(),
+    EXTRACT(EPOCH FROM pg_catalog.pg_postmaster_start_time()))";
 
 struct Pair {
     target: PgConnection,
@@ -180,10 +185,12 @@ impl Pair {
             connect_with_credentials(profile, credentials)
         )?;
         let tag = format!("Rowquill debug target {}", uuid::Uuid::new_v4());
-        let pid = target.client.query_one(
-            "SELECT pg_catalog.pg_backend_pid() WHERE pg_catalog.set_config('application_name', $1, false) = $1",
+        let row = target.client.query_one(
+            &format!("SELECT pg_catalog.pg_backend_pid(), {SERVER_ID} WHERE pg_catalog.set_config('application_name', $1, false) = $1"),
             &[&tag],
-        ).await.map_err(server_error)?.get(0);
+        ).await.map_err(server_error)?;
+        let pid: i32 = row.get(0);
+        let server: String = row.get(1);
         proxy
             .client
             // The extension looks up its own composite types with unqualified names.
@@ -197,9 +204,9 @@ impl Pair {
             .client
             .query_one(
                 &format!(
-                    "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE {TARGET_MATCH})"
+                    "SELECT {SERVER_ID} = $3 AND EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE {TARGET_MATCH})"
                 ),
-                &[&pid, &tag],
+                &[&pid, &tag, &server],
             )
             .await
             .map_err(server_error)?
@@ -230,7 +237,7 @@ impl Pair {
         Ok(Self {
             target,
             proxy,
-            identity: TargetIdentity { pid, tag },
+            identity: TargetIdentity { pid, tag, server },
         })
     }
 
@@ -260,6 +267,24 @@ impl Pair {
             )
             .await
             .map_err(server_error)
+    }
+}
+
+async fn paused_action(
+    commands: &mut mpsc::Receiver<Action>,
+    proxy: &PgConnection,
+) -> Result<Action, AppError> {
+    loop {
+        if proxy.client.is_closed() {
+            return Err(issue(
+                "debug_connection",
+                "The PostgreSQL debugger connection closed.",
+            ));
+        }
+        tokio::select! {
+            command = commands.recv() => return command.ok_or_else(cancelled),
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
     }
 }
 
@@ -485,7 +510,7 @@ async fn drive(
                 PAUSE_TIMEOUT,
                 &mut controls.cancelled,
                 execution.as_mut(),
-                async { controls.commands.recv().await.ok_or_else(cancelled) },
+                paused_action(&mut controls.commands, &pair.proxy),
             )
             .await?
             {
@@ -593,8 +618,13 @@ async fn shutdown(
     timeout(Duration::from_secs(6), async {
         let control = connect_with_credentials(profile, credentials).await?;
         let closed: bool = control.client.query_one(
-            &format!("SELECT COALESCE((SELECT pg_catalog.pg_terminate_backend(pid, 2000) FROM pg_catalog.pg_stat_activity WHERE {TARGET_MATCH}), true)"),
-            &[&identity.pid, &identity.tag],
+            &format!("SELECT CASE
+                WHEN {SERVER_ID} <> $3 THEN false
+                WHEN NOT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE pid = $1) THEN true
+                ELSE COALESCE((SELECT pg_catalog.pg_terminate_backend(pid, 2000)
+                    FROM pg_catalog.pg_stat_activity WHERE {TARGET_MATCH}), false)
+            END"),
+            &[&identity.pid, &identity.tag, &identity.server],
         ).await.map_err(server_error)?.get(0);
         if closed { Ok(()) } else { Err(timed_out()) }
     }).await.unwrap_or_else(|_| Err(timed_out())).map_err(|_| issue(

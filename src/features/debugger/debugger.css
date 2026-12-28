@@ -23,6 +23,7 @@ dialog.plpgsql-dialog { width: min(calc(100vw - 36px), 1130px); max-width: none;
 .debug-line code { padding: 0 10px; white-space: pre; font: inherit; }
 .debug-gutter { border: 0; padding: 0 7px; display: flex; justify-content: end; gap: 5px; align-items: center; color: var(--muted); background: var(--panel); font: inherit; }
 .debug-gutter.marked { color: var(--danger); }
+.debug-gutter[aria-disabled="true"] { cursor: default; }
 .debug-gutter:hover, .debug-gutter:focus-visible { background: var(--hover); }
 .debug-locals { border-inline-start: 1px solid var(--line); }
 .debug-variables table { width: 100%; border-collapse: collapse; text-align: left; }

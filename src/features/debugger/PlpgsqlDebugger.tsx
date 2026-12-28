@@ -111,6 +111,7 @@ export function PlpgsqlDebugger({ object, workspaceId, onClose }: {
   }
 
   function toggle(line: number) {
+    if (working || waiting || closing) return;
     if (breakpoints.length >= 32 && !breakpoints.includes(line)) {
       setError(t('Choose up to 32 breakpoint lines.')); return;
     }
@@ -207,7 +208,7 @@ export function PlpgsqlDebugger({ object, workspaceId, onClose }: {
               const line = index + 1;
               const selected = breakpoints.includes(line);
               return <div data-line={line} className={snapshot?.line === line ? 'debug-line current' : 'debug-line'} key={line}>
-                <button type="button" className={selected ? 'debug-gutter marked' : 'debug-gutter'} disabled={working || waiting || closing}
+                <button type="button" className={selected ? 'debug-gutter marked' : 'debug-gutter'} aria-disabled={working || waiting || closing}
                   aria-current={snapshot?.line === line ? 'true' : undefined} aria-pressed={selected}
                   aria-label={t(selected ? 'Remove breakpoint at line {line}' : 'Set breakpoint at line {line}').replace('{line}', String(line))}
                   tabIndex={line === focusLine ? 0 : -1} onFocus={() => setFocusLine(line)}

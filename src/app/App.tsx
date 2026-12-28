@@ -136,7 +136,10 @@ export function App() {
       if (tableEdits.current.size && !window.confirm('Close Rowquill and discard unapplied table changes?')) { event.preventDefault(); return; }
       window.clearTimeout(workspaceTimer.current);
       try {
-        if (debuggerWorkspace.current) await ipc.closePlpgsqlDebugger(debuggerWorkspace.current);
+        if (debuggerWorkspace.current) {
+          try { await ipc.closePlpgsqlDebugger(debuggerWorkspace.current); }
+          finally { setDebuggerPanel(undefined); }
+        }
         if (canPersist.current && latestSnapshot.current) await writeWorkspace.current(latestSnapshot.current);
         if (currentSettings.current !== emptySettings) await writeSettings.current(currentSettings.current);
       }

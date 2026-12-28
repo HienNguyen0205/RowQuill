@@ -36,6 +36,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     };
     let externallyStaged = false;
     let activityUnavailable = false;
+    let debuggerCloseUnavailable = false;
     const sqlite = { ...example, id: '7d4fa964-b519-4cc2-9c7d-caf8dd2391e1', label: 'Local SQLite', engine: 'sqlite', database: 'main' };
     const azure = { ...example, host: 'qa.postgres.database.azure.com', user: 'reader@example.com', entra: {
       tenantId: 'ddddd9a8-715b-461a-b010-9cfeec4abea9', clientId: '444449a8-715b-461a-b010-9cfeec4abea9',
@@ -44,7 +45,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
     host.__rowquillFixture = { exports, invocations, stageGitFile: () => { externallyStaged = true; },
-      failActivity: () => { activityUnavailable = true; }, close: () => {
+      failActivity: () => { activityUnavailable = true; }, failDebuggerClose: () => { debuggerCloseUnavailable = true; }, close: () => {
       const id = events.get('tauri://close-requested');
       return id === undefined ? undefined : callbacks.get(id)?.({ event: 'tauri://close-requested', id, payload: null });
     } };
@@ -70,11 +71,19 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           }
           case 'act_plpgsql_debugger': {
             const deliver = debugRuns.get(String(args.runId));
+            if ((args.action as { kind: string }).kind === 'toggleBreakpoint') {
+              await new Promise(resolve => setTimeout(resolve, 150));
+              deliver?.({ type: 'paused', line: 5, variables: debugVariables, variablesLimited: false, breakpoints: [] });
+              return;
+            }
             deliver?.({ type: 'paused', line: 6, variables: debugVariables, variablesLimited: false, breakpoints: [5] });
             return;
           }
           case 'stop_plpgsql_debugger': debugRuns.get(String(args.runId))?.({ type: 'stopped' }); return;
-          case 'close_plpgsql_debugger': debugRuns.clear(); return;
+          case 'close_plpgsql_debugger':
+            debugRuns.clear();
+            if (debuggerCloseUnavailable) throw new Error('Debugger transaction closure could not be confirmed.');
+            return;
           case 'begin_entra_sign_in': return { userCode: 'ABCD-1234', expiresIn: 900 };
           case 'finish_entra_sign_in': return new Promise((finish, reject) => {
             entraFlows.set(String(args.flowId), { finish, cancel: () => reject(new Error('Sign-in cancelled.')) });
