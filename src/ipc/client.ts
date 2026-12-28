@@ -5,14 +5,22 @@ import type { EditBatch, EditReport, ExplainMode, ExplainPlan, QueryMode, Sessio
 import type { CompletionItem, CompletionRequest, Engine, GitLayer, GitPatch, GitSelection, GitSnapshot, ObjectDetails, ProductivitySettings, ServerActivity, SqlInspection, SqlRename } from './contracts';
 import type { DataDiff, ImportMapping, ImportPreview, ImportReport, SchemaDiff, SchemaSnapshot } from './contracts';
 import type { JoinPreview, JoinRequest, JoinResult } from './contracts';
+import type { EntraPrompt, EntraResult } from './contracts';
 
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
 export const listProfiles = () => invoke<ConnectionProfile[]>('list_profiles');
-export const saveProfile = (profile: ConnectionProfile, credential: CredentialChange, sshCredential?: CredentialChange) =>
-  invoke<ConnectionProfile>('save_profile', { profile, credential, sshCredential });
+export const saveProfile = (profile: ConnectionProfile, credential: CredentialChange, sshCredential?: CredentialChange, entraReceipt?: string) =>
+  invoke<ConnectionProfile>('save_profile', { profile, credential, sshCredential, entraReceipt });
 export const testConnection = (profile: ConnectionProfile, password?: string, sshPassword?: string) =>
   invoke<ConnectionTest>('test_connection', { profile, password, sshPassword });
+export const beginEntraSignIn = (profile: ConnectionProfile, flowId: string, remember: boolean) =>
+  invoke<EntraPrompt>('begin_entra_sign_in', { profile, flowId, remember });
+export const finishEntraSignIn = (flowId: string) => invoke<EntraResult>('finish_entra_sign_in', { flowId });
+export const openEntraVerification = (flowId: string) => invoke<void>('open_entra_verification', { flowId });
+export const cancelEntraSignIn = (flowId: string) => invoke<void>('cancel_entra_sign_in', { flowId });
+export const forgetEntraSignIn = (connectionId: string) => invoke<void>('forget_entra_sign_in', { connectionId });
+export const removeEntraConnection = (connectionId: string) => invoke<void>('remove_entra_connection', { connectionId });
 export const openCaFile = () => invoke<string | null>('open_ca_file');
 export const chooseSshFile = (privateKey: boolean) => invoke<string | null>('choose_ssh_file', { privateKey });
 export const listChildren = (parent: ObjectRef, refresh = false) => invoke<CatalogPage>('list_children', { parent, refresh });

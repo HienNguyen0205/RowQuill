@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod data_tools;
 pub mod driver;
+mod entra;
 pub mod error;
 pub mod export;
 pub mod git_workspace;
@@ -23,6 +24,8 @@ mod ipc;
 #[cfg(feature = "desktop")]
 mod ipc_cross_source;
 #[cfg(feature = "desktop")]
+mod ipc_entra;
+#[cfg(feature = "desktop")]
 mod ipc_operations;
 #[cfg(feature = "desktop")]
 mod ipc_tools;
@@ -31,6 +34,10 @@ mod ipc_tools;
 pub fn run() {
     use std::sync::Arc;
     use tauri::Manager;
+
+    // Tauri shares reqwest with the Entra client on desktop.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -65,6 +72,7 @@ pub fn run() {
             app.manage(ipc_tools::ImportDraft::default());
             app.manage(ipc_operations::GitSelection::default());
             app.manage(ipc_cross_source::CrossSourceJobs::default());
+            app.manage(ipc_entra::EntraJobs::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -72,6 +80,12 @@ pub fn run() {
             ipc::list_profiles,
             ipc::save_profile,
             ipc::test_connection,
+            ipc_entra::begin_entra_sign_in,
+            ipc_entra::finish_entra_sign_in,
+            ipc_entra::open_entra_verification,
+            ipc_entra::cancel_entra_sign_in,
+            ipc_entra::forget_entra_sign_in,
+            ipc_entra::remove_entra_connection,
             ipc::open_ca_file,
             ipc::choose_ssh_file,
             ipc::choose_sqlite_file,

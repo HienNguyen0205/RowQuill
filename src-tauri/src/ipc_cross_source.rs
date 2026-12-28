@@ -113,12 +113,13 @@ struct SavedInput {
 }
 
 impl SavedInput {
-    fn resolve(profiles: &Profiles, input: Input, side: &str) -> Result<Self, AppError> {
+    async fn resolve(profiles: &Profiles, input: Input, side: &str) -> Result<Self, AppError> {
         let profile = profiles
             .get(&input.object.connection_id)
             .map_err(|error| cross_source::source_error(side, &input.object.database, error))?;
         let password = profiles
-            .password_for(&profile)
+            .database_secret_for(&profile)
+            .await
             .map_err(|error| cross_source::source_error(side, &profile.label, error))?;
         let ssh = profiles
             .ssh_password_for(&profile)
@@ -150,8 +151,8 @@ pub(crate) async fn preview_cross_source(
     request: JoinRequest,
 ) -> Result<Preview, AppError> {
     let job = jobs.begin(window.label(), &job_id, &results)?;
-    let left = SavedInput::resolve(&profiles, request.left, "Left")?;
-    let right = SavedInput::resolve(&profiles, request.right, "Right")?;
+    let left = SavedInput::resolve(&profiles, request.left, "Left").await?;
+    let right = SavedInput::resolve(&profiles, request.right, "Right").await?;
     cross_source::preview(left.source(), right.source(), &job.cancel).await
 }
 
@@ -166,8 +167,8 @@ pub(crate) async fn run_cross_source(
     columns: ConfirmedColumns,
 ) -> Result<Joined, AppError> {
     let job = jobs.begin(window.label(), &job_id, &results)?;
-    let left = SavedInput::resolve(&profiles, request.left, "Left")?;
-    let right = SavedInput::resolve(&profiles, request.right, "Right")?;
+    let left = SavedInput::resolve(&profiles, request.left, "Left").await?;
+    let right = SavedInput::resolve(&profiles, request.right, "Right").await?;
     let joined =
         cross_source::execute(left.source(), right.source(), &job.cancel, Some(columns)).await?;
     job.publish(&results, &joined)?;

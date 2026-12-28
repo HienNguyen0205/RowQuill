@@ -24,6 +24,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const exports: unknown[] = [];
     const history: unknown[] = [];
     const invocations: string[] = [];
+    const entraFlows = new Map<string, { finish(value: unknown): void; cancel(): void }>();
     const git = {
       repositoryId: 'selected-repo', root: 'C:\\fixtures\\sql', branch: 'main', truncated: false, files: [
         { path: 'reports/orders.sql', staged: 'modified', working: 'modified', conflicted: false },
@@ -52,6 +53,27 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'plugin:event|listen': events.set(String(args.event), Number(args.handler)); return Number(args.handler);
           case 'plugin:event|unlisten': case 'plugin:window|destroy': return;
           case 'app_info': return { name: 'Rowquill', version: '1.0.0', credentialStorage: 'windows' };
+          case 'begin_entra_sign_in': return { userCode: 'ABCD-1234', expiresIn: 900 };
+          case 'finish_entra_sign_in': return new Promise((finish, reject) => {
+            entraFlows.set(String(args.flowId), { finish, cancel: () => reject(new Error('Sign-in cancelled.')) });
+          });
+          case 'open_entra_verification': {
+            const flow = entraFlows.get(String(args.flowId));
+            flow?.finish({ connection: { database: 'postgres', serverVersion: '16.16' }, canRemember: false });
+            entraFlows.delete(String(args.flowId));
+            return;
+          }
+          case 'cancel_entra_sign_in': {
+            entraFlows.get(String(args.flowId))?.cancel();
+            entraFlows.delete(String(args.flowId));
+            return;
+          }
+          case 'forget_entra_sign_in': return;
+          case 'remove_entra_connection': {
+            profiles = profiles.filter((profile: typeof example) => profile.id !== args.connectionId);
+            localStorage.setItem('rowquill.fixture.profiles', JSON.stringify(profiles));
+            return;
+          }
           case 'preview_cross_source': return {
             left: { rows: 3, rowLimited: false, columns: ['customer'] }, right: { rows: 2, rowLimited: false, columns: ['customer'] },
             inputRowLimit: 2000, outputRowLimit: 5000, byteLimit: 4194304, cellByteLimit: 65536,

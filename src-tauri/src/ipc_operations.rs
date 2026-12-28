@@ -111,7 +111,7 @@ pub(crate) async fn inspect_server_activity(
     connection_id: String,
 ) -> Result<ActivityReport, AppError> {
     let profile = profiles.get(&connection_id)?;
-    let password = profiles.password_for(&profile)?;
+    let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
     monitor::inspect(&profile, credentials(&password, &ssh, true)).await
 }

@@ -112,6 +112,18 @@ fn connection_error(error: tokio_postgres::Error) -> AppError {
     )
 }
 
+fn login_error(profile: &ConnectionProfile, error: tokio_postgres::Error) -> AppError {
+    let error = connection_error(error);
+    if profile.entra.is_some() && matches!(error.code, "authentication" | "database") {
+        return AppError::new(
+            "entra_db_role",
+            "Azure PostgreSQL rejected the login. Check the database role, server and database access, then sign in again.",
+            true,
+        );
+    }
+    error
+}
+
 pub(crate) fn commit_was_rejected(error: &tokio_postgres::Error) -> bool {
     !error.is_closed()
         && error.code().is_some_and(|code| {
@@ -191,7 +203,8 @@ pub async fn connect_with_credentials(
     let (client, task, tunnel) = timeout(connection_timeout, async {
         macro_rules! launch {
             ($future:expr) => {{
-                let (client, mut connection) = $future.await.map_err(connection_error)?;
+                let (client, mut connection) =
+                    $future.await.map_err(|error| login_error(profile, error))?;
                 let task = tokio::spawn(async move {
                     while let Some(Ok(message)) =
                         poll_fn(|context| connection.poll_message(context)).await
@@ -302,6 +315,7 @@ pub fn profile_from_url(
         .map(|bytes| Zeroizing::new(String::from_utf8_lossy(bytes).into_owned()));
     Ok((
         ConnectionProfile {
+            entra: None,
             engine: crate::profiles::Engine::Postgres,
             sqlite_path: None,
             sqlite_read_only: false,

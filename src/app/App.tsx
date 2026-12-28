@@ -502,16 +502,16 @@ export function App() {
     } catch (error) { setNotice(errorMessage(error)); }
   }
 
-  async function saveConnection(connection: ConnectionProfile, credential: Parameters<typeof ipc.saveProfile>[1], sshCredential?: Parameters<typeof ipc.saveProfile>[2]) {
+  async function saveConnection(connection: ConnectionProfile, credential: Parameters<typeof ipc.saveProfile>[1], sshCredential?: Parameters<typeof ipc.saveProfile>[2], entraReceipt?: string) {
     const previous = form?.profile;
-    const reconnect = previous && (connectionRequiresReconnect(previous, connection) || credential.kind !== 'keep' || (sshCredential && sshCredential.kind !== 'keep'));
+    const reconnect = previous && (connectionRequiresReconnect(previous, connection) || credential.kind !== 'keep' || (sshCredential && sshCredential.kind !== 'keep') || !!entraReceipt);
     if (reconnect && tabs.some(item => item.connectionId === connection.id && (runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id)))) {
       throw new Error('Wait for queries on this connection to finish before changing its connection settings.');
     }
     if (reconnect && tabs.some(item => item.connectionId === connection.id && tableEdits.current.has(item.id))) {
       throw new Error('Apply or discard the pending table edits before changing this connection.');
     }
-    const saved = await ipc.saveProfile(connection, credential, sshCredential);
+    const saved = await ipc.saveProfile(connection, credential, sshCredential, entraReceipt);
     if (previous) setCatalogEpoch(epoch => epoch + 1);
     if (reconnect) {
       tabs.filter(item => item.connectionId === saved.id).forEach(item => forgetSession(item.id));
@@ -524,6 +524,39 @@ export function App() {
       else if (tab.preview || tab.table) createConsole(saved.id);
       else assignConnection(saved.id);
     }
+  }
+
+  async function forgetEnterpriseSignIn(connectionId: string) {
+    if (tabs.some(item => item.connectionId === connectionId && (runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id)))) {
+      throw new Error('Wait for queries on this connection to finish before clearing its sign-in.');
+    }
+    await ipc.forgetEntraSignIn(connectionId);
+    tabs.filter(item => item.connectionId === connectionId).forEach(item => forgetSession(item.id));
+    setCatalogEpoch(epoch => epoch + 1);
+  }
+
+  async function removeEnterpriseConnection(connectionId: string) {
+    const connected = tabs.filter(item => item.connectionId === connectionId);
+    if (connected.some(item => runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id))) {
+      throw new Error('Wait for queries on this connection to finish before removing it.');
+    }
+    if (connected.some(item => tableEdits.current.has(item.id))) {
+      throw new Error('Apply or discard pending table edits before removing this connection.');
+    }
+    await ipc.removeEntraConnection(connectionId);
+    const closed = new Set(connected.filter(item => item.table || item.preview).map(item => item.id));
+    connected.forEach(item => forgetSession(item.id));
+    for (const id of closed) void ipc.releaseResult(id).catch(error => setNotice(errorMessage(error)));
+    const next = tabs.filter(item => !closed.has(item.id)).map(item =>
+      item.connectionId === connectionId ? { ...item, connectionId: '', status: undefined } : item);
+    if (!next.length) next.push(newTab(`Console ${++tabCounter.current}`, ''));
+    if (closed.has(tab.id)) setActiveId(next[0].id);
+    setTabs(next);
+    if (closed.size) updateSettings(current => ({ ...current, splitTabId: closed.has(current.splitTabId ?? '') ? null : current.splitTabId,
+      bookmarks: current.bookmarks.filter(bookmark => !closed.has(bookmark.tabId)) }));
+    setProfiles(current => current.filter(item => item.id !== connectionId));
+    setCatalogEpoch(epoch => epoch + 1);
+    setForm(null);
   }
 
   const busy = tab.result.status === 'running' || tab.result.status === 'cancelling' || !!tab.runningTool;
@@ -640,7 +673,7 @@ export function App() {
         onDirty={dirty => markTableDirty(item.id, dirty)} onApplying={pending => { if (pending) tableWrites.current.add(item.id); else tableWrites.current.delete(item.id); }} /></div>)}
       status={<><span><span className={`connection-dot ${sessions.current.has(tab.id) ? 'local' : 'unassigned'}`} />{t(tab.status === 'unknown' && engine === 'mysql' && sessions.current.has(tab.id) ? 'Console session open' : tab.status ? sessionLabels[tab.status] : sessions.current.has(tab.id) ? sessionLabels.idle : 'No active session')}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>{profile ? engineNames[engine] : 'SQL'} <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> {t('Switch panel')}</span></>}
     />
-    {form && <ConnectionDialog profile={form.profile} credentialStorage={credentialStorage} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} />}
+    {form && <ConnectionDialog profile={form.profile} credentialStorage={credentialStorage} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} onForgetEntra={forgetEnterpriseSignIn} onRemoveEntra={removeEnterpriseConnection} />}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
     {details && <ObjectDetails object={details} engine={engineOf(profiles.find(item => item.id === details.connectionId))} close={() => setDetails(undefined)} follow={setDetails} />}
     {schemaTools && <SchemaTools initialMode={schemaTools.mode} initial={schemaTools.initial} activeProfile={profile?.id} profiles={profiles}

@@ -7,6 +7,7 @@ export type ConnectionId = string;
 export type Environment = 'local' | 'development' | 'staging' | 'production';
 export type Engine = 'postgres' | 'mysql' | 'sqlite';
 export type TlsOptions = { mode: 'verifyFull'; caPem?: string } | { mode: 'disabled' };
+export interface EntraConfig { tenantId: string; clientId: string }
 export interface SshConfig { host: string; port: number; user: string; knownHosts: string; auth: { method: 'password' } | { method: 'privateKey'; path: string } }
 export interface ConnectionProfile {
   id: ConnectionId;
@@ -17,6 +18,7 @@ export interface ConnectionProfile {
   database: string;
   user: string;
   tls: TlsOptions;
+  entra?: EntraConfig;
   environment: Environment;
   group?: string | null;
   saveHistory: boolean;
@@ -28,6 +30,8 @@ export interface ConnectionProfile {
 }
 export type CredentialChange = { kind: 'keep' | 'forget' } | { kind: 'set'; remember: boolean; password: string };
 export interface ConnectionTest { serverVersion: string; database: string }
+export interface EntraPrompt { userCode: string; expiresIn: number }
+export interface EntraResult { connection: ConnectionTest; canRemember: boolean }
 export type ObjectKind = 'database' | 'schema' | 'table' | 'view' | 'column' | 'sequence' | 'function';
 
 export interface JoinInput { object: ObjectRef; key: string }

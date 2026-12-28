@@ -69,6 +69,8 @@ The engine test uses a temporary SQLite file. For the MySQL integration scenario
 
 [M5 operations and platform specification](docs/superpowers/specs/rowquill-m5-operations-spec.md)
 
+[Microsoft Entra ID setup for Azure PostgreSQL](docs/superpowers/specs/rowquill-m5-enterprise-auth-spec.md)
+
 [Windows installation and acceptance checklist](docs/release/mvp-checklist.md)
 
 [v1 acceptance checklist](docs/release/v1-checklist.md) · [Rowquill 1.0.0 release notes](docs/release/v1.0.0.md)

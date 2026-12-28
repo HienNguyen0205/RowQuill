@@ -31,6 +31,7 @@ export function connectionRequiresReconnect(previous: ConnectionProfile, next: C
   return engineOf(previous) !== engineOf(next) || previous.sqlitePath !== next.sqlitePath || !!previous.sqliteReadOnly !== !!next.sqliteReadOnly ||
     previous.host !== next.host || previous.port !== next.port || previous.database !== next.database ||
     previous.user !== next.user || previous.tls.mode !== next.tls.mode || previous.connectTimeoutSeconds !== next.connectTimeoutSeconds ||
+    previous.entra?.tenantId !== next.entra?.tenantId || previous.entra?.clientId !== next.entra?.clientId ||
     JSON.stringify(previous.ssh ?? null) !== JSON.stringify(next.ssh ?? null) ||
     (previous.tls.mode === 'verifyFull' && next.tls.mode === 'verifyFull' && previous.tls.caPem !== next.tls.caPem);
 }

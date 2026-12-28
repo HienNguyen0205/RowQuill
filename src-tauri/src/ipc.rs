@@ -88,7 +88,7 @@ async fn connect_saved(
     if profile.engine != Engine::Postgres {
         return Err(driver::unsupported());
     }
-    let password = profiles.password_for(profile)?;
+    let password = profiles.database_secret_for(profile).await?;
     let ssh = profiles.ssh_password_for(profile)?;
     connection::connect_with_credentials(profile, credentials(&password, &ssh, true)).await
 }
@@ -102,17 +102,23 @@ pub(crate) fn list_profiles(
 
 #[tauri::command]
 pub(crate) fn save_profile(
+    window: WebviewWindow,
+    entra: State<'_, crate::ipc_entra::EntraJobs>,
     profiles: State<'_, Arc<Profiles>>,
     catalog: State<'_, Catalog>,
     profile: ConnectionProfile,
     credential: CredentialInput,
     ssh_credential: Option<CredentialInput>,
+    entra_receipt: Option<uuid::Uuid>,
 ) -> Result<ConnectionProfile, AppError> {
-    let saved = profiles.save_with_ssh(
-        profile,
-        credential.into(),
-        ssh_credential.unwrap_or(CredentialInput::Keep).into(),
-    )?;
+    let saved = entra.save(window.label(), entra_receipt, |login| {
+        profiles.save_with_entra(
+            profile,
+            credential.into(),
+            ssh_credential.unwrap_or(CredentialInput::Keep).into(),
+            login,
+        )
+    })?;
     catalog.clear(&saved.id);
     Ok(saved)
 }
@@ -125,7 +131,7 @@ pub(crate) async fn list_children(
     refresh: bool,
 ) -> Result<CatalogPage, AppError> {
     let profile = profiles.get(&parent.connection_id)?;
-    let password = profiles.password_for(&profile)?;
+    let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
     catalog
         .list_children_with_credentials(
@@ -208,7 +214,7 @@ async fn sql_columns(
     references: std::collections::BTreeSet<(Option<String>, String)>,
 ) -> Vec<sql_assist::ResolvedColumns> {
     let (Ok(password), Ok(ssh)) = (
-        profiles.password_for(profile),
+        profiles.database_secret_for(profile).await,
         profiles.ssh_password_for(profile),
     ) else {
         return Vec::new();
@@ -260,7 +266,7 @@ pub(crate) async fn get_object_details(
     object: ObjectRef,
 ) -> Result<crate::postgres::details::ObjectDetails, AppError> {
     let profile = profiles.get(&object.connection_id)?;
-    let password = profiles.password_for(&profile)?;
+    let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
     tokio::time::timeout(
         std::time::Duration::from_secs(u64::from(profile.connect_timeout_seconds) + 12),
@@ -291,7 +297,7 @@ pub(crate) async fn browse_table(
     request: TableBrowseRequest,
 ) -> Result<TablePage, AppError> {
     let profile = profiles.get(&request.object.connection_id)?;
-    let password = profiles.password_for(&profile)?;
+    let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
     tokio::time::timeout(
         std::time::Duration::from_secs(u64::from(profile.connect_timeout_seconds) + 20),
@@ -325,9 +331,16 @@ pub(crate) async fn test_connection(
     ssh_password: Option<String>,
 ) -> Result<connection::ConnectionTest, AppError> {
     profile.validate()?;
+    if profile.entra.is_some() && password.is_some() {
+        return Err(AppError::new(
+            "entra_password",
+            "Use Microsoft Entra sign-in for this connection.",
+            false,
+        ));
+    }
     let password = match password {
         Some(password) => Some(Zeroizing::new(password)),
-        None => profiles.password_for(&profile)?,
+        None => profiles.database_secret_for(&profile).await?,
     };
     let ssh = if profile.ssh.is_some() {
         match ssh_password {
@@ -536,7 +549,7 @@ pub(crate) async fn open_session(
     preview: Option<bool>,
 ) -> Result<String, AppError> {
     let profile = profiles.get(&connection_id)?;
-    let password = profiles.password_for(&profile)?;
+    let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
     sessions
         .open_with_credentials(

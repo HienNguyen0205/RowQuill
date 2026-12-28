@@ -17,7 +17,7 @@ use tauri_plugin_dialog::DialogExt;
 
 async fn snapshot(profiles: &Profiles, scope: ObjectRef) -> Result<SchemaSnapshot, AppError> {
     let profile = profiles.get(&scope.connection_id)?;
-    let password = profiles.password_for(&profile)?;
+    let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
     schema_tools::load(&profile, credentials(&password, &ssh, true), &scope).await
 }
@@ -49,9 +49,9 @@ pub(crate) async fn compare_table_data(
 ) -> Result<DataDiff, AppError> {
     let source = profiles.get(&request.source.connection_id)?;
     let target = profiles.get(&request.target.connection_id)?;
-    let source_password = profiles.password_for(&source)?;
+    let source_password = profiles.database_secret_for(&source).await?;
     let source_ssh = profiles.ssh_password_for(&source)?;
-    let target_password = profiles.password_for(&target)?;
+    let target_password = profiles.database_secret_for(&target).await?;
     let target_ssh = profiles.ssh_password_for(&target)?;
     data_tools::compare_data(
         (
@@ -131,7 +131,7 @@ pub(crate) async fn preview_table_import(
     let file = tokio::task::spawn_blocking(move || ImportFile::open(&path))
         .await
         .map_err(|_| no_import())??;
-    let password = profiles.password_for(&profile)?;
+    let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
     let relation = data_tools::table(&profile, credentials(&password, &ssh, true), &object).await?;
     let targets = relation
@@ -197,7 +197,7 @@ pub(crate) async fn apply_table_import(
     if profile != staged.profile || staged.created.elapsed() > Duration::from_secs(900) {
         return Err(no_import());
     }
-    let password = profiles.password_for(&profile)?;
+    let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
     data_tools::apply_import(
         &profile,
@@ -238,7 +238,7 @@ pub(crate) async fn export_table_csv(
             true,
         ));
     }
-    let password = profiles.password_for(&profile)?;
+    let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
     data_tools::export_table(
         &profile,

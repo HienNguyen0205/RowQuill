@@ -137,6 +137,11 @@ dialog.connection-dialog::backdrop { background: #080d16a0; }
 .tls-note { color: var(--accent); }
 .dialog-feedback { padding: 0 20px; }
 .dialog-feedback:empty { display: none; }
+.entra-sign-in { display: grid; justify-items: start; gap: 8px; margin: 8px 20px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--editor); }
+.entra-sign-in p { margin: 0; }
+.entra-actions, .entra-code, .entra-progress, .entra-remember { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.entra-code code { padding: 6px 9px; border: 1px solid var(--line); border-radius: 5px; letter-spacing: .08em; color: var(--accent); user-select: all; }
+.entra-url, .entra-remember small { color: var(--muted); overflow-wrap: anywhere; }
 .dialog-footer, .dialog-footer > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dialog-footer { padding: 13px 20px; border-top: 1px solid var(--line); margin-top: 9px; }
 .notice-error { color: var(--danger); }
