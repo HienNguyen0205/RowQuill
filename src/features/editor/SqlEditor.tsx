@@ -94,6 +94,8 @@ export default function SqlEditor(props: Props) {
     const widget = editor.current;
     if (!widget) return;
     if (activeId.current !== props.tabId) {
+      const focusOnMount = activeId.current === null
+        && host.current?.closest('.editor-panel') === document.activeElement;
       const previous = activeId.current ? models.current.get(activeId.current) : undefined;
       if (previous) previous.view = widget.saveViewState();
       let next = models.current.get(props.tabId);
@@ -111,6 +113,7 @@ export default function SqlEditor(props: Props) {
         widget.setSelection(monaco.Selection.fromPositions(anchor, focus));
         widget.revealPositionInCenterIfOutsideViewport(focus);
       }
+      if (focusOnMount) widget.focus();
     }
     const model = widget.getModel();
     const language = props.language ?? 'sql';

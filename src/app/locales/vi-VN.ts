@@ -18,6 +18,22 @@ export const viStrings = {
 } as const;
 
 export const viMessages: Record<string, string> = {
+  'PL/pgSQL debugger': 'Trình gỡ lỗi PL/pgSQL', 'Debug PL/pgSQL': 'Gỡ lỗi PL/pgSQL',
+  'Reading routine and debugger availability…': 'Đang đọc thủ tục và kiểm tra trình gỡ lỗi…',
+  'Ready to debug': 'Sẵn sàng gỡ lỗi', 'Starting an isolated debug session…': 'Đang mở phiên gỡ lỗi riêng…',
+  'Running the routine…': 'Đang chạy thủ tục…', 'Paused at line {line}': 'Tạm dừng tại dòng {line}',
+  'Stopping the session…': 'Đang dừng phiên…', 'Routine finished. Transaction rolled back.': 'Đã chạy xong thủ tục và rollback giao dịch.',
+  'Debugging stopped.': 'Đã dừng gỡ lỗi.', 'Debugger session ended.': 'Phiên gỡ lỗi đã kết thúc.',
+  'Closing the debugger…': 'Đang đóng trình gỡ lỗi…', 'Routine call': 'Lời gọi thủ tục',
+  'SQL to run': 'SQL sẽ chạy', 'Routine arguments': 'Tham số thủ tục',
+  'The debugger opens a separate transaction and rolls it back. External or non-transactional effects can persist.': 'Trình gỡ lỗi chạy trong giao dịch riêng và rollback khi kết thúc. Tác động bên ngoài giao dịch có thể tồn tại.',
+  'Debugger commands': 'Lệnh gỡ lỗi', 'Start debugging': 'Bắt đầu gỡ lỗi', 'Step over': 'Chạy qua dòng hiện tại',
+  'Stop debugging': 'Dừng gỡ lỗi', 'Reload routine': 'Tải lại thủ tục',
+  'PL/pgSQL source': 'Mã nguồn PL/pgSQL', 'Breakpoint': 'Điểm dừng',
+  'Set breakpoint at line {line}': 'Đặt điểm dừng tại dòng {line}', 'Remove breakpoint at line {line}': 'Bỏ điểm dừng tại dòng {line}',
+  'Local variables': 'Biến cục bộ', 'No local variables at this line.': 'Dòng này không có biến cục bộ.',
+  'Variables appear when the routine pauses.': 'Biến xuất hiện khi thủ tục tạm dừng.',
+  'Choose up to 32 breakpoint lines.': 'Chọn tối đa 32 dòng đặt điểm dừng.',
   'Authentication method': 'Phương thức xác thực', 'Microsoft Entra ID · Azure PostgreSQL': 'Microsoft Entra ID · Azure PostgreSQL',
   'Tenant ID': 'ID tenant', 'Application ID': 'ID ứng dụng',
   'Enter the Microsoft Entra tenant and application IDs.': 'Nhập ID tenant và ID ứng dụng Microsoft Entra.',
@@ -200,6 +216,12 @@ export const viMessages: Record<string, string> = {
 };
 
 export const viErrors: Record<string, string> = {
+  debug_extension: 'Cần nạp plugin_debugger và cài pldbgapi phiên bản 1.1 hoặc 1.2 trên PostgreSQL.',
+  debug_permission: 'Role hiện tại thiếu quyền gỡ lỗi hoặc thực thi thủ tục.',
+  debug_routine: 'Chọn một hàm hoặc thủ tục PL/pgSQL có thể truy cập.',
+  debug_changed: 'Mã thủ tục đã thay đổi. Mở lại trình gỡ lỗi để xem mã nguồn hiện tại.',
+  debug_cleanup: 'Chưa xác nhận được phiên gỡ lỗi đã đóng. Kiểm tra hoạt động máy chủ PostgreSQL trước khi thử lại.',
+  debug_settings: 'Cấu hình kết nối đã thay đổi. Mở lại trình gỡ lỗi.',
   entra_sign_in: 'Mở cấu hình kết nối và đăng nhập bằng Microsoft Entra.',
   entra_target: 'Dùng máy chủ Azure PostgreSQL kết nối trực tiếp qua cổng 5432, với TLS do hệ điều hành xác minh.',
   entra_network: 'Không thể kết nối với Microsoft Entra. Kiểm tra mạng rồi thử lại.',

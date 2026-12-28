@@ -5,7 +5,7 @@ import { errorMessage, type Engine, type ObjectDetails as Details, type ObjectRe
 import { TableDialog } from '../table/EditDiff';
 import { qualifiedName } from './objectSearch';
 
-export function ObjectDetails({ object, close, follow, engine = 'postgres' }: { object: ObjectRef; close: () => void; follow: (object: ObjectRef) => void; engine?: Engine }) {
+export function ObjectDetails({ object, close, follow, onDebug, engine = 'postgres' }: { object: ObjectRef; close: () => void; follow: (object: ObjectRef) => void; onDebug?: (object: ObjectRef) => void; engine?: Engine }) {
   const t = useMessage();
   const [details, setDetails] = useState<Details>();
   const [error, setError] = useState('');
@@ -30,6 +30,7 @@ export function ObjectDetails({ object, close, follow, engine = 'postgres' }: { 
       </>}
     </div>
     <footer className="dialog-footer"><button className="quiet-button" disabled={loading} onClick={() => setRevision(value => value + 1)}>{t('Refresh')}</button><div>
+      {engine === 'postgres' && object.kind === 'function' && onDebug && <button className="quiet-button" onClick={() => onDebug(object)}>{t('Debug PL/pgSQL')}</button>}
       <button className="quiet-button" onClick={() => copy(qualifiedName(object, engine))}>{t('Copy identity')}</button>
       <button className="primary-button" disabled={!details} onClick={() => details && copy(details.ddl)}>{t('Copy DDL')}</button>
     </div></footer>

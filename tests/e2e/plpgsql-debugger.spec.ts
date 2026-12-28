@@ -1,0 +1,26 @@
+import { expect, test } from '@playwright/test';
+import { mountFixture } from './mvpFixture';
+
+test('opens a PL/pgSQL procedure from the tree and controls the debugger by keyboard', async ({ page }) => {
+  await mountFixture(page, { debuggerFixture: true });
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'apply_value' }).press('Control+Alt+d');
+  const panel = page.getByRole('dialog', { name: 'PL/pgSQL debugger' });
+  await expect(panel.getByText(/CALL "public"."apply_value"/)).toBeVisible();
+  await panel.getByRole('button', { name: 'Set breakpoint at line 5' }).press('F9');
+  await expect(panel.getByRole('button', { name: 'Remove breakpoint at line 5' })).toBeVisible();
+  await panel.getByLabel('n · integer').fill('7');
+  await page.keyboard.press('F5');
+  await expect(panel.getByText('Paused at line 5')).toBeVisible();
+  await expect(panel.getByRole('rowheader', { name: 'total', exact: true })).toBeVisible();
+  await expect(panel.getByRole('cell', { name: '8', exact: true })).toBeVisible();
+  await page.keyboard.press('F10');
+  await expect(panel.getByText('Paused at line 6')).toBeVisible();
+  await page.keyboard.press('Shift+F5');
+  await expect(panel.getByText('Debugging stopped.')).toBeVisible();
+  await expect(panel.getByRole('rowheader', { name: 'total', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'SQL editor input' })).toBeFocused();
+});

@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod data_tools;
+pub mod debugger;
 pub mod driver;
 mod entra;
 pub mod error;
@@ -23,6 +24,8 @@ pub mod workspace;
 mod ipc;
 #[cfg(feature = "desktop")]
 mod ipc_cross_source;
+#[cfg(feature = "desktop")]
+mod ipc_debugger;
 #[cfg(feature = "desktop")]
 mod ipc_entra;
 #[cfg(feature = "desktop")]
@@ -72,6 +75,7 @@ pub fn run() {
             app.manage(ipc_tools::ImportDraft::default());
             app.manage(ipc_operations::GitSelection::default());
             app.manage(ipc_cross_source::CrossSourceJobs::default());
+            app.manage(ipc_debugger::DebuggerJobs::default());
             app.manage(ipc_entra::EntraJobs::default());
             Ok(())
         })
@@ -99,6 +103,11 @@ pub fn run() {
             ipc_cross_source::preview_cross_source,
             ipc_cross_source::run_cross_source,
             ipc_cross_source::cancel_cross_source,
+            ipc_debugger::prepare_plpgsql_debugger,
+            ipc_debugger::start_plpgsql_debugger,
+            ipc_debugger::act_plpgsql_debugger,
+            ipc_debugger::stop_plpgsql_debugger,
+            ipc_debugger::close_plpgsql_debugger,
             ipc::save_sql_file,
             ipc::open_session,
             ipc::close_session,

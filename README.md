@@ -28,6 +28,7 @@ PostgreSQL and MySQL cancellations close the affected session. The next executio
 | `Ctrl+Alt+G` | Review SQL file changes in a local Git working tree |
 | `Ctrl+Alt+A` | Inspect PostgreSQL or MySQL sessions and lock waits |
 | `Ctrl+Alt+J` | Preview and join data from two saved connections |
+| `Ctrl+Alt+D` | Open the debugger for the selected PostgreSQL routine in the explorer |
 | `Ctrl+P` / `F12` | Search a selected schema or find the object under the SQL cursor |
 | `Ctrl+Space` | Suggest SQL keywords, columns, aliases and CTEs in scope |
 | `Ctrl+Alt+L` | Format SQL |
@@ -42,6 +43,8 @@ Press `Enter` on a table to browse it with filters, sorting and paging. In Postg
 Use PostgreSQL **SQL tools** for scripts and execution plans. **Explain analyze** requires confirmation before PostgreSQL runs the statement. The command palette also finds recent SQL and saved snippets. **Keyboard shortcuts** edits the keymap, and **Toggle side-by-side SQL tab** opens a comparison pane. Activate the companion tab to edit or run its SQL.
 
 Use **Operations** to review staged and working SQL changes in a Git repository or to follow a session's lock blockers. Both panels support F5 to refresh their snapshot.
+
+Open **Debug PL/pgSQL** from the PostgreSQL explorer. Review the SQL call and supply the arguments, then press `F9` on a source line to toggle a breakpoint, `F5` to start or continue, `F10` to step over, and `Shift+F5` to stop. The server needs `plugin_debugger` preloaded and the `pldbgapi` extension in the selected database. Rowquill rolls back the debug transaction. Sequence changes and external effects can persist. [Debugger setup and permissions](docs/superpowers/specs/rowquill-m5-debugger-spec.md)
 
 In connection settings, **SSH tunnel** accepts a password or private key and a trusted `known_hosts` file. PostgreSQL TLS verifies the original database hostname over the tunnel. Store an SSH password or passphrase in Windows Credential Manager with **Remember SSH credential**. Use **Open table data read-only** to disable grid edits for a profile. Select **Tiếng Việt** in the toolbar for Vietnamese commands and connection tools.
 

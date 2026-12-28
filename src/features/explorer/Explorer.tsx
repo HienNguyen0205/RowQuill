@@ -18,6 +18,7 @@ interface Props {
   onActivate: (connectionId: string) => void; onPreview: (object: ObjectRef) => void;
   onBrowse?: (object: ObjectRef) => void;
   onDetails?: (object: ObjectRef) => void;
+  onDebug?: (object: ObjectRef) => void;
   onDraft?: (object: ObjectRef, count: boolean) => void;
   onSchemaTools?: (mode: SchemaMode, scope: ObjectRef) => void;
   onDataTools?: (mode: DataMode, object: ObjectRef) => void;
@@ -28,6 +29,7 @@ const canPreview = (object: ObjectRef) => object.kind === 'table' || object.kind
 const hasDefinition = (object: ObjectRef) => canPreview(object) || object.kind === 'sequence' || object.kind === 'function';
 const expands = (object: ObjectRef) => object.kind === 'database' || object.kind === 'schema' || canPreview(object);
 const groupName = (profile: ConnectionProfile) => profile.group || 'Saved connections';
+const canDebug = (row: VisibleNode) => row.object.kind === 'function' && engineOf(row.profile) === 'postgres';
 
 export function Explorer(props: Props) {
   const t = useMessage();
@@ -110,6 +112,12 @@ export function Explorer(props: Props) {
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>, row: VisibleNode, index: number) {
     const key = event.key;
+    if (!event.nativeEvent.isComposing && !event.repeat && event.ctrlKey && event.altKey && !event.metaKey &&
+      !event.shiftKey && key.toLowerCase() === 'd' && props.onDebug && canDebug(row)) {
+      event.preventDefault();
+      openTool(row, () => props.onDebug?.(row.object));
+      return;
+    }
     if (key === 'Escape' && menu) { event.preventDefault(); setMenu(''); focus(row.key); return; }
     if (key === 'ContextMenu' || (event.shiftKey && key === 'F10')) { event.preventDefault(); setMenu(row.key); return; }
     if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End', 'Enter', ' '].includes(key)) return;
@@ -162,6 +170,7 @@ export function Explorer(props: Props) {
               {canPreview(row.object) && props.onBrowse && <button autoFocus onClick={() => { props.onBrowse?.(row.object); setMenu(''); }}>{t('Open table data')}</button>}
               {canPreview(row.object) && <button autoFocus={!props.onBrowse} onClick={() => { props.onPreview(row.object); setMenu(''); }}>{t('Open data preview')}</button>}
               {hasDefinition(row.object) && props.onDetails && <button onClick={() => { props.onDetails?.(row.object); setMenu(''); }}>{t('Show object definition')}</button>}
+              {canDebug(row) && props.onDebug && <button onClick={() => openTool(row, () => props.onDebug?.(row.object))}>{t('Debug PL/pgSQL')} <kbd>Ctrl Alt D</kbd></button>}
               {canPreview(row.object) && props.onDraft && <><button onClick={() => { props.onDraft?.(row.object, false); setMenu(''); }}>{t('Draft SELECT')}</button><button onClick={() => { props.onDraft?.(row.object, true); setMenu(''); }}>{t('Draft COUNT(*)')}</button></>}
               {(row.object.kind === 'schema' || row.object.kind === 'database') && props.onSchemaTools && <>
                 <button onClick={() => openTool(row, () => props.onSchemaTools?.('diagram', row.object))}>{t('ER diagram')}</button>

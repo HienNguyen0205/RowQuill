@@ -1,0 +1,32 @@
+dialog.plpgsql-dialog { width: min(calc(100vw - 36px), 1130px); max-width: none; }
+.plpgsql-content { min-width: 0; }
+.debug-call { padding: 12px 16px; background: var(--panel); display: grid; gap: 9px; }
+.debug-call pre { margin: 0 0 5px; padding: 7px 9px; border-radius: 6px; background: var(--editor); color: var(--accent); font: 12px var(--mono); overflow: auto; }
+.debug-call small, .debug-pane header span, .debug-placeholder { color: var(--muted); }
+.debug-arguments { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px 14px; margin: 0; padding: 5px 10px 9px; border: 1px solid var(--line); border-radius: 7px; max-height: 144px; overflow: auto; }
+.debug-arguments legend { padding-inline: 4px; color: var(--muted); }
+.debug-argument { display: flex; align-items: end; min-width: 0; gap: 8px; }
+.debug-argument label:first-child { flex: 1; display: grid; min-width: 0; gap: 4px; overflow-wrap: anywhere; }
+.debug-argument label:last-child { display: flex; align-items: center; gap: 4px; padding-block: 6px; }
+.debug-argument input:not([type="checkbox"]) { min-width: 0; width: 100%; padding: 5px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--editor); }
+.debug-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 16px; border-top: 1px solid var(--line); }
+.debug-toolbar p, .debug-controls { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 7px; margin: 0; }
+.debug-paused { color: var(--accent); font-weight: 600; }
+.debug-error { margin: 6px 16px; overflow-wrap: anywhere; }
+.debug-body { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(225px, 1fr); height: clamp(235px, 43vh, 510px); border-top: 1px solid var(--line); }
+.debug-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.debug-pane header { display: flex; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+.debug-source, .debug-variables { flex: 1; overflow: auto; }
+.debug-source { color: var(--text); background: var(--editor); font: 12px/23px var(--mono); }
+.debug-line { display: grid; min-width: max-content; grid-template-columns: 64px 1fr; align-items: baseline; }
+.debug-line.current { background: var(--accent-soft); border-inline-start: 2px solid var(--accent); }
+.debug-line code { padding: 0 10px; white-space: pre; font: inherit; }
+.debug-gutter { border: 0; padding: 0 7px; display: flex; justify-content: end; gap: 5px; align-items: center; color: var(--muted); background: var(--panel); font: inherit; }
+.debug-gutter.marked { color: var(--danger); }
+.debug-gutter:hover, .debug-gutter:focus-visible { background: var(--hover); }
+.debug-locals { border-inline-start: 1px solid var(--line); }
+.debug-variables table { width: 100%; border-collapse: collapse; text-align: left; }
+.debug-variables thead { position: sticky; top: 0; background: var(--panel); }
+.debug-variables td, .debug-variables th { padding: 5px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.debug-variables code { white-space: pre-wrap; font: 12px var(--mono); }
+.debug-placeholder, .debug-variables > p { padding: 10px; margin: 0; }

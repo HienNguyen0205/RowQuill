@@ -5,8 +5,9 @@ import { useMessage } from '../../app/strings';
 
 export interface PendingEdit { row: number; operation: EditOperation }
 
-export function TableDialog({ title, description, onClose, busy, className = '', icon, children }: {
+export function TableDialog({ title, description, onClose, busy, className = '', icon, children, onKeyDown }: {
   title: string; description?: string; onClose: () => void; busy?: boolean; className?: string; icon?: ReactNode; children: ReactNode;
+  onKeyDown?: React.KeyboardEventHandler<HTMLDialogElement>;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const t = useMessage();
@@ -19,7 +20,7 @@ export function TableDialog({ title, description, onClose, busy, className = '',
     dialog?.querySelector<HTMLElement>('[data-autofocus]')?.focus();
     return () => { dialog?.close?.(); if (previous instanceof HTMLElement) previous.focus(); };
   }, []);
-  return <dialog ref={ref} aria-labelledby={id} className={`connection-dialog table-dialog ${className}`} onCancel={event => {
+  return <dialog ref={ref} aria-labelledby={id} className={`connection-dialog table-dialog ${className}`} onKeyDown={onKeyDown} onCancel={event => {
     if (event.target !== event.currentTarget) return;
     event.preventDefault(); if (!busy) onClose();
   }}>

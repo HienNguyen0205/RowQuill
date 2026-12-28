@@ -1,17 +1,21 @@
 # M5 · Debugger theo engine
 
-Đề xuất thử nghiệm PostgreSQL với thủ tục PL/pgSQL trong cơ sở dữ liệu fixture. Chọn thủ tục từ cây schema, mở mã nguồn và đặt breakpoint. Một phiên gỡ lỗi riêng cung cấp trạng thái dừng, vị trí, bước tiếp theo và biến ở frame hiện tại. Dùng phím tắt hiện trong bảng lệnh để tiếp tục, bước qua và dừng phiên.
+Chọn hàm hoặc thủ tục PL/pgSQL trong cây schema rồi mở **Gỡ lỗi PL/pgSQL** từ menu ngữ cảnh hoặc nhấn `Ctrl+Alt+D`. Xem trước câu `CALL` hoặc `SELECT` và nhập đối số theo kiểu của PostgreSQL. Trong bảng mã nguồn, dùng phím mũi tên để di chuyển, `Home` và `End` để về đầu hoặc cuối, và `F9` để bật hoặc tắt breakpoint. `F5` bắt đầu hoặc tiếp tục, `F10` bước qua, `Shift+F5` dừng và `Esc` đóng debugger. Khi dừng tại một dòng, Rowquill đánh dấu dòng và hiển thị biến trong frame hiện tại.
 
 ## Dữ liệu và quyền
 
-Nguồn gồm catalogue của profile, mã thủ tục người dùng có quyền xem và trạng thái do adapter debugger trả về. Quản trị viên cài adapter được hỗ trợ, cấp quyền tối thiểu và cấu hình riêng môi trường thử nghiệm. Chỉ cho phép gỡ lỗi thủ tục do người dùng chọn trong phiên họ khởi tạo. Giá trị biến nằm trong bộ nhớ phiên và được dọn khi dừng, mất kết nối hoặc đóng tab. Hiển thị lời gọi dự kiến trước khi bắt đầu vì thủ tục chạy trong phiên có quyền của profile.
+Cài gói PL/pgSQL debugger tương ứng với phiên bản máy chủ. Thêm `plugin_debugger` vào `shared_preload_libraries` cùng với các thư viện đang dùng, khởi động lại PostgreSQL rồi cài `pldbgapi` 1.1 hoặc 1.2 trong database cần gỡ lỗi. Profile phải đăng nhập bằng role sở hữu routine hoặc superuser. Cấp `USAGE` cho schema của routine và schema extension, cùng `EXECUTE` cho routine và các hàm API debugger cần dùng. [Cài đặt pldebugger](https://github.com/EnterpriseDB/pldebugger)
 
-## Ma trận kiểm thử đề xuất
+Rust mở hai kết nối riêng cùng máy chủ, database và role. `pldbg_oid_debug` đặt breakpoint cục bộ cho lời gọi mà Rowquill khởi tạo. Rowquill truyền đối số dạng tham số và thực thi trong giao dịch riêng rồi rollback. Thay đổi sequence hoặc tác động lên hệ thống ngoài PostgreSQL vẫn có thể tồn tại sau rollback. Dùng database thử nghiệm khi routine có tác động như vậy. Giá trị biến chỉ hiện khi phiên tạm dừng.
+
+Phạm vi hỗ trợ gồm `SECURITY INVOKER`, kiểu đối số cụ thể, và hàm không trả tập kết quả. PostgreSQL yêu cầu thủ tục chạy được trong một transaction block. Breakpoint có hiệu lực ở dòng có câu lệnh PL/pgSQL thực thi. Phiên bắt đầu tại câu lệnh đầu tiên. Chọn **Tiếp tục** để chạy đến breakpoint kế tiếp. Phiên tự dừng sau năm phút chờ lệnh tại một breakpoint.
+
+## Ma trận kiểm thử
 
 | Engine hoặc nền tảng | Kiểm thử |
 | --- | --- |
-| PostgreSQL 16, 17 và 18 | Kiểm chứng adapter theo từng phiên bản, breakpoint, bước qua, biến cục bộ, hủy, đóng session và lỗi quyền |
-| MySQL 8.4 và SQLite | Ẩn lệnh gỡ lỗi khi chưa có adapter tương ứng |
-| Windows, macOS và Ubuntu | Mở từ cây schema bằng bàn phím, điều khiển phiên và đưa focus về editor khi đóng |
+| PostgreSQL 16, 17 và 18 | Adapter thật, breakpoint, bước qua, biến cục bộ, tiếp tục, dừng, rollback và kiểm tra quyền |
+| MySQL 8.4 và SQLite | Lệnh gỡ lỗi chỉ xuất hiện cho routine PostgreSQL |
+| Windows, macOS và Ubuntu | Kiểm thử giao diện bằng Playwright, mở từ cây schema, điều khiển bằng bàn phím và đưa focus về editor khi đóng |
 
-Chốt adapter khi có ca gỡ lỗi thực tế lặp lại được và môi trường PostgreSQL thử nghiệm được cấp quyền. [PostgreSQL PL/pgSQL debugger](https://github.com/EnterpriseDB/pldebugger)
+CI cài extension trong một database fixture và chạy bài kiểm thử Rust cho từng phiên bản PostgreSQL. Có thể chạy bài kiểm thử trên database thử nghiệm bằng cách đặt `ROWQUILL_DEBUGGER_PG_URL` thành kết nối của role được phép tạo role và schema, rồi chạy `cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test plpgsql_debugger -- --ignored`.

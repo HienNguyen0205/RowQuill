@@ -6,6 +6,7 @@ import type { CompletionItem, CompletionRequest, Engine, GitLayer, GitPatch, Git
 import type { DataDiff, ImportMapping, ImportPreview, ImportReport, SchemaDiff, SchemaSnapshot } from './contracts';
 import type { JoinPreview, JoinRequest, JoinResult } from './contracts';
 import type { EntraPrompt, EntraResult } from './contracts';
+import type { DebuggerAction, DebuggerEvent, DebuggerRoutine } from './contracts';
 
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
@@ -55,6 +56,14 @@ export const previewCrossSource = (jobId: string, request: JoinRequest) => invok
 export const runCrossSource = (jobId: string, request: JoinRequest, columns: { left: string[]; right: string[] }) =>
   invoke<JoinResult>('run_cross_source', { jobId, request, columns });
 export const cancelCrossSource = (jobId: string) => invoke<void>('cancel_cross_source', { jobId });
+export const preparePlpgsqlDebugger = (workspaceId: string, object: ObjectRef) =>
+  invoke<DebuggerRoutine>('prepare_plpgsql_debugger', { workspaceId, object });
+export const startPlpgsqlDebugger = (workspaceId: string, runId: string, args: (string | null)[], breakpoints: number[], onEvent: (event: DebuggerEvent) => void) =>
+  invoke<void>('start_plpgsql_debugger', { workspaceId, runId, request: { arguments: args, breakpoints }, updates: new Channel<DebuggerEvent>(onEvent) });
+export const actPlpgsqlDebugger = (workspaceId: string, runId: string, action: DebuggerAction) =>
+  invoke<void>('act_plpgsql_debugger', { workspaceId, runId, action });
+export const stopPlpgsqlDebugger = (workspaceId: string, runId: string) => invoke<void>('stop_plpgsql_debugger', { workspaceId, runId });
+export const closePlpgsqlDebugger = (workspaceId: string) => invoke<void>('close_plpgsql_debugger', { workspaceId });
 export const saveSqlFile = (name: string, text: string) => invoke<SavedSqlFile | null>('save_sql_file', { name, text });
 export const openSession = (connectionId: string, preview = false) => invoke<SessionId>('open_session', { connectionId, preview });
 export const closeSession = (sessionId: SessionId) => invoke<void>('close_session', { sessionId });

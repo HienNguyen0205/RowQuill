@@ -1,6 +1,7 @@
 import { Activity, CircleAlert, CircleHelp, Clock3, Database, FileCode2, FolderOpen, Moon, PanelLeft, Play, Plus, Save, Square, Sun, Table2, Workflow, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ConnectionDialog } from '../features/connections/ConnectionDialog';
+import { PlpgsqlDebugger } from '../features/debugger/PlpgsqlDebugger';
 import { connectionRequiresReconnect, engineNames, engineOf, environmentLabels } from '../features/connections/connections';
 import { exportSqlText, importSqlText } from '../features/editor/sqlText';
 import { sessionLabels, TransactionControls } from '../features/editor/TransactionControls';
@@ -71,6 +72,8 @@ export function App() {
   const [tableRevisions, setTableRevisions] = useState<Record<string, number>>({});
   const [explainConfirm, setExplainConfirm] = useState<{ tab: ConsoleTab; sql: string }>();
   const [details, setDetails] = useState<ObjectRef>();
+  const [debuggerPanel, setDebuggerPanel] = useState<{ object: ObjectRef; id: string }>();
+  const debuggerWorkspace = useRef<string | undefined>(undefined);
   const [schemaTools, setSchemaTools] = useState<{ mode: SchemaMode; initial?: ObjectRef }>();
   const [dataTools, setDataTools] = useState<{ mode: DataMode; object: ObjectRef }>();
   const [operations, setOperations] = useState<'git' | 'activity' | 'cross-source'>();
@@ -133,6 +136,7 @@ export function App() {
       if (tableEdits.current.size && !window.confirm('Close Rowquill and discard unapplied table changes?')) { event.preventDefault(); return; }
       window.clearTimeout(workspaceTimer.current);
       try {
+        if (debuggerWorkspace.current) await ipc.closePlpgsqlDebugger(debuggerWorkspace.current);
         if (canPersist.current && latestSnapshot.current) await writeWorkspace.current(latestSnapshot.current);
         if (currentSettings.current !== emptySettings) await writeSettings.current(currentSettings.current);
       }
@@ -220,6 +224,24 @@ export function App() {
     setTabs(current => [...current, next]);
     setActiveId(next.id);
   }
+
+  function openDebugger(object: ObjectRef) {
+    if (debuggerWorkspace.current) return;
+    const id = crypto.randomUUID();
+    debuggerWorkspace.current = id;
+    setDetails(undefined);
+    setDebuggerPanel({ object, id });
+  }
+
+  function closeDebugger() {
+    setDebuggerPanel(undefined);
+  }
+
+  useEffect(() => {
+    if (debuggerPanel || !debuggerWorkspace.current) return;
+    debuggerWorkspace.current = undefined;
+    document.querySelector<HTMLElement>('.sql-workspace:not([hidden]) .editor-panel')?.focus();
+  }, [debuggerPanel]);
 
   function forgetSession(id: string) {
     const current = sessions.current.get(id);
@@ -651,7 +673,7 @@ export function App() {
         <button className="icon-button" disabled={!profiles.length} onClick={() => setSchemaTools({ mode: 'diagram' })} aria-label={strings.schemaTools} title={strings.schemaTools}><Workflow size={16} /></button><select className="locale-picker" aria-label={t('Interface language')} value={locale} onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}><option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option></select><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (Ctrl+Alt+H)`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (Ctrl+B)`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button><button className="icon-button" onClick={() => setHelpOpen(true)} aria-label={strings.help} title={`${strings.help} (${settings.keymap.help ?? 'F1'})`}><CircleHelp size={16} /></button></>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed}
         onCloseSearch={() => setSearchOpen(false)} onOpenSearch={() => { setSearchSeed(''); setSearchOpen(true); }} onAdd={() => setForm({ profile: null })}
-        onActivate={assignConnection} onEdit={item => setForm({ profile: item })} onPreview={object => void openPreview(object)} onBrowse={openTable} onDetails={setDetails} onDraft={openObjectDraft}
+        onActivate={assignConnection} onEdit={item => setForm({ profile: item })} onPreview={object => void openPreview(object)} onBrowse={openTable} onDetails={setDetails} onDraft={openObjectDraft} onDebug={ipc.desktopAvailable ? openDebugger : undefined}
         onSchemaTools={(mode, initial) => setSchemaTools({ mode, initial })} onDataTools={(mode, object) => setDataTools({ mode, object })} />}
       tabs={<div className="tabbar"><div role="tablist" aria-label="SQL consoles" className="console-tabs" onKeyDown={event => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -689,7 +711,8 @@ export function App() {
     />
     {form && <ConnectionDialog profile={form.profile} credentialStorage={credentialStorage} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} onForgetEntra={forgetEnterpriseSignIn} onRemoveEntra={removeEnterpriseConnection} />}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
-    {details && <ObjectDetails object={details} engine={engineOf(profiles.find(item => item.id === details.connectionId))} close={() => setDetails(undefined)} follow={setDetails} />}
+    {details && <ObjectDetails object={details} engine={engineOf(profiles.find(item => item.id === details.connectionId))} close={() => setDetails(undefined)} follow={setDetails} onDebug={ipc.desktopAvailable ? openDebugger : undefined} />}
+    {debuggerPanel && <PlpgsqlDebugger key={debuggerPanel.id} object={debuggerPanel.object} workspaceId={debuggerPanel.id} onClose={closeDebugger} />}
     {schemaTools && <SchemaTools initialMode={schemaTools.mode} initial={schemaTools.initial} activeProfile={profile?.id} profiles={profiles}
       onClose={() => setSchemaTools(undefined)} onOpen={object => { setSchemaTools(undefined); openTable(object); }}
       onDetails={object => { setSchemaTools(undefined); setDetails(object); }}

@@ -1,13 +1,14 @@
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean } = {}) {
-  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction }) => {
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean } = {}) {
+  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
     const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
     const schema = { ...database, name: 'public', kind: 'schema', schema: 'public' };
     const table = { ...schema, name: 'orders', kind: 'table' };
     const customers = { ...table, name: 'customers' };
+    const routine = { ...schema, name: 'apply_value', kind: 'function', dataType: 'IN n integer' };
     const column = { ...table, name: 'customer', kind: 'column', relation: 'orders', dataType: 'text' };
     const tableColumns = [
       { name: 'n', dataType: 'bigint', typeOid: 20, inputType: 'int8', editable: true, nullable: false, hasDefault: false },
@@ -24,6 +25,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const exports: unknown[] = [];
     const history: unknown[] = [];
     const invocations: string[] = [];
+    const debugRuns = new Map<string, (message: unknown) => void>();
+    const debugVariables = [{ name: 'total', dataType: 'integer', declarationLine: 2, value: '8', truncated: false }];
     const entraFlows = new Map<string, { finish(value: unknown): void; cancel(): void }>();
     const git = {
       repositoryId: 'selected-repo', root: 'C:\\fixtures\\sql', branch: 'main', truncated: false, files: [
@@ -56,6 +59,22 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'plugin:event|listen': events.set(String(args.event), Number(args.handler)); return Number(args.handler);
           case 'plugin:event|unlisten': case 'plugin:window|destroy': return;
           case 'app_info': return { name: 'Rowquill', version: '1.0.0', credentialStorage: 'windows' };
+          case 'prepare_plpgsql_debugger': return { signature: '"public"."apply_value"(IN n integer)',
+            callSql: 'CALL "public"."apply_value"($1::pg_catalog.text::"pg_catalog"."int4")', arguments: [{ name: 'n', dataType: 'integer' }],
+            source: '\nDECLARE total integer;\nBEGIN\n  total := n + 1;\n  PERFORM total;\n  RAISE NOTICE \'ok\';\nEND;\n' };
+          case 'start_plpgsql_debugger': {
+            const deliver = (args.updates as { onmessage: (message: unknown) => void }).onmessage;
+            debugRuns.set(String(args.runId), deliver);
+            deliver({ type: 'paused', line: 5, variables: debugVariables, variablesLimited: false, breakpoints: [5] });
+            return;
+          }
+          case 'act_plpgsql_debugger': {
+            const deliver = debugRuns.get(String(args.runId));
+            deliver?.({ type: 'paused', line: 6, variables: debugVariables, variablesLimited: false, breakpoints: [5] });
+            return;
+          }
+          case 'stop_plpgsql_debugger': debugRuns.get(String(args.runId))?.({ type: 'stopped' }); return;
+          case 'close_plpgsql_debugger': debugRuns.clear(); return;
           case 'begin_entra_sign_in': return { userCode: 'ABCD-1234', expiresIn: 900 };
           case 'finish_entra_sign_in': return new Promise((finish, reject) => {
             entraFlows.set(String(args.flowId), { finish, cancel: () => reject(new Error('Sign-in cancelled.')) });
@@ -120,7 +139,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             const profile = profiles.find((item: typeof example) => item.id === parent.connectionId) as (typeof example & { engine?: string }) | undefined;
             const name = profile?.engine === 'mysql' ? parent.database : profile?.engine === 'sqlite' ? 'main' : 'public';
             const children = parent.kind === 'database' ? [{ ...schema, name, schema: name }, ...(dataTools ? [{ ...schema, name: 'staging', schema: 'staging' }] : [])]
-              : parent.kind === 'schema' ? [table, ...(dataTools ? [customers] : [])] : [column];
+              : parent.kind === 'schema' ? [table, ...(dataTools ? [customers] : []), ...(debuggerFixture ? [routine] : [])] : [column];
             return { parent, generation: ++generation, objects: children.map(object => ({ ...object, connectionId: parent.connectionId, database: parent.database, schema: object.kind === 'schema' ? object.name : (parent.schema ?? name) })) };
           }
           case 'inspect_sql': {

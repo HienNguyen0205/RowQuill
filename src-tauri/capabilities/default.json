@@ -20,6 +20,8 @@
     "allow-choose-git-workspace", "allow-git-workspace-status", "allow-git-workspace-diff",
     "allow-open-git-sql", "allow-inspect-server-activity",
     "allow-preview-cross-source", "allow-run-cross-source", "allow-cancel-cross-source",
+    "allow-prepare-plpgsql-debugger", "allow-start-plpgsql-debugger", "allow-act-plpgsql-debugger",
+    "allow-stop-plpgsql-debugger", "allow-close-plpgsql-debugger",
     "allow-compare-table-data", "allow-preview-table-import", "allow-discard-table-import", "allow-apply-table-import", "allow-export-table-csv",
     "allow-productivity-settings", "allow-save-productivity-settings",
     "allow-list-history", "allow-clear-history", "core:window:allow-destroy"

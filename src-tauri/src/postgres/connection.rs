@@ -21,6 +21,7 @@ pub struct PgConnection {
     tls: Option<MakeRustlsConnect>,
     task: JoinHandle<()>,
     pub notices: broadcast::Sender<String>,
+    pub(crate) debugger_notices: broadcast::Sender<i32>,
     tunnel: Option<Arc<crate::ssh::TunnelHandle>>,
     host: String,
     port: u16,
@@ -200,6 +201,8 @@ pub async fn connect_with_credentials(
     };
     let (notices, _) = broadcast::channel(64);
     let notice_sink = notices.clone();
+    let (debugger_notices, _) = broadcast::channel(4);
+    let debugger_sink = debugger_notices.clone();
     let (client, task, tunnel) = timeout(connection_timeout, async {
         macro_rules! launch {
             ($future:expr) => {{
@@ -210,6 +213,21 @@ pub async fn connect_with_credentials(
                         poll_fn(|context| connection.poll_message(context)).await
                     {
                         if let AsyncMessage::Notice(notice) = message {
+                            let file = notice
+                                .file()
+                                .and_then(|path| path.rsplit(['/', '\\']).next());
+                            if matches!(
+                                (file, notice.routine()),
+                                (Some("dbgcomm.c"), Some("dbgcomm_listen_for_proxy"))
+                                    | (Some("plugin_debugger.c"), Some("connectAsServer"))
+                            ) && let Some(target) = notice
+                                .message()
+                                .strip_prefix("PLDBGBREAK:")
+                                .and_then(|value| value.parse::<i32>().ok())
+                                .filter(|id| *id > 0)
+                            {
+                                let _ = debugger_sink.send(target);
+                            }
                             let _ = notice_sink.send(notice.message().to_owned());
                         }
                     }
@@ -255,6 +273,7 @@ pub async fn connect_with_credentials(
         tls,
         task,
         notices,
+        debugger_notices,
         tunnel,
         host: profile.host.clone(),
         port: profile.port,

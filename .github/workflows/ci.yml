@@ -124,6 +124,11 @@ jobs:
       - name: Test PostgreSQL session and lock monitoring
         shell: bash
         run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test operations -- --ignored postgres_activity_links_a_waiter_to_its_blocker 2>&1 | tee -a postgres-tests.log
+      - name: Enable the PL/pgSQL debugger on the PostgreSQL fixture
+        run: bash tests/fixtures/postgres/enable-debugger-ci.sh '${{ matrix.postgres }}'
+      - name: Test PL/pgSQL breakpoints, variables and session cleanup
+        shell: bash
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test plpgsql_debugger -- --ignored 2>&1 | tee -a postgres-tests.log
       - name: Start MySQL for cross-source tests
         run: bash tests/fixtures/mysql/start-ci.sh
       - name: Test cross-source joins with PostgreSQL, MySQL and SQLite

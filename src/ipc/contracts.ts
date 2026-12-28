@@ -34,6 +34,23 @@ export interface EntraPrompt { userCode: string; expiresIn: number }
 export interface EntraResult { connection: ConnectionTest; canRemember: boolean }
 export type ObjectKind = 'database' | 'schema' | 'table' | 'view' | 'column' | 'sequence' | 'function';
 
+export interface DebuggerRoutine {
+  signature: string;
+  source: string;
+  callSql: string;
+  arguments: { name: string; dataType: string }[];
+}
+export interface DebuggerVariable {
+  name: string;
+  dataType: string;
+  declarationLine: number;
+  value: string | null;
+  truncated: boolean;
+}
+export type DebuggerPaused = { type: 'paused'; line: number; variables: DebuggerVariable[]; variablesLimited: boolean; breakpoints: number[] };
+export type DebuggerEvent = DebuggerPaused | { type: 'running' | 'finished' | 'stopped' } | { type: 'failed'; error: AppError };
+export type DebuggerAction = { kind: 'continue' | 'stepOver' } | { kind: 'toggleBreakpoint'; line: number };
+
 export interface JoinInput { object: ObjectRef; key: string }
 export interface JoinRequest { left: JoinInput; right: JoinInput }
 export interface JoinSourcePreview { columns: string[]; rows: number; rowLimited: boolean }
