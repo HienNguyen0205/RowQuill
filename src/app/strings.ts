@@ -20,6 +20,8 @@ export const strings = {
   compareSchemas: 'Compare schemas',
   inspectSql: 'Inspect SQL',
   renameSql: 'Rename SQL symbol',
+  gitWorkspace: 'Git workspace',
+  serverActivity: 'Sessions and locks',
   help: 'Rowquill help',
 } as const;
 

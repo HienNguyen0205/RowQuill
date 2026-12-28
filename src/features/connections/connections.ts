@@ -11,7 +11,7 @@ export const connectionCopy = {
   database: 'Database', user: 'User', password: 'Password', remember: 'Remember password', forget: 'Forget saved password',
   tls: 'TLS mode', verify: 'Verify certificate and hostname', disable: 'Disable TLS', caFile: 'Choose CA certificate',
   removeCa: 'Remove custom CA', environment: 'Environment', insecure: 'This connection sends traffic without TLS.',
-  profileError: 'Enter a name, host, port, database and user.', credentialsHint: 'Stored in Windows Credential Manager.',
+  profileError: 'Enter a name, host, port, database and user.',
   keepPassword: 'Leave blank to keep the existing credential', testSuccess: 'Connected to',
 } as const;
 

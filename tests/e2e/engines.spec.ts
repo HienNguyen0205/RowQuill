@@ -17,7 +17,7 @@ test('keeps MySQL and SQLite consoles and capabilities separate in one workspace
 
   const editor = page.getByRole('textbox', { name: 'SQL editor input' });
   const results = page.getByRole('region', { name: 'Query results' });
-  await editor.press('Control+a');
+  await editor.press('ControlOrMeta+a');
   await page.keyboard.insertText('SELECT 1 AS mysql_result;');
   await editor.press('Control+Enter');
   await expect(results.getByRole('gridcell', { name: '9223372036854775807', exact: true })).toBeVisible();
@@ -37,7 +37,7 @@ test('keeps MySQL and SQLite consoles and capabilities separate in one workspace
   await expect(dialog.getByLabel('SQLite database file')).toHaveValue('C:\\fixtures\\orders.sqlite');
   await dialog.getByRole('button', { name: 'Save connection' }).click();
   await expect(page.getByRole('contentinfo')).toContainText('SQLite');
-  await editor.press('Control+a');
+  await editor.press('ControlOrMeta+a');
   await page.keyboard.insertText('SELECT 2 AS sqlite_result;');
   await editor.press('Control+Enter');
   await expect(results.getByRole('gridcell', { name: '9223372036854775807', exact: true })).toBeVisible();

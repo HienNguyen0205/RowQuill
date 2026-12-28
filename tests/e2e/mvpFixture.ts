@@ -24,10 +24,19 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const exports: unknown[] = [];
     const history: unknown[] = [];
     const invocations: string[] = [];
+    const git = {
+      repositoryId: 'selected-repo', root: 'C:\\fixtures\\sql', branch: 'main', truncated: false, files: [
+        { path: 'reports/orders.sql', staged: 'modified', working: 'modified', conflicted: false },
+        { path: 'scratch.sql', staged: null, working: 'untracked', conflicted: false },
+      ],
+    };
+    let externallyStaged = false;
+    let activityUnavailable = false;
     let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : [example]));
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
-    host.__rowquillFixture = { exports, invocations, close: () => {
+    host.__rowquillFixture = { exports, invocations, stageGitFile: () => { externallyStaged = true; },
+      failActivity: () => { activityUnavailable = true; }, close: () => {
       const id = events.get('tauri://close-requested');
       return id === undefined ? undefined : callbacks.get(id)?.({ event: 'tauri://close-requested', id, payload: null });
     } };
@@ -41,6 +50,18 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
         switch (command) {
           case 'plugin:event|listen': events.set(String(args.event), Number(args.handler)); return Number(args.handler);
           case 'plugin:event|unlisten': case 'plugin:window|destroy': return;
+          case 'app_info': return { name: 'Rowquill', version: '1.0.0', credentialStorage: 'windows' };
+          case 'choose_git_workspace': return git;
+          case 'git_workspace_status': return externallyStaged ? { ...git, files: [{ ...git.files[0], working: null }, git.files[1]] } : git;
+          case 'git_workspace_diff': return { text: args.layer === 'staged' ? "-SELECT 10;\n+SELECT 20;\n" : "-SELECT 20;\n+SELECT 30;\n", truncated: false };
+          case 'open_git_sql': return { name: 'orders.sql', text: 'SELECT 30;', path: 'C:\\fixtures\\sql\\reports\\orders.sql' };
+          case 'inspect_server_activity': {
+            if (activityUnavailable) throw new Error('The activity connection closed.');
+            return { lockCoverage: 'postgres', truncated: false, sessions: [
+            { id: '62', user: 'postgres', state: 'active', stateSeconds: 4, transactionSeconds: 5, waitType: 'Lock', waitEvent: 'transactionid', blockers: ['42'] },
+            { id: '42', user: 'postgres', state: 'idle in transaction', stateSeconds: 25, transactionSeconds: 31, waitType: 'Client', waitEvent: 'ClientRead', blockers: [] },
+            ] };
+          }
           case 'list_profiles': return profiles;
           case 'save_profile': {
             const profile = args.profile as typeof example;

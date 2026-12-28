@@ -3,6 +3,8 @@ pub mod data_tools;
 pub mod driver;
 pub mod error;
 pub mod export;
+pub mod git_workspace;
+pub mod monitor;
 pub mod postgres;
 pub mod profiles;
 pub mod query;
@@ -18,6 +20,8 @@ pub mod workspace;
 
 #[cfg(feature = "desktop")]
 mod ipc;
+#[cfg(feature = "desktop")]
+mod ipc_operations;
 #[cfg(feature = "desktop")]
 mod ipc_tools;
 
@@ -44,9 +48,9 @@ pub fn run() {
                 None => app.path().app_local_data_dir()?,
             };
             std::fs::create_dir_all(&data)?;
-            #[cfg(windows)]
-            let secrets = Arc::new(secrets::WindowsSecrets);
-            #[cfg(not(windows))]
+            #[cfg(any(windows, target_os = "macos"))]
+            let secrets = Arc::new(secrets::NativeSecrets);
+            #[cfg(not(any(windows, target_os = "macos")))]
             let secrets = Arc::new(secrets::MemorySecrets::default());
             app.manage(Arc::new(profiles::Profiles::open(
                 &data.join("workspace.sqlite"),
@@ -57,6 +61,7 @@ pub fn run() {
             app.manage(workspace::Workspace::open(&data.join("workspace.sqlite"))?);
             app.manage(Arc::new(export::ResultCache::default()));
             app.manage(ipc_tools::ImportDraft::default());
+            app.manage(ipc_operations::GitSelection::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -69,6 +74,11 @@ pub fn run() {
             ipc::choose_sqlite_file,
             ipc::resolve_statement,
             ipc::open_sql_file,
+            ipc_operations::choose_git_workspace,
+            ipc_operations::git_workspace_status,
+            ipc_operations::git_workspace_diff,
+            ipc_operations::open_git_sql,
+            ipc_operations::inspect_server_activity,
             ipc::save_sql_file,
             ipc::open_session,
             ipc::close_session,

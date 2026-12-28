@@ -2,9 +2,9 @@ import { ShieldCheck } from 'lucide-react';
 import type { SshConfig } from '../../ipc/contracts';
 import { useMessage } from '../../app/strings';
 
-export function SshSettings({ config, onChange, password, onPassword, remember, onRemember, forget, onForget, saved, onChoose }: {
+export function SshSettings({ config, onChange, password, onPassword, canRemember, remember, onRemember, forget, onForget, saved, onChoose }: {
   config?: SshConfig | null; onChange: (value: SshConfig | null) => void; password: string; onPassword: (value: string) => void;
-  remember: boolean; onRemember: (value: boolean) => void; forget: boolean; onForget: (value: boolean) => void;
+  canRemember: boolean; remember: boolean; onRemember: (value: boolean) => void; forget: boolean; onForget: (value: boolean) => void;
   saved: boolean; onChoose: (privateKey: boolean) => void;
 }) {
   const t = useMessage();
@@ -22,7 +22,7 @@ export function SshSettings({ config, onChange, password, onPassword, remember, 
         <div className="wide-field tls-note"><button type="button" className="quiet-button" onClick={() => onChoose(false)}>{t('Choose known_hosts')}</button>{config.knownHosts && <small className="file-path" title={config.knownHosts}>{config.knownHosts}</small>}</div>
         {config.auth.method === 'privateKey' && <div className="wide-field tls-note"><button className="quiet-button" type="button" onClick={() => onChoose(true)}>{t('Choose private key')}</button>{config.auth.path && <small className="file-path" title={config.auth.path}>{config.auth.path}</small>}</div>}
         <label className="wide-field">{t(config.auth.method === 'password' ? 'SSH password' : 'Private key passphrase')}<input type="password" autoComplete="new-password" value={password} onChange={event => onPassword(event.target.value)} /></label>
-        <label className="check-field wide-field"><input type="checkbox" checked={password ? remember : forget} disabled={!password && !saved} onChange={event => password ? onRemember(event.target.checked) : onForget(event.target.checked)} /> {t(!password && saved ? 'Forget saved SSH credential' : 'Remember SSH credential')}</label>
+        {(canRemember || (saved && !password)) && <label className="check-field wide-field"><input type="checkbox" checked={password ? remember : forget} disabled={!password && !saved} onChange={event => password ? onRemember(event.target.checked) : onForget(event.target.checked)} /> {t(!password && saved ? 'Forget saved SSH credential' : 'Remember SSH credential')}</label>}
         <small className="wide-field">{t('PostgreSQL TLS still verifies the database hostname.')}</small>
       </>}
     </div>

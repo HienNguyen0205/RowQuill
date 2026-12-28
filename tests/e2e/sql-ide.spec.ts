@@ -5,7 +5,7 @@ test('inspects a statement and previews a quick fix and selective alias rename w
   await mountFixture(page);
   await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
   const editor = page.getByRole('textbox', { name: 'SQL editor input' });
-  await editor.press('Control+a');
+  await editor.press('ControlOrMeta+a');
   await page.keyboard.insertText('SELECT o.quantty, o.id FROM orders AS o;');
   await editor.press('Alt+Enter');
   const inspect = page.getByRole('dialog', { name: 'Inspect SQL' });
@@ -29,6 +29,6 @@ test('inspects a statement and previews a quick fix and selective alias rename w
   await expect(rename.getByText('Some occurrences will keep the original name.')).toBeVisible();
   await rename.getByRole('button', { name: 'Apply selected edits' }).press('Enter');
   await expect(page.getByRole('region', { name: 'SQL editor' })).toContainText('SELECT item.quantity, o.id FROM orders AS item;');
-  await editor.press('Control+z');
+  await editor.press('ControlOrMeta+z');
   await expect(page.getByRole('region', { name: 'SQL editor' })).toContainText('SELECT o.quantity, o.id FROM orders AS o;');
 });

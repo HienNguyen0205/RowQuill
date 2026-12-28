@@ -1,6 +1,6 @@
 # Rowquill
 
-Rowquill is a Windows desktop SQL workspace for PostgreSQL 16–18, MySQL 8.4 and SQLite 3. Rust owns database connections, credentials, catalog metadata, statement boundaries, session state, result streaming, transactional table edits, CSV export and workspace storage.
+Rowquill is a desktop SQL workspace for PostgreSQL 16–18, MySQL 8.4 and SQLite 3. Windows is the primary platform, with macOS and Ubuntu package previews in CI. Rust owns database connections, credentials, catalog metadata, statement boundaries, session state, result streaming, transactional table edits, CSV export and workspace storage.
 
 ## Run on Windows
 
@@ -25,6 +25,8 @@ PostgreSQL and MySQL cancellations close the affected session. The next executio
 | `Ctrl+Shift+P` | Open the command palette |
 | `Alt+Enter` | Inspect the current SQL statement |
 | `Ctrl+Alt+R` | Preview a PostgreSQL alias or CTE rename |
+| `Ctrl+Alt+G` | Review SQL file changes in a local Git working tree |
+| `Ctrl+Alt+A` | Inspect PostgreSQL or MySQL sessions and lock waits |
 | `Ctrl+P` / `F12` | Search a selected schema or find the object under the SQL cursor |
 | `Ctrl+Space` | Suggest SQL keywords, columns, aliases and CTEs in scope |
 | `Ctrl+Alt+L` | Format SQL |
@@ -37,6 +39,8 @@ PostgreSQL and MySQL cancellations close the affected session. The next executio
 Press `Enter` on a table to browse it with filters, sorting and paging. In PostgreSQL, `F2` stages a cell edit, `Delete` stages a row removal, and **Review changes** applies the batch in one transaction. MySQL and SQLite table grids are read-only. Use their SQL consoles to update data when the connection permits writes. **Open data preview** in the explorer context menu opens the read-only SQL preview with CSV export.
 
 Use PostgreSQL **SQL tools** for scripts and execution plans. **Explain analyze** requires confirmation before PostgreSQL runs the statement. The command palette also finds recent SQL and saved snippets. **Keyboard shortcuts** edits the keymap, and **Toggle side-by-side SQL tab** opens a comparison pane. Activate the companion tab to edit or run its SQL.
+
+Use **Operations** to review staged and working SQL changes in a Git repository or to follow a session's lock blockers. Both panels support F5 to refresh their snapshot.
 
 In connection settings, **SSH tunnel** accepts a password or private key and a trusted `known_hosts` file. PostgreSQL TLS verifies the original database hostname over the tunnel. Store an SSH password or passphrase in Windows Credential Manager with **Remember SSH credential**. Use **Open table data read-only** to disable grid edits for a profile. Select **Tiếng Việt** in the toolbar for Vietnamese commands and connection tools.
 
@@ -61,6 +65,8 @@ The engine test uses a temporary SQLite file. For the MySQL integration scenario
 [M3 schema and data tools specification](docs/superpowers/specs/rowquill-m3-data-tools-spec.md)
 
 [M4 SQL inspection, quick fixes and refactoring specification](docs/superpowers/specs/rowquill-m4-sql-ide-spec.md)
+
+[M5 operations and platform specification](docs/superpowers/specs/rowquill-m5-operations-spec.md)
 
 [Windows installation and acceptance checklist](docs/release/mvp-checklist.md)
 

@@ -2,7 +2,7 @@ import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
 import type { EditBatch, EditReport, ExplainMode, ExplainPlan, QueryMode, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
-import type { CompletionItem, CompletionRequest, Engine, ObjectDetails, ProductivitySettings, SqlInspection, SqlRename } from './contracts';
+import type { CompletionItem, CompletionRequest, Engine, GitLayer, GitPatch, GitSelection, GitSnapshot, ObjectDetails, ProductivitySettings, ServerActivity, SqlInspection, SqlRename } from './contracts';
 import type { DataDiff, ImportMapping, ImportPreview, ImportReport, SchemaDiff, SchemaSnapshot } from './contracts';
 
 export const desktopAvailable = isTauri();
@@ -37,6 +37,11 @@ export const applyTableEdits = (request: EditBatch) => invoke<EditReport>('apply
 export const resolveStatement = (text: string, selection: TextSelection, engine?: ConnectionProfile['engine']) => invoke<StatementSpan>('resolve_statement', { text, selection, engine });
 export const chooseSqliteFile = () => invoke<string | null>('choose_sqlite_file');
 export const openSqlFile = () => invoke<SqlFile | null>('open_sql_file');
+export const chooseGitWorkspace = () => invoke<GitSelection | null>('choose_git_workspace');
+export const gitWorkspaceStatus = (repositoryId: string) => invoke<GitSnapshot>('git_workspace_status', { repositoryId });
+export const gitWorkspaceDiff = (repositoryId: string, path: string, layer: GitLayer) => invoke<GitPatch>('git_workspace_diff', { repositoryId, path, layer });
+export const openGitSql = (repositoryId: string, path: string) => invoke<SqlFile>('open_git_sql', { repositoryId, path });
+export const inspectServerActivity = (connectionId: string) => invoke<ServerActivity>('inspect_server_activity', { connectionId });
 export const saveSqlFile = (name: string, text: string) => invoke<SavedSqlFile | null>('save_sql_file', { name, text });
 export const openSession = (connectionId: string, preview = false) => invoke<SessionId>('open_session', { connectionId, preview });
 export const closeSession = (sessionId: SessionId) => invoke<void>('close_session', { sessionId });

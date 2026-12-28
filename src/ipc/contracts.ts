@@ -1,6 +1,7 @@
 import { localizeMessage } from '../app/strings';
 
-export interface AppInfo { name: string; version: string }
+export type CredentialStorage = 'windows' | 'keychain' | 'session';
+export interface AppInfo { name: string; version: string; credentialStorage: CredentialStorage }
 export interface AppError { code: string; message: string; details?: string; retryable: boolean; sqlPosition?: number }
 export type ConnectionId = string;
 export type Environment = 'local' | 'development' | 'staging' | 'production';
@@ -56,6 +57,17 @@ export interface SqlFix { label: string; edits: SqlEdit[] }
 export interface SqlDiagnostic extends StatementSpan { code: string; message: string; fixes: SqlFix[] }
 export interface SqlInspection { semantic: boolean; issues: SqlDiagnostic[] }
 export interface SqlRename { name: string; edits: SqlEdit[] }
+export type GitLayer = 'working' | 'staged';
+export type GitChange = 'added' | 'untracked' | 'modified' | 'deleted' | 'renamed' | 'typeChanged';
+export interface GitFile { path: string; staged: GitChange | null; working: GitChange | null; conflicted: boolean }
+export interface GitSnapshot { root: string; branch: string; files: GitFile[]; truncated: boolean }
+export interface GitSelection extends GitSnapshot { repositoryId: string }
+export interface GitPatch { text: string; truncated: boolean }
+export interface ServerSession {
+  id: string; user: string | null; state: string | null; stateSeconds: number | null;
+  transactionSeconds: number | null; waitType: string | null; waitEvent: string | null; blockers: string[];
+}
+export interface ServerActivity { sessions: ServerSession[]; lockCoverage: 'postgres' | 'innoDb' | 'activityOnly'; truncated: boolean }
 export interface TableColumn { name: string; dataType: string; typeOid: number; inputType: string | null; nullable: boolean; editable: boolean; hasDefault: boolean }
 export interface TableRef { object: ObjectRef; endpoint: { host: string; port: number; user: string; ssh: { host: string; port: number; user: string } | null }; oid: number; primaryKey: string[]; columns: TableColumn[] }
 export interface RowIdentity { originalPk: string[]; rowVersion: string }

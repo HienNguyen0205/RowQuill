@@ -18,5 +18,5 @@
       "capabilities": ["main-workspace"]
     }
   },
-  "bundle": { "active": true, "targets": ["msi"], "icon": ["icons/icon.ico"] }
+  "bundle": { "active": true, "targets": ["msi"], "icon": ["icons/icon.ico", "icons/icon.icns", "icons/128x128.png", "icons/128x128@2x.png"] }
 }

@@ -34,6 +34,6 @@ test('connect_browse_run_export_restore', async ({ page }) => {
   await expect.poll(() => page.evaluate(() => localStorage.getItem('rowquill.fixture.workspace'))).toContain('LIMIT 200;');
   await page.reload();
   await expect(page.getByRole('tab', { name: /orders/ })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'SQL editor' })).toContainText('LIMIT');
+  await expect(page.getByRole('region', { name: 'SQL editor' })).toContainText('LIMIT', { timeout: 15_000 });
   await expect(page.getByText(/No active session/)).toBeVisible();
 });

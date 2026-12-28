@@ -1,4 +1,4 @@
-import { CircleAlert, CircleHelp, Clock3, Database, FileCode2, FolderOpen, Moon, PanelLeft, Play, Plus, Save, Square, Sun, Table2, Workflow, X } from 'lucide-react';
+import { Activity, CircleAlert, CircleHelp, Clock3, Database, FileCode2, FolderOpen, Moon, PanelLeft, Play, Plus, Save, Square, Sun, Table2, Workflow, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ConnectionDialog } from '../features/connections/ConnectionDialog';
 import { connectionRequiresReconnect, engineNames, engineOf, environmentLabels } from '../features/connections/connections';
@@ -12,6 +12,8 @@ import { Explorer } from '../features/explorer/Explorer';
 import { ObjectDetails } from '../features/explorer/ObjectDetails';
 import { qualifiedName } from '../features/explorer/objectSearch';
 import { HistoryPanel } from '../features/history/HistoryPanel';
+import { GitWorkspace } from '../features/operations/GitWorkspace';
+import { ServerActivity } from '../features/operations/ServerActivity';
 import { ResultsPreview } from '../features/results/ResultsPreview';
 import { DataTools, type DataMode } from '../features/schema/DataTools';
 import { SchemaTools, type SchemaMode } from '../features/schema/SchemaTools';
@@ -19,7 +21,7 @@ import { TableTab } from '../features/table/TableTab';
 import { TableDialog } from '../features/table/EditDiff';
 import { emptyResult, updateResult, type ResultState } from '../features/results/results';
 import * as ipc from '../ipc/client';
-import { errorMessage, type AppError, type Bookmark, type ConnectionProfile, type ExplainMode, type ExplainPlan, type HistoryItem, type ObjectRef, type ProductivitySettings, type QueryEvent, type QueryMode, type SessionStatus, type SqlDiagnostic, type SqlEdit, type StatementSpan, type TextSelection, type TransactionAction, type WorkspaceDraft, type WorkspaceSnapshot } from '../ipc/contracts';
+import { errorMessage, type AppError, type Bookmark, type ConnectionProfile, type CredentialStorage, type ExplainMode, type ExplainPlan, type GitSelection, type HistoryItem, type ObjectRef, type ProductivitySettings, type QueryEvent, type QueryMode, type SessionStatus, type SqlDiagnostic, type SqlEdit, type SqlFile, type StatementSpan, type TextSelection, type TransactionAction, type WorkspaceDraft, type WorkspaceSnapshot } from '../ipc/contracts';
 import { ActionRegistry } from './actions';
 import { HelpPanel } from './HelpPanel';
 import { KeymapSettings } from './KeymapSettings';
@@ -70,6 +72,9 @@ export function App() {
   const [details, setDetails] = useState<ObjectRef>();
   const [schemaTools, setSchemaTools] = useState<{ mode: SchemaMode; initial?: ObjectRef }>();
   const [dataTools, setDataTools] = useState<{ mode: DataMode; object: ObjectRef }>();
+  const [operations, setOperations] = useState<'git' | 'activity'>();
+  const [gitSelection, setGitSelection] = useState<GitSelection>();
+  const [credentialStorage, setCredentialStorage] = useState<CredentialStorage>('session');
   const [ide, setIde] = useState<IdeRequest>();
   const [inspected, setInspected] = useState<{ request: IdeRequest; issues: SqlDiagnostic[] }>();
   const dataToolBusy = useRef(false);
@@ -110,6 +115,7 @@ export function App() {
   useEffect(() => {
     if (!ipc.desktopAvailable) return;
     let active = true;
+    void ipc.appInfo().then(info => { if (active) setCredentialStorage(info.credentialStorage); }).catch(() => {});
     void ipc.restoreWorkspace().then(snapshot => {
       if (!active) return;
       if (snapshot?.tabs.length) {
@@ -477,6 +483,16 @@ export function App() {
     catch (error) { setNotice(errorMessage(error)); }
   }
 
+  function openGitFile(file: SqlFile) {
+    const comparable = (path: string | null | undefined) => credentialStorage === 'windows'
+      ? path?.replaceAll('\\', '/').replace(/^\/\/\?\//, '').toLowerCase() : path;
+    const existing = tabs.find(item => !item.preview && !item.table && comparable(item.path) === comparable(file.path));
+    setOperations(undefined);
+    if (existing) setActiveId(existing.id);
+    else createConsole(tab.connectionId, file.name, file.text, file.path);
+    window.requestAnimationFrame(() => document.querySelector<HTMLElement>('.split-primary .monaco-editor textarea')?.focus());
+  }
+
   async function saveFile() {
     const text = tab.text;
     try {
@@ -514,6 +530,7 @@ export function App() {
     : busy ? strings.runInProgress : !tab.text.trim() ? strings.statementFirst : '';
   const postgresOnly = t('This SQL tool is available for PostgreSQL connections.');
   const canInspect = ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim();
+  const canInspectActivity = ipc.desktopAvailable && profiles.some(item => engineOf(item) !== 'sqlite');
   const diagnostics = inspected?.request.tabId === tab.id && inspected.request.text === tab.text
     && inspected.request.connectionId === profile?.id && inspected.request.engine === engine ? inspected.issues : undefined;
   const actions = new ActionRegistry(settings.keymap);
@@ -531,6 +548,8 @@ export function App() {
   actions.register({ id: 'find-object', labelKey: 'findObject', shortcut: 'Ctrl+P', isEnabled: () => profiles.length > 0, run: () => { setExplorerHidden(() => false); setSearchSeed(''); setSearchOpen(true); } });
   actions.register({ id: 'schema-tools', labelKey: 'schemaTools', isEnabled: () => profiles.length > 0, run: () => setSchemaTools({ mode: 'diagram' }) });
   actions.register({ id: 'compare-schemas', labelKey: 'compareSchemas', isEnabled: () => profiles.length > 0, run: () => setSchemaTools({ mode: 'compare' }) });
+  actions.register({ id: 'git-workspace', labelKey: 'gitWorkspace', shortcut: 'Ctrl+Alt+G', isEnabled: () => ipc.desktopAvailable, run: () => setOperations('git') });
+  actions.register({ id: 'server-activity', labelKey: 'serverActivity', shortcut: 'Ctrl+Alt+A', isEnabled: () => canInspectActivity, disabledReason: () => 'Choose PostgreSQL or MySQL to inspect server sessions.', run: () => setOperations('activity') });
   actions.register({ id: 'history', labelKey: 'history', shortcut: 'Ctrl+Alt+H', isEnabled: () => ipc.desktopAvailable, run: () => setHistoryOpen(true) });
   actions.register({ id: 'format', labelKey: 'format', shortcut: 'Ctrl+Alt+L', isEnabled: () => postgresTools && ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim(), disabledReason: () => !postgresTools ? postgresOnly : '', run: () => void formatDocument() });
   actions.register({ id: 'inspect-sql', labelKey: 'inspectSql', shortcut: 'Alt+Enter', isEnabled: () => canInspect, run: () => openIde('inspect') });
@@ -570,7 +589,20 @@ export function App() {
     <WorkspaceShell activeTabId={tab.id} actions={actions} explorerHidden={layout.explorerHidden} layout={layout} onLayout={dimensions => setLayout(current => ({ ...current, ...dimensions }))}
       onPalette={() => { if (ipc.desktopAvailable) void ipc.listHistory(undefined, undefined).then(page => setPaletteHistory(page.items)).catch(() => {}); }}
       context={<span className="context-label" title={profile ? engine === 'sqlite' ? profile.sqlitePath : `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? t(environmentLabels[profile.environment]) : t('No connection')}{profile?.ssh && <small>SSH</small>}</span>}
-      controls={<><button className="icon-button" disabled={!profiles.length} onClick={() => setSchemaTools({ mode: 'diagram' })} aria-label={strings.schemaTools} title={strings.schemaTools}><Workflow size={16} /></button><select className="locale-picker" aria-label={t('Interface language')} value={locale} onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}><option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option></select><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (Ctrl+Alt+H)`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (Ctrl+B)`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button><button className="icon-button" onClick={() => setHelpOpen(true)} aria-label={strings.help} title={`${strings.help} (${settings.keymap.help ?? 'F1'})`}><CircleHelp size={16} /></button></>}
+      controls={<>
+        <details className="sql-tools-menu operations-menu"><summary aria-label={t('Operations')} title={t('Operations')}><Activity size={16} /></summary>
+          <div className="sql-tools-popover">{(['git-workspace', 'server-activity'] as const).map((id, index) => {
+            const mode = index === 0 ? 'git' : 'activity';
+            const shortcut = settings.keymap[id] ?? (mode === 'git' ? 'Ctrl+Alt+G' : 'Ctrl+Alt+A');
+            return <button key={id} disabled={mode === 'git' ? !ipc.desktopAvailable : !canInspectActivity} onClick={event => {
+              const menu = event.currentTarget.closest('details');
+              menu?.querySelector('summary')?.focus();
+              menu?.removeAttribute('open');
+              setOperations(mode);
+            }}>{mode === 'git' ? strings.gitWorkspace : strings.serverActivity} <kbd>{shortcut.replaceAll('+', ' ')}</kbd></button>;
+          })}</div>
+        </details>
+        <button className="icon-button" disabled={!profiles.length} onClick={() => setSchemaTools({ mode: 'diagram' })} aria-label={strings.schemaTools} title={strings.schemaTools}><Workflow size={16} /></button><select className="locale-picker" aria-label={t('Interface language')} value={locale} onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}><option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option></select><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (Ctrl+Alt+H)`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (Ctrl+B)`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button><button className="icon-button" onClick={() => setHelpOpen(true)} aria-label={strings.help} title={`${strings.help} (${settings.keymap.help ?? 'F1'})`}><CircleHelp size={16} /></button></>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed}
         onCloseSearch={() => setSearchOpen(false)} onOpenSearch={() => { setSearchSeed(''); setSearchOpen(true); }} onAdd={() => setForm({ profile: null })}
         onActivate={assignConnection} onEdit={item => setForm({ profile: item })} onPreview={object => void openPreview(object)} onBrowse={openTable} onDetails={setDetails} onDraft={openObjectDraft}
@@ -609,7 +641,7 @@ export function App() {
         onDirty={dirty => markTableDirty(item.id, dirty)} onApplying={pending => { if (pending) tableWrites.current.add(item.id); else tableWrites.current.delete(item.id); }} /></div>)}
       status={<><span><span className={`connection-dot ${sessions.current.has(tab.id) ? 'local' : 'unassigned'}`} />{t(tab.status === 'unknown' && engine === 'mysql' && sessions.current.has(tab.id) ? 'Console session open' : tab.status ? sessionLabels[tab.status] : sessions.current.has(tab.id) ? sessionLabels.idle : 'No active session')}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>{profile ? engineNames[engine] : 'SQL'} <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> {t('Switch panel')}</span></>}
     />
-    {form && <ConnectionDialog profile={form.profile} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} />}
+    {form && <ConnectionDialog profile={form.profile} credentialStorage={credentialStorage} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} />}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
     {details && <ObjectDetails object={details} engine={engineOf(profiles.find(item => item.id === details.connectionId))} close={() => setDetails(undefined)} follow={setDetails} />}
     {schemaTools && <SchemaTools initialMode={schemaTools.mode} initial={schemaTools.initial} activeProfile={profile?.id} profiles={profiles}
@@ -618,6 +650,8 @@ export function App() {
       onDraft={(scope, sql) => { setSchemaTools(undefined); createConsole(scope.connectionId, `Migration · ${scope.name}`, sql); }} />}
     {dataTools && <DataTools mode={dataTools.mode} object={dataTools.object} profiles={profiles}
       onClose={() => setDataTools(undefined)} onBusy={value => { dataToolBusy.current = value; }} />}
+    {operations === 'git' && <GitWorkspace selection={gitSelection} onSelect={setGitSelection} onOpen={openGitFile} onClose={() => setOperations(undefined)} />}
+    {operations === 'activity' && <ServerActivity profiles={profiles} activeId={profile?.id} onClose={() => setOperations(undefined)} />}
     {ide && <SqlIdeDialog request={ide} onClose={() => setIde(undefined)}
       onInspect={report => setInspected({ request: ide, issues: report.issues })}
       onApply={edits => applyIdeEdits(ide, edits)}

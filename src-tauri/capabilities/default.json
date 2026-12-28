@@ -15,6 +15,8 @@
     "allow-inspect-sql", "allow-rename-sql-symbol",
     "allow-get-object-details", "allow-browse-table", "allow-apply-table-edits",
     "allow-load-schema", "allow-compare-schemas",
+    "allow-choose-git-workspace", "allow-git-workspace-status", "allow-git-workspace-diff",
+    "allow-open-git-sql", "allow-inspect-server-activity",
     "allow-compare-table-data", "allow-preview-table-import", "allow-discard-table-import", "allow-apply-table-import", "allow-export-table-csv",
     "allow-productivity-settings", "allow-save-productivity-settings",
     "allow-list-history", "allow-clear-history", "core:window:allow-destroy"

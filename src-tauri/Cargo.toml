@@ -19,6 +19,7 @@ tauri-build = { version = "2", optional = true , features = [] }
 [dependencies]
 csv = "1.4"
 futures-util = "0.3"
+git2 = { version = "0.20", default-features = false }
 mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
 rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
 russh = { version = "0.61.2", default-features = false, features = ["ring", "rsa"] }
@@ -42,3 +43,6 @@ rand = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6", features = ["apple-native"] }

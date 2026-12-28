@@ -26,9 +26,11 @@ use tauri_plugin_dialog::DialogExt;
 use zeroize::Zeroizing;
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct AppInfo {
     name: &'static str,
     version: &'static str,
+    credential_storage: &'static str,
 }
 
 #[tauri::command]
@@ -36,6 +38,13 @@ pub(crate) fn app_info() -> AppInfo {
     AppInfo {
         name: "Rowquill",
         version: env!("CARGO_PKG_VERSION"),
+        credential_storage: if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "keychain"
+        } else {
+            "session"
+        },
     }
 }
 
@@ -54,7 +63,7 @@ impl From<CredentialInput> for CredentialChange {
             CredentialInput::Forget => Self::Forget,
             CredentialInput::Set { password, remember } => Self::Set {
                 password: Zeroizing::new(password),
-                remember,
+                remember: remember && cfg!(any(windows, target_os = "macos")),
             },
         }
     }
@@ -444,12 +453,16 @@ pub(crate) async fn open_sql_file(app: AppHandle) -> Result<Option<SqlFile>, App
     let Some(path) = pick_file(&app, "Open SQL file", "SQL files", &["sql"]).await? else {
         return Ok(None);
     };
-    let text = read_text(&path, 8 * 1024 * 1024).await?;
-    Ok(Some(SqlFile {
-        name: filename(&path),
+    read_sql_document(&path).await.map(Some)
+}
+
+pub(crate) async fn read_sql_document(path: &std::path::Path) -> Result<SqlFile, AppError> {
+    let text = read_text(path, 8 * 1024 * 1024).await?;
+    Ok(SqlFile {
+        name: filename(path),
         text: text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned(),
         path: path.to_string_lossy().into_owned(),
-    }))
+    })
 }
 
 fn filename(path: &std::path::Path) -> String {

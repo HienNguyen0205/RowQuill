@@ -17,7 +17,7 @@ test('retains the first statement result when the next statement fails', async (
   await mountFixture(page, { failScript: true });
   await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
   const editor = page.getByRole('textbox', { name: 'SQL editor input' });
-  await editor.press('Control+a');
+  await editor.press('ControlOrMeta+a');
   await page.keyboard.insertText('SELECT 42 AS first; SELECT 1 / 0; SELECT 99 AS skipped;');
   await editor.press('Control+Shift+Enter');
   await expect(page.getByRole('region', { name: 'Query results' }).getByRole('alert')).toContainText('division by zero');

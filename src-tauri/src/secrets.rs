@@ -42,14 +42,25 @@ impl CredentialStore for MemorySecrets {
     }
 }
 
-#[cfg(windows)]
-pub struct WindowsSecrets;
+#[cfg(any(windows, target_os = "macos"))]
+pub struct NativeSecrets;
 
 #[cfg(windows)]
-impl CredentialStore for WindowsSecrets {
+pub use NativeSecrets as WindowsSecrets;
+
+#[cfg(any(windows, target_os = "macos"))]
+fn native_entry(id: &str) -> Result<keyring::Entry, AppError> {
+    #[cfg(windows)]
+    let entry = keyring::Entry::new_with_target(&format!("rowquill/{id}"), "Rowquill", id);
+    #[cfg(target_os = "macos")]
+    let entry = keyring::Entry::new("com.rowquill.desktop", id);
+    entry.map_err(|_| credential_error())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl CredentialStore for NativeSecrets {
     fn get(&self, id: &str) -> Result<Option<Zeroizing<String>>, AppError> {
-        let entry = keyring::Entry::new_with_target(&format!("rowquill/{id}"), "Rowquill", id)
-            .map_err(|_| credential_error())?;
+        let entry = native_entry(id)?;
         match entry.get_password() {
             Ok(secret) => Ok(Some(Zeroizing::new(secret))),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -58,8 +69,7 @@ impl CredentialStore for WindowsSecrets {
     }
 
     fn put(&self, id: &str, value: Option<&str>) -> Result<(), AppError> {
-        let entry = keyring::Entry::new_with_target(&format!("rowquill/{id}"), "Rowquill", id)
-            .map_err(|_| credential_error())?;
+        let entry = native_entry(id)?;
         let result = match value {
             Some(value) => entry.set_password(value),
             None => match entry.delete_credential() {

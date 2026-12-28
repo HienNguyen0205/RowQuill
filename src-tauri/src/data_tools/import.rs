@@ -297,7 +297,7 @@ impl<'de> Deserialize<'de> for JsonRow {
                         return Err(M::Error::custom("too many JSON fields"));
                     }
                 }
-                Ok(JsonRow(problem.map_or_else(|| Ok(values), Err)))
+                Ok(JsonRow(problem.map_or(Ok(values), Err)))
             }
         }
         deserializer.deserialize_map(RowVisitor)

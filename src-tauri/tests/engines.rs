@@ -1,6 +1,7 @@
 use rowquill::{
     catalog::{Catalog, ObjectKind, ObjectRef},
     driver,
+    monitor::{self, LockCoverage},
     postgres::{
         connection::ConnectCredentials,
         table::{Filter, Sort, TableBrowseRequest},
@@ -205,6 +206,109 @@ fn mysql_fixture() -> (ConnectionProfile, String) {
         profile,
         std::env::var("ROWQUILL_TEST_MYSQL_PASSWORD").expect("fixture password"),
     )
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_activity_uses_visible_sessions_and_reports_lock_coverage() {
+    use mysql_async::{Conn, OptsBuilder, SslOpts, prelude::Queryable};
+
+    let (profile, password) = mysql_fixture();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let ca = std::fs::read(std::env::var_os("ROWQUILL_TEST_MYSQL_CA").unwrap()).unwrap();
+    let options = OptsBuilder::default()
+        .ip_or_hostname(&profile.host)
+        .tcp_port(profile.port)
+        .db_name(Some(&profile.database))
+        .user(Some(&profile.user))
+        .pass(Some(&password))
+        .prefer_socket(false)
+        .ssl_opts(SslOpts::default().with_root_certs(vec![ca.into()]));
+    let mut blocker = Conn::new(options.clone()).await.unwrap();
+    let mut waiter = Conn::new(options).await.unwrap();
+    let blocker_id = blocker
+        .query_first::<u64, _>("SELECT CONNECTION_ID()")
+        .await
+        .unwrap()
+        .unwrap()
+        .to_string();
+    let waiter_id = waiter
+        .query_first::<u64, _>("SELECT CONNECTION_ID()")
+        .await
+        .unwrap()
+        .unwrap()
+        .to_string();
+    let initial = monitor::inspect(&profile, credentials).await.unwrap();
+    assert!(initial.sessions.iter().any(|row| row.id == blocker_id));
+    assert!(initial.sessions.iter().any(|row| row.id == waiter_id));
+    if std::env::var("ROWQUILL_TEST_MYSQL_LOCKS").as_deref() != Ok("1") {
+        assert!(matches!(initial.lock_coverage, LockCoverage::ActivityOnly));
+        return;
+    }
+    assert!(matches!(initial.lock_coverage, LockCoverage::InnoDb));
+    let table = format!("rq_m5_lock_{}", uuid::Uuid::new_v4().simple());
+    blocker
+        .query_drop(format!(
+            "CREATE TABLE {table}(id INT PRIMARY KEY, score INT) ENGINE=InnoDB"
+        ))
+        .await
+        .unwrap();
+    blocker
+        .query_drop(format!("INSERT INTO {table} VALUES(1, 1)"))
+        .await
+        .unwrap();
+
+    let mut observed = Vec::new();
+    for visible in [true, false] {
+        if !visible {
+            blocker.query_drop("USE information_schema").await.unwrap();
+        }
+        blocker.query_drop("START TRANSACTION").await.unwrap();
+        blocker
+            .query_drop(format!("UPDATE rowquill.{table} SET score=2 WHERE id=1"))
+            .await
+            .unwrap();
+        let statement = format!("UPDATE {table} SET score=3 WHERE id=1");
+        let waiting = tokio::spawn(async move {
+            waiter.query_drop(statement).await.unwrap();
+            waiter
+        });
+        observed.push(
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let report = monitor::inspect(&profile, credentials).await.unwrap();
+                    assert_eq!(
+                        report.sessions.iter().any(|row| row.id == blocker_id),
+                        visible
+                    );
+                    if report.sessions.iter().any(|row| {
+                        row.id == waiter_id
+                            && row.wait_type.as_deref() == Some("Lock")
+                            && row.blockers.contains(&blocker_id) == visible
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                }
+            })
+            .await
+            .is_ok(),
+        );
+        blocker.query_drop("ROLLBACK").await.unwrap();
+        waiter = waiting.await.unwrap();
+    }
+    waiter
+        .query_drop(format!("DROP TABLE {table}"))
+        .await
+        .unwrap();
+    assert_eq!(
+        observed,
+        [true, true],
+        "the waiter needs to remain visible with either a visible or hidden blocker"
+    );
 }
 
 #[tokio::test]
