@@ -1,3 +1,4 @@
+pub mod cross_source;
 mod import;
 
 pub use import::{
@@ -24,6 +25,10 @@ use std::{
     fmt::Write as _,
     io::{BufWriter, Write as _},
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio_postgres::SimpleQueryMessage;
@@ -120,13 +125,27 @@ impl From<Option<String>> for Cell {
 
 trait Sink: Send + 'static {
     fn row(&mut self, row: Vec<Cell>) -> Result<(), AppError>;
+
+    fn complete(&self) -> bool {
+        false
+    }
 }
 
 async fn scan<T: Sink>(
     profile: &ConnectionProfile,
     credentials: ConnectCredentials<'_>,
     sql: String,
+    sink: T,
+) -> Result<T, AppError> {
+    scan_controlled(profile, credentials, sql, sink, None).await
+}
+
+async fn scan_controlled<T: Sink>(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    sql: String,
     mut sink: T,
+    stop: Option<Arc<AtomicBool>>,
 ) -> Result<T, AppError> {
     match profile.engine {
         Engine::Postgres => {
@@ -149,6 +168,9 @@ async fn scan<T: Sink>(
                             .map(|index| row.get(index).map(str::to_owned).into())
                             .collect(),
                     )?;
+                    if sink.complete() {
+                        break;
+                    }
                 }
             }
         }
@@ -172,6 +194,9 @@ async fn scan<T: Sink>(
                         .map(Cell::from)
                         .collect(),
                 )?;
+                if sink.complete() {
+                    return Ok(sink);
+                }
             }
             stream
                 .drop_result()
@@ -183,6 +208,11 @@ async fn scan<T: Sink>(
             return tokio::task::spawn_blocking(move || {
                 use rusqlite::types::ValueRef;
                 let conn = sqlite::open_file(&profile, true)?;
+                if let Some(stop) = stop {
+                    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DQS_DML, false)
+                        .map_err(sqlite::query_error)?;
+                    conn.progress_handler(1_000, Some(move || stop.load(Ordering::Relaxed)));
+                }
                 let mut statement = conn.prepare(&sql).map_err(sqlite::query_error)?;
                 let width = statement.column_count();
                 let mut rows = statement.query([]).map_err(sqlite::query_error)?;
@@ -207,6 +237,9 @@ async fn scan<T: Sink>(
                         })
                         .collect::<Result<Vec<_>, AppError>>()?;
                     sink.row(cells)?;
+                    if sink.complete() {
+                        break;
+                    }
                 }
                 Ok(sink)
             })

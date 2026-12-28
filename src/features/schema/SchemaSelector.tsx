@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useMessage } from '../../app/strings';
 import { listChildren } from '../../ipc/client';
 import { errorMessage, type ConnectionProfile, type ObjectRef } from '../../ipc/contracts';
 import { databaseRef } from '../explorer/objectSearch';
 
-export function SchemaSelector({ profiles, initial, label, preferredId, onChange }: {
+export function SchemaSelector({ profiles, initial, label, preferredId, onChange, children, initialFocus, disabled }: {
   profiles: ConnectionProfile[]; initial?: ObjectRef; label: string; preferredId?: string; onChange: (scope?: ObjectRef) => void;
+  children?: ReactNode; initialFocus?: boolean; disabled?: boolean;
 }) {
   const t = useMessage();
   const [id, setId] = useState(initial?.connectionId ?? preferredId ?? profiles[0]?.id ?? '');
@@ -28,9 +29,9 @@ export function SchemaSelector({ profiles, initial, label, preferredId, onChange
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [current, initial, onChange]);
-  return <fieldset className="schema-scope">
+  return <fieldset className="schema-scope" disabled={disabled}>
     <legend>{t(label)}</legend>
-    <label>{t('Connection')}<select aria-label={`${t(label)} · ${t('Connection')}`} value={id} onChange={event => {
+    <label>{t('Connection')}<select data-autofocus={initialFocus || undefined} aria-label={`${t(label)} · ${t('Connection')}`} value={id} onChange={event => {
       onChange(); setName(''); setScopes([]); setId(event.target.value);
     }}>
       {!current && <option value="">{t('Select connection')}</option>}
@@ -42,6 +43,7 @@ export function SchemaSelector({ profiles, initial, label, preferredId, onChange
       {!scopes.length && <option value="">{t(loading ? 'Loading schemas…' : 'No visible schemas')}</option>}
       {scopes.map(scope => <option value={scope.name} key={scope.name}>{scope.name}</option>)}
     </select></label>
+    {children}
     {error && <p role="alert" className="notice-error">{error}</p>}
   </fieldset>;
 }

@@ -21,6 +21,8 @@ pub mod workspace;
 #[cfg(feature = "desktop")]
 mod ipc;
 #[cfg(feature = "desktop")]
+mod ipc_cross_source;
+#[cfg(feature = "desktop")]
 mod ipc_operations;
 #[cfg(feature = "desktop")]
 mod ipc_tools;
@@ -62,6 +64,7 @@ pub fn run() {
             app.manage(Arc::new(export::ResultCache::default()));
             app.manage(ipc_tools::ImportDraft::default());
             app.manage(ipc_operations::GitSelection::default());
+            app.manage(ipc_cross_source::CrossSourceJobs::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -79,6 +82,9 @@ pub fn run() {
             ipc_operations::git_workspace_diff,
             ipc_operations::open_git_sql,
             ipc_operations::inspect_server_activity,
+            ipc_cross_source::preview_cross_source,
+            ipc_cross_source::run_cross_source,
+            ipc_cross_source::cancel_cross_source,
             ipc::save_sql_file,
             ipc::open_session,
             ipc::close_session,

@@ -22,6 +22,7 @@ export const strings = {
   renameSql: 'Rename SQL symbol',
   gitWorkspace: 'Git workspace',
   serverActivity: 'Sessions and locks',
+  crossSource: 'Cross-source query',
   help: 'Rowquill help',
 } as const;
 

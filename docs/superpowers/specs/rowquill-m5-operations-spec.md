@@ -7,6 +7,6 @@ Kế hoạch M5 yêu cầu xếp thứ tự các hạng mục theo phản hồi 
 | 1 | [Git workspace](rowquill-m5-git-workspace-spec.md) | Trạng thái và diff tệp SQL trong kho cục bộ, mở tệp vào editor |
 | 2 | [Phiên và khóa](rowquill-m5-server-activity-spec.md) | Snapshot theo quyền của kết nối PostgreSQL và MySQL, theo dõi phiên chờ và phiên chặn |
 | 3 | [Desktop đa nền tảng](rowquill-m5-platform-preview-spec.md) | MSI Windows và ma trận CI cho ứng viên macOS, Linux |
-| 4 | [Truy vấn xuyên nguồn](rowquill-m5-cross-source-spec.md) | Đề xuất nối hai bảng qua hai profile |
+| 4 | [Truy vấn xuyên nguồn](rowquill-m5-cross-source-spec.md) | Nối trong hai bảng qua hai profile, xem trước nguồn và xuất kết quả |
 | 5 | [Xác thực doanh nghiệp](rowquill-m5-enterprise-auth-spec.md) | Đề xuất tích hợp một cặp nhà cung cấp và engine |
 | 6 | [Debugger theo engine](rowquill-m5-debugger-spec.md) | Đề xuất thử nghiệm PostgreSQL trên thủ tục fixture |

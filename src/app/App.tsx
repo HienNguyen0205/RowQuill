@@ -12,6 +12,7 @@ import { Explorer } from '../features/explorer/Explorer';
 import { ObjectDetails } from '../features/explorer/ObjectDetails';
 import { qualifiedName } from '../features/explorer/objectSearch';
 import { HistoryPanel } from '../features/history/HistoryPanel';
+import { CrossSource } from '../features/operations/CrossSource';
 import { GitWorkspace } from '../features/operations/GitWorkspace';
 import { ServerActivity } from '../features/operations/ServerActivity';
 import { ResultsPreview } from '../features/results/ResultsPreview';
@@ -72,7 +73,7 @@ export function App() {
   const [details, setDetails] = useState<ObjectRef>();
   const [schemaTools, setSchemaTools] = useState<{ mode: SchemaMode; initial?: ObjectRef }>();
   const [dataTools, setDataTools] = useState<{ mode: DataMode; object: ObjectRef }>();
-  const [operations, setOperations] = useState<'git' | 'activity'>();
+  const [operations, setOperations] = useState<'git' | 'activity' | 'cross-source'>();
   const [gitSelection, setGitSelection] = useState<GitSelection>();
   const [credentialStorage, setCredentialStorage] = useState<CredentialStorage>('session');
   const [ide, setIde] = useState<IdeRequest>();
@@ -550,6 +551,7 @@ export function App() {
   actions.register({ id: 'compare-schemas', labelKey: 'compareSchemas', isEnabled: () => profiles.length > 0, run: () => setSchemaTools({ mode: 'compare' }) });
   actions.register({ id: 'git-workspace', labelKey: 'gitWorkspace', shortcut: 'Ctrl+Alt+G', isEnabled: () => ipc.desktopAvailable, run: () => setOperations('git') });
   actions.register({ id: 'server-activity', labelKey: 'serverActivity', shortcut: 'Ctrl+Alt+A', isEnabled: () => canInspectActivity, disabledReason: () => 'Choose PostgreSQL or MySQL to inspect server sessions.', run: () => setOperations('activity') });
+  actions.register({ id: 'cross-source', labelKey: 'crossSource', shortcut: 'Ctrl+Alt+J', isEnabled: () => ipc.desktopAvailable && profiles.length >= 2, disabledReason: () => t('Add two connections to join data across sources.'), run: () => setOperations('cross-source') });
   actions.register({ id: 'history', labelKey: 'history', shortcut: 'Ctrl+Alt+H', isEnabled: () => ipc.desktopAvailable, run: () => setHistoryOpen(true) });
   actions.register({ id: 'format', labelKey: 'format', shortcut: 'Ctrl+Alt+L', isEnabled: () => postgresTools && ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim(), disabledReason: () => !postgresTools ? postgresOnly : '', run: () => void formatDocument() });
   actions.register({ id: 'inspect-sql', labelKey: 'inspectSql', shortcut: 'Alt+Enter', isEnabled: () => canInspect, run: () => openIde('inspect') });
@@ -591,16 +593,13 @@ export function App() {
       context={<span className="context-label" title={profile ? engine === 'sqlite' ? profile.sqlitePath : `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? t(environmentLabels[profile.environment]) : t('No connection')}{profile?.ssh && <small>SSH</small>}</span>}
       controls={<>
         <details className="sql-tools-menu operations-menu"><summary aria-label={t('Operations')} title={t('Operations')}><Activity size={16} /></summary>
-          <div className="sql-tools-popover">{(['git-workspace', 'server-activity'] as const).map((id, index) => {
-            const mode = index === 0 ? 'git' : 'activity';
-            const shortcut = settings.keymap[id] ?? (mode === 'git' ? 'Ctrl+Alt+G' : 'Ctrl+Alt+A');
-            return <button key={id} disabled={mode === 'git' ? !ipc.desktopAvailable : !canInspectActivity} onClick={event => {
+          <div className="sql-tools-popover">{actions.list().filter(action => ['git-workspace', 'server-activity', 'cross-source'].includes(action.id)).map(action =>
+            <button key={action.id} disabled={!action.isEnabled()} onClick={event => {
               const menu = event.currentTarget.closest('details');
               menu?.querySelector('summary')?.focus();
               menu?.removeAttribute('open');
-              setOperations(mode);
-            }}>{mode === 'git' ? strings.gitWorkspace : strings.serverActivity} <kbd>{shortcut.replaceAll('+', ' ')}</kbd></button>;
-          })}</div>
+              action.run();
+            }}>{strings[action.labelKey]} {action.shortcut && <kbd>{action.shortcut.replaceAll('+', ' ')}</kbd>}</button>)}</div>
         </details>
         <button className="icon-button" disabled={!profiles.length} onClick={() => setSchemaTools({ mode: 'diagram' })} aria-label={strings.schemaTools} title={strings.schemaTools}><Workflow size={16} /></button><select className="locale-picker" aria-label={t('Interface language')} value={locale} onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}><option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option></select><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (Ctrl+Alt+H)`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (Ctrl+B)`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button><button className="icon-button" onClick={() => setHelpOpen(true)} aria-label={strings.help} title={`${strings.help} (${settings.keymap.help ?? 'F1'})`}><CircleHelp size={16} /></button></>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed}
@@ -652,6 +651,7 @@ export function App() {
       onClose={() => setDataTools(undefined)} onBusy={value => { dataToolBusy.current = value; }} />}
     {operations === 'git' && <GitWorkspace selection={gitSelection} onSelect={setGitSelection} onOpen={openGitFile} onClose={() => setOperations(undefined)} />}
     {operations === 'activity' && <ServerActivity profiles={profiles} activeId={profile?.id} onClose={() => setOperations(undefined)} />}
+    {operations === 'cross-source' && <CrossSource profiles={profiles} activeId={profile?.id} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} onClose={() => setOperations(undefined)} />}
     {ide && <SqlIdeDialog request={ide} onClose={() => setIde(undefined)}
       onInspect={report => setInspected({ request: ide, issues: report.issues })}
       onApply={edits => applyIdeEdits(ide, edits)}

@@ -27,6 +27,7 @@ PostgreSQL and MySQL cancellations close the affected session. The next executio
 | `Ctrl+Alt+R` | Preview a PostgreSQL alias or CTE rename |
 | `Ctrl+Alt+G` | Review SQL file changes in a local Git working tree |
 | `Ctrl+Alt+A` | Inspect PostgreSQL or MySQL sessions and lock waits |
+| `Ctrl+Alt+J` | Preview and join data from two saved connections |
 | `Ctrl+P` / `F12` | Search a selected schema or find the object under the SQL cursor |
 | `Ctrl+Space` | Suggest SQL keywords, columns, aliases and CTEs in scope |
 | `Ctrl+Alt+L` | Format SQL |

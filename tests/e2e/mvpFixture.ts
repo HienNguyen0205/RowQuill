@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean } = {}) {
-  await page.addInitScript(({ large, empty, failScript, dataTools }) => {
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean } = {}) {
+  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
     const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
@@ -32,7 +32,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     };
     let externallyStaged = false;
     let activityUnavailable = false;
-    let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : [example]));
+    const sqlite = { ...example, id: '7d4fa964-b519-4cc2-9c7d-caf8dd2391e1', label: 'Local SQLite', engine: 'sqlite', database: 'main' };
+    let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : crossSource ? [example, sqlite] : [example]));
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
     host.__rowquillFixture = { exports, invocations, stageGitFile: () => { externallyStaged = true; },
@@ -51,6 +52,16 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'plugin:event|listen': events.set(String(args.event), Number(args.handler)); return Number(args.handler);
           case 'plugin:event|unlisten': case 'plugin:window|destroy': return;
           case 'app_info': return { name: 'Rowquill', version: '1.0.0', credentialStorage: 'windows' };
+          case 'preview_cross_source': return {
+            left: { rows: 3, rowLimited: false, columns: ['customer'] }, right: { rows: 2, rowLimited: false, columns: ['customer'] },
+            inputRowLimit: 2000, outputRowLimit: 5000, byteLimit: 4194304, cellByteLimit: 65536,
+          };
+          case 'run_cross_source': return {
+            data: { columns: ['Left · customer', 'Right · customer'], rows: [['Sài Gòn', 'Sài Gòn']] },
+            left: { rows: 3, rowLimited: false, byteLimited: false }, right: { rows: 2, rowLimited: false, byteLimited: false },
+            outputLimited: false,
+          };
+          case 'cancel_cross_source': return;
           case 'choose_git_workspace': return git;
           case 'git_workspace_status': return externallyStaged ? { ...git, files: [{ ...git.files[0], working: null }, git.files[1]] } : git;
           case 'git_workspace_diff': return { text: args.layer === 'staged' ? "-SELECT 10;\n+SELECT 20;\n" : "-SELECT 20;\n+SELECT 30;\n", truncated: false };

@@ -5,8 +5,8 @@ import { useMessage } from '../../app/strings';
 
 export interface PendingEdit { row: number; operation: EditOperation }
 
-export function TableDialog({ title, description, onClose, busy, className = '', children }: {
-  title: string; description?: string; onClose: () => void; busy?: boolean; className?: string; children: ReactNode;
+export function TableDialog({ title, description, onClose, busy, className = '', icon, children }: {
+  title: string; description?: string; onClose: () => void; busy?: boolean; className?: string; icon?: ReactNode; children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const t = useMessage();
@@ -19,8 +19,11 @@ export function TableDialog({ title, description, onClose, busy, className = '',
     dialog?.querySelector<HTMLElement>('[data-autofocus]')?.focus();
     return () => { dialog?.close?.(); if (previous instanceof HTMLElement) previous.focus(); };
   }, []);
-  return <dialog ref={ref} aria-labelledby={id} className={`connection-dialog table-dialog ${className}`} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-    <header className="dialog-header"><span className="section-icon"><GitCompareArrows size={18} /></span><div><h2 id={id}>{t(title)}</h2>{description && <p>{t(description)}</p>}</div><button className="icon-button" aria-label={t('Close')} disabled={busy} onClick={onClose}><X size={16} /></button></header>
+  return <dialog ref={ref} aria-labelledby={id} className={`connection-dialog table-dialog ${className}`} onCancel={event => {
+    if (event.target !== event.currentTarget) return;
+    event.preventDefault(); if (!busy) onClose();
+  }}>
+    <header className="dialog-header"><span className="section-icon">{icon ?? <GitCompareArrows size={18} />}</span><div><h2 id={id}>{t(title)}</h2>{description && <p>{t(description)}</p>}</div><button className="icon-button" aria-label={t('Close')} disabled={busy} onClick={onClose}><X size={16} /></button></header>
     {children}
   </dialog>;
 }

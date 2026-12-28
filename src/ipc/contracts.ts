@@ -29,6 +29,25 @@ export interface ConnectionProfile {
 export type CredentialChange = { kind: 'keep' | 'forget' } | { kind: 'set'; remember: boolean; password: string };
 export interface ConnectionTest { serverVersion: string; database: string }
 export type ObjectKind = 'database' | 'schema' | 'table' | 'view' | 'column' | 'sequence' | 'function';
+
+export interface JoinInput { object: ObjectRef; key: string }
+export interface JoinRequest { left: JoinInput; right: JoinInput }
+export interface JoinSourcePreview { columns: string[]; rows: number; rowLimited: boolean }
+export interface JoinPreview {
+  left: JoinSourcePreview;
+  right: JoinSourcePreview;
+  inputRowLimit: number;
+  outputRowLimit: number;
+  byteLimit: number;
+  cellByteLimit: number;
+}
+export interface JoinSourceRead { rows: number; rowLimited: boolean; byteLimited: boolean }
+export interface JoinResult {
+  data: { columns: string[]; rows: (string | null)[][] };
+  left: JoinSourceRead;
+  right: JoinSourceRead;
+  outputLimited: boolean;
+}
 export interface ObjectRef {
   connectionId: ConnectionId; database: string; schema?: string | null; kind: ObjectKind;
   name: string; relation?: string | null; dataType?: string | null;

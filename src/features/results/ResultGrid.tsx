@@ -1,10 +1,11 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, ArrowUp, Columns3, Copy, Download, PanelRight, Search, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Columns3, Copy, Download, PanelRight, Search } from 'lucide-react';
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useMessage } from '../../app/strings';
 import * as ipc from '../../ipc/client';
 import { errorMessage, type ExportSpec, type Row } from '../../ipc/contracts';
 import { CellInspector } from './CellInspector';
+import { TableDialog } from '../table/EditDiff';
 import { bounds, orderedRows, rowHeights, toTsv, type Density, type GridPoint, type GridSelection, type SortOrder } from './gridModel';
 import './grid.css';
 
@@ -174,14 +175,15 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
     </div>
     <div className="grid-footer"><span>{rowIds.length.toLocaleString()} {t('shown')} · {rows.length.toLocaleString()} {t('loaded')} {truncated && `· ${t('Truncated')}`}</span><span aria-live="polite">{notice || t(table ? 'Arrows to move · F2 to edit · Delete to stage removal' : 'Arrows to move · Shift to extend · Enter to inspect')}</span></div>
     {error && !exportDraft && <p className="grid-error notice-error" role="alert">{error}</p>}
-    {exportDraft && <div className="modal-backdrop"><dialog open className="connection-dialog export-dialog" aria-label="Export CSV" onKeyDown={event => { if (event.key === 'Escape' && !exporting) setExportDraft(undefined); }}>
-      <header className="dialog-header"><span className="section-icon"><Download size={19} /></span><div><h2>Export CSV</h2><p>{exportDraft.rowIds.length.toLocaleString()} {exportDraft.rowIds.length === 1 ? 'row' : 'rows'} shown · {exportDraft.columnIds.length} columns</p></div><button className="icon-button" aria-label="Close CSV export" disabled={exporting} onClick={() => setExportDraft(undefined)}><X size={16} /></button></header>
+    {exportDraft && <TableDialog title="Export CSV" className="export-dialog" icon={<Download size={19} />}
+      description={`${exportDraft.rowIds.length.toLocaleString()} ${exportDraft.rowIds.length === 1 ? 'row' : 'rows'} shown · ${exportDraft.columnIds.length} columns`}
+      busy={exporting} onClose={() => setExportDraft(undefined)}>
       <div className="export-fields">{truncated && <p className="notice-warning">Only loaded preview rows are included.</p>}
-        <label><input type="checkbox" autoFocus checked={exportDraft.neutralizeFormulas} onChange={event => setExportDraft({ ...exportDraft, neutralizeFormulas: event.target.checked })} /> Neutralize spreadsheet formulas</label>
+        <label><input type="checkbox" data-autofocus checked={exportDraft.neutralizeFormulas} onChange={event => setExportDraft({ ...exportDraft, neutralizeFormulas: event.target.checked })} /> Neutralize spreadsheet formulas</label>
         <label>NULL marker <input maxLength={64} value={exportDraft.nullMarker} onChange={event => setExportDraft({ ...exportDraft, nullMarker: event.target.value })} /></label>
         <small>NULL is written as <code>{JSON.stringify(exportDraft.nullMarker)}</code>. Empty strings remain empty.</small>
         {error && <p role="alert" className="notice-error">{error}</p>}
       </div><footer className="dialog-footer"><button className="quiet-button" disabled={exporting} onClick={() => setExportDraft(undefined)}>Cancel</button><button className="primary-button" disabled={exporting} onClick={() => void exportCsv()}>{exporting ? 'Saving…' : 'Choose file…'}</button></footer>
-    </dialog></div>}
+    </TableDialog>}
   </div>;
 }

@@ -37,7 +37,7 @@ jobs:
           path: test-results/desktop.xml
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test sql_span --test ipc_contract --test export --test workspace --test sql_assist --test sql_ide --test engines --test schema_tools --test operations
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test sql_span --test ipc_contract --test export --test workspace --test sql_assist --test sql_ide --test engines --test schema_tools --test operations --test cross_source
       - run: npm run tauri build -- --bundles msi -- --locked
       - name: Hash Windows installers
         shell: pwsh
@@ -78,7 +78,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev zlib1g-dev
       - run: npm ci
-      - run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test operations --test workspace --test engines
+      - run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test operations --test workspace --test engines --test cross_source
       - name: Install Chromium on Linux
         if: runner.os == 'Linux'
         run: npx playwright install --with-deps chromium
@@ -123,6 +123,14 @@ jobs:
       - name: Test PostgreSQL session and lock monitoring
         shell: bash
         run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test operations -- --ignored postgres_activity_links_a_waiter_to_its_blocker 2>&1 | tee -a postgres-tests.log
+      - name: Start MySQL for cross-source tests
+        run: bash tests/fixtures/mysql/start-ci.sh
+      - name: Test cross-source joins with PostgreSQL, MySQL and SQLite
+        shell: bash
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cross_source -- --ignored 2>&1 | tee -a postgres-tests.log
+      - name: Stop MySQL fixture
+        if: always()
+        run: docker rm -f rowquill-mysql || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

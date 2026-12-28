@@ -4,6 +4,7 @@ import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, Credentia
 import type { EditBatch, EditReport, ExplainMode, ExplainPlan, QueryMode, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
 import type { CompletionItem, CompletionRequest, Engine, GitLayer, GitPatch, GitSelection, GitSnapshot, ObjectDetails, ProductivitySettings, ServerActivity, SqlInspection, SqlRename } from './contracts';
 import type { DataDiff, ImportMapping, ImportPreview, ImportReport, SchemaDiff, SchemaSnapshot } from './contracts';
+import type { JoinPreview, JoinRequest, JoinResult } from './contracts';
 
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
@@ -42,6 +43,10 @@ export const gitWorkspaceStatus = (repositoryId: string) => invoke<GitSnapshot>(
 export const gitWorkspaceDiff = (repositoryId: string, path: string, layer: GitLayer) => invoke<GitPatch>('git_workspace_diff', { repositoryId, path, layer });
 export const openGitSql = (repositoryId: string, path: string) => invoke<SqlFile>('open_git_sql', { repositoryId, path });
 export const inspectServerActivity = (connectionId: string) => invoke<ServerActivity>('inspect_server_activity', { connectionId });
+export const previewCrossSource = (jobId: string, request: JoinRequest) => invoke<JoinPreview>('preview_cross_source', { jobId, request });
+export const runCrossSource = (jobId: string, request: JoinRequest, columns: { left: string[]; right: string[] }) =>
+  invoke<JoinResult>('run_cross_source', { jobId, request, columns });
+export const cancelCrossSource = (jobId: string) => invoke<void>('cancel_cross_source', { jobId });
 export const saveSqlFile = (name: string, text: string) => invoke<SavedSqlFile | null>('save_sql_file', { name, text });
 export const openSession = (connectionId: string, preview = false) => invoke<SessionId>('open_session', { connectionId, preview });
 export const closeSession = (sessionId: SessionId) => invoke<void>('close_session', { sessionId });

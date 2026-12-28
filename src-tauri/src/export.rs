@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Serialize)]
 pub struct ResultData {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Option<String>>>,
@@ -50,6 +50,18 @@ impl ResultCache {
                 run_id: run_id.into(),
                 results: HashMap::new(),
                 finished: false,
+            },
+        );
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn store_finished(&self, owner: &str, tab_id: &str, run_id: &str, data: ResultData) {
+        self.captures().insert(
+            (owner.into(), tab_id.into()),
+            Capture {
+                run_id: run_id.into(),
+                results: HashMap::from([(0, Arc::new(data))]),
+                finished: true,
             },
         );
     }
