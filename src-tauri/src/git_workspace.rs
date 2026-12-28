@@ -122,7 +122,7 @@ impl GitWorkspace {
     pub fn snapshot(&self) -> Result<GitSnapshot, AppError> {
         let repo = self.repository()?;
         let head = repo.find_reference("HEAD").map_err(|_| repo_error())?;
-        let branch = if let Some(target) = head.symbolic_target() {
+        let branch = if let Some(target) = head.symbolic_target().map_err(|_| repo_error())? {
             target
                 .strip_prefix("refs/heads/")
                 .unwrap_or(target)
@@ -142,7 +142,7 @@ impl GitWorkspace {
         let mut files = statuses
             .iter()
             .filter_map(|entry| {
-                let path = entry.path()?;
+                let path = entry.path().ok()?;
                 relative_sql(path).ok()?;
                 let status = entry.status();
                 Some(GitFile {
@@ -198,6 +198,7 @@ impl GitWorkspace {
         let mut options = DiffOptions::new();
         options
             .pathspec(path)
+            .map_err(|_| diff_error())?
             .disable_pathspec_match(true)
             .ignore_submodules(true)
             .include_untracked(true)

@@ -236,11 +236,12 @@ async fn scan_controlled<T: Sink>(
             let profile = profile.clone();
             return tokio::task::spawn_blocking(move || {
                 use rusqlite::types::ValueRef;
-                let conn = sqlite::open_file(&profile, true)?;
+                let mut conn = sqlite::open_file(&profile, true)?;
                 if let Some(stop) = stop {
                     conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DQS_DML, false)
                         .map_err(sqlite::query_error)?;
-                    conn.progress_handler(1_000, Some(move || stop.load(Ordering::Relaxed)));
+                    conn.progress_handler(1_000, Some(move || stop.load(Ordering::Relaxed)))
+                        .map_err(sqlite::query_error)?;
                 }
                 let mut statement = conn.prepare(&sql).map_err(sqlite::query_error)?;
                 let width = statement.column_count();

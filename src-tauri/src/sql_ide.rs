@@ -630,6 +630,7 @@ impl Visitor for Graph<'_> {
                         JoinConstraint::Using(_) | JoinConstraint::Natural => {
                             scope.merged_columns = true
                         }
+                        JoinConstraint::UsingAlias(..) => self.supported = false,
                         JoinConstraint::None => (),
                     },
                     _ => self.supported = false,

@@ -1,11 +1,11 @@
-import { useEffect, useRef } from 'react';
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
-import 'monaco-editor/esm/vs/editor/contrib/find/browser/findController';
-import 'monaco-editor/esm/vs/editor/contrib/hover/browser/hoverContribution';
-import 'monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController';
-import 'monaco-editor/esm/vs/basic-languages/sql/sql.contribution';
-import 'monaco-editor/esm/vs/basic-languages/mysql/mysql.contribution';
-import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import * as monaco from 'monaco-editor/editor';
+import 'monaco-editor/features/find/register';
+import 'monaco-editor/features/hover/register';
+import 'monaco-editor/editor/contrib/suggest/browser/suggestController';
+import 'monaco-editor/languages/definitions/sql/register';
+import 'monaco-editor/languages/definitions/mysql/register';
+import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import type { Engine, SqlDiagnostic, StatementSpan, TextSelection } from '../../ipc/contracts';
 import { registerCompletion } from './completion';
 
@@ -50,8 +50,9 @@ export default function SqlEditor(props: Props) {
   const activeId = useRef<string | null>(null);
   const callbacks = useRef(props);
 
-  useEffect(() => { callbacks.current = props; });
-  useEffect(() => {
+  // Layout effects: a passive one could run after the next keystroke and undo it with stale props.
+  useLayoutEffect(() => { callbacks.current = props; });
+  useLayoutEffect(() => {
     if (!host.current) return;
     const widget = monaco.editor.create(host.current, {
       model: null, ariaLabel: 'SQL editor input', fontFamily: 'Cascadia Mono, Consolas, monospace',
@@ -59,6 +60,7 @@ export default function SqlEditor(props: Props) {
       padding: { top: 14, bottom: 12 }, scrollBeyondLastLine: false, tabSize: 2,
       fontLigatures: false, renderLineHighlight: 'all', wordWrap: 'off',
       overviewRulerBorder: false, fixedOverflowWidgets: true, accessibilitySupport: 'auto',
+      editContext: false, // The app focuses the editor through its textarea.
     });
     editor.current = widget;
     decorations.current = widget.createDecorationsCollection();
@@ -88,7 +90,7 @@ export default function SqlEditor(props: Props) {
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const widget = editor.current;
     if (!widget) return;
     if (activeId.current !== props.tabId) {

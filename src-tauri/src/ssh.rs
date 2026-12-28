@@ -2,8 +2,8 @@ use crate::error::AppError;
 use russh::{
     client,
     keys::{
-        Error as KeyError, PrivateKeyWithHashAlg, PublicKey, known_hosts::check_known_hosts_path,
-        load_secret_key,
+        Error as KeyError, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
+        known_hosts::check_known_hosts_path, load_secret_key,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -67,9 +67,17 @@ struct Verification {
 impl client::Handler for Verification {
     type Error = russh::Error;
 
-    async fn check_server_key(&mut self, public_key: &PublicKey) -> Result<bool, Self::Error> {
+    async fn check_server_key(
+        &mut self,
+        public_key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        // Host certificates are never requested, so only plain keys can be trusted.
+        let PublicKeyOrCertificate::PublicKey { key, .. } = public_key else {
+            self.result.store(2, Ordering::Relaxed);
+            return Ok(false);
+        };
         let config = self.config.clone();
-        let key = public_key.clone();
+        let key = key.clone();
         let status = tokio::task::spawn_blocking(move || verify_host_key(&config, &key))
             .await
             .unwrap_or(4);
@@ -201,11 +209,10 @@ pub async fn open_tunnel(
         config: config.clone(),
         result: verification.clone(),
     };
-    let options = Arc::new(client::Config {
-        keepalive_interval: Some(Duration::from_secs(15)),
-        keepalive_max: 3,
-        ..Default::default()
-    });
+    let mut options = client::Config::default();
+    options.keepalive_interval = Some(Duration::from_secs(15));
+    options.keepalive_max = 3;
+    let options = Arc::new(options);
     let opened = tokio::time::timeout(timeout, async {
         let mut handle = client::connect(options, (config.host.as_str(), config.port), handler).await.map_err(|_| match verification.load(Ordering::Relaxed) {
             2 => AppError::new("ssh_host_unknown", "The SSH host key is not trusted. Verify the key and update known_hosts.", false),

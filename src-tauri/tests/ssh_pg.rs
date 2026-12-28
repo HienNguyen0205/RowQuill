@@ -89,18 +89,20 @@ impl server::Handler for Forwarder {
         port: u32,
         _: &str,
         _: u32,
+        reply: server::ChannelOpenHandle,
         _: &mut server::Session,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<(), Self::Error> {
         if !["localhost", "127.0.0.1"].contains(&host) || port != u32::from(self.pg_port) {
-            return Ok(false);
+            return Ok(());
         }
         let Ok(mut socket) = TcpStream::connect(("127.0.0.1", self.pg_port)).await else {
-            return Ok(false);
+            return Ok(());
         };
+        reply.accept().await;
         tokio::spawn(async move {
             let _ = tokio::io::copy_bidirectional(&mut socket, &mut channel.into_stream()).await;
         });
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -123,11 +125,10 @@ impl Fixture {
         let port = socket.local_addr().unwrap().port();
         let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
         let public_key = key.public_key().to_openssh().unwrap();
-        let config = Arc::new(server::Config {
-            keys: vec![key],
-            auth_rejection_time_initial: Some(Duration::ZERO),
-            ..Default::default()
-        });
+        let mut config = server::Config::default();
+        config.keys = vec![key];
+        config.auth_rejection_time_initial = Some(Duration::ZERO);
+        let config = Arc::new(config);
         let sessions = Arc::new(Mutex::new(Vec::new()));
         let peers = sessions.clone();
         let task = tokio::spawn(async move {

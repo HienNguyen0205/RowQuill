@@ -98,12 +98,14 @@ pub(crate) async fn read<T: Send + 'static>(
 ) -> Result<T, AppError> {
     let profile = profile.clone();
     spawn_blocking(move || {
-        let connection = open_file(&profile, true)?;
+        let mut connection = open_file(&profile, true)?;
         let started = Instant::now();
-        connection.progress_handler(
-            1_000,
-            Some(move || started.elapsed() >= Duration::from_secs(12)),
-        );
+        connection
+            .progress_handler(
+                1_000,
+                Some(move || started.elapsed() >= Duration::from_secs(12)),
+            )
+            .map_err(|_| worker_error())?;
         operation(&connection)
     })
     .await
@@ -170,9 +172,10 @@ impl Session {
         let worker_run = run.clone();
         let runtime = Handle::current();
         let mut task = spawn_blocking(move || {
-            let conn = worker.conn.lock().map_err(|_| worker_error())?;
+            let mut conn = worker.conn.lock().map_err(|_| worker_error())?;
             let stop = worker_run.clone();
-            conn.progress_handler(1_000, Some(move || stop.stop_reason() != Stop::None));
+            conn.progress_handler(1_000, Some(move || stop.stop_reason() != Stop::None))
+                .map_err(|_| worker_error())?;
             let mut progress = Progress::default();
             let result = if worker_run.stop_reason() == Stop::None {
                 receive(&conn, &worker_run, &sql, &mut progress, &runtime)
@@ -182,7 +185,8 @@ impl Session {
             worker
                 .autocommit
                 .store(conn.is_autocommit(), Ordering::Relaxed);
-            conn.progress_handler(0, None::<fn() -> bool>);
+            conn.progress_handler(0, None::<fn() -> bool>)
+                .map_err(|_| worker_error())?;
             Ok::<_, AppError>((progress, result))
         });
         let first = tokio::select! {
@@ -274,11 +278,7 @@ fn receive(
         return Err(query_error(Error::MultipleStatement));
     }
     let write = !statement.readonly() || starts_commit(sql);
-    let columns: Vec<_> = statement
-        .column_names()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let columns: Vec<_> = statement.column_names().map(str::to_owned).collect();
     let mut batch = ResultBatch::new(run, progress, 0);
     let count = columns.len();
     batch.start(columns);

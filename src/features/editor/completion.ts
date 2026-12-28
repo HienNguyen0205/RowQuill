@@ -1,4 +1,4 @@
-import type * as Monaco from 'monaco-editor/esm/vs/editor/editor.api';
+import type * as Monaco from 'monaco-editor/editor';
 import { catalogRevision, completeSql, desktopAvailable } from '../../ipc/client';
 import type { Engine } from '../../ipc/contracts';
 

@@ -49,11 +49,19 @@ pub struct NativeSecrets;
 pub use NativeSecrets as WindowsSecrets;
 
 #[cfg(any(windows, target_os = "macos"))]
-fn native_entry(id: &str) -> Result<keyring::Entry, AppError> {
+fn native_entry(id: &str) -> Result<keyring_core::Entry, AppError> {
+    use keyring_core::api::CredentialStoreApi;
+    // Credentials saved by earlier releases are found by these exact names.
     #[cfg(windows)]
-    let entry = keyring::Entry::new_with_target(&format!("rowquill/{id}"), "Rowquill", id);
+    let entry = {
+        let target = format!("rowquill/{id}");
+        let target = HashMap::from([("target", target.as_str())]);
+        windows_native_keyring_store::Store::new()
+            .and_then(|store| store.build("Rowquill", id, Some(&target)))
+    };
     #[cfg(target_os = "macos")]
-    let entry = keyring::Entry::new("com.rowquill.desktop", id);
+    let entry = apple_native_keyring_store::keychain::Store::new()
+        .and_then(|store| store.build("com.rowquill.desktop", id, None));
     entry.map_err(|_| credential_error())
 }
 
@@ -63,7 +71,7 @@ impl CredentialStore for NativeSecrets {
         let entry = native_entry(id)?;
         match entry.get_password() {
             Ok(secret) => Ok(Some(Zeroizing::new(secret))),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(_) => Err(credential_error()),
         }
     }
@@ -73,7 +81,7 @@ impl CredentialStore for NativeSecrets {
         let result = match value {
             Some(value) => entry.set_password(value),
             None => match entry.delete_credential() {
-                Err(keyring::Error::NoEntry) => Ok(()),
+                Err(keyring_core::Error::NoEntry) => Ok(()),
                 result => result,
             },
         };

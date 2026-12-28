@@ -32,3 +32,17 @@ test('inspects a statement and previews a quick fix and selective alias rename w
   await editor.press('ControlOrMeta+z');
   await expect(page.getByRole('region', { name: 'SQL editor' })).toContainText('SELECT o.quantity, o.id FROM orders AS o;');
 });
+
+test('completes and highlights a keyword and opens find in the editor', async ({ page }) => {
+  await mountFixture(page);
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.type('SEL');
+  await expect(page.locator('.suggest-widget.visible')).toContainText('SELECT');
+  await page.keyboard.press('Enter');
+  const keyword = page.locator('.view-line span span').first();
+  await expect(keyword).toHaveText('SELECT');
+  await expect(keyword).toHaveCSS('color', 'rgb(127, 207, 234)');
+  await page.keyboard.press('ControlOrMeta+f');
+  await expect(page.locator('.find-widget.visible')).toBeVisible();
+});
