@@ -4,7 +4,7 @@ import { mountFixture } from './mvpFixture';
 test('signs in with Entra from the keyboard, cancels once and saves a verified connection', async ({ page }) => {
   await mountFixture(page, { empty: true });
   await expect(page.getByRole('heading', { name: 'Database explorer' })).toBeVisible();
-  await page.keyboard.press('Control+Shift+n');
+  await page.keyboard.press('ControlOrMeta+Shift+n');
   const dialog = page.getByRole('dialog', { name: 'New connection' });
   const authentication = dialog.getByLabel('Authentication method');
   await dialog.getByLabel('Database engine').selectOption('mysql');
@@ -50,7 +50,7 @@ test('keeps a live PostgreSQL transaction when clearing an Entra sign-in', async
   const editor = page.getByRole('textbox', { name: 'SQL editor input' });
   await editor.press('ControlOrMeta+a');
   await page.keyboard.insertText('BEGIN;');
-  await page.keyboard.press('Control+Enter');
+  await page.keyboard.press('ControlOrMeta+Enter');
   await expect(page.getByText('In transaction', { exact: true }).first()).toBeVisible();
   await connection.press('Shift+F10');
   await page.getByRole('button', { name: 'Edit connection' }).press('Enter');

@@ -19,7 +19,7 @@ test('keeps MySQL and SQLite consoles and capabilities separate in one workspace
   const results = page.getByRole('region', { name: 'Query results' });
   await editor.press('ControlOrMeta+a');
   await page.keyboard.insertText('SELECT 1 AS mysql_result;');
-  await editor.press('Control+Enter');
+  await editor.press('ControlOrMeta+Enter');
   await expect(results.getByRole('gridcell', { name: '9223372036854775807', exact: true })).toBeVisible();
   await expect(page.getByRole('contentinfo')).toContainText('MySQL');
   await page.getByText('SQL tools', { exact: true }).click();
@@ -28,7 +28,7 @@ test('keeps MySQL and SQLite consoles and capabilities separate in one workspace
   await expect(page.getByRole('button', { name: /Rename SQL symbol/ })).toHaveCount(0);
   await page.getByText('SQL tools', { exact: true }).click();
 
-  await page.keyboard.press('Control+t');
+  await page.keyboard.press('ControlOrMeta+t');
   await page.getByRole('button', { name: 'New connection' }).click();
   await dialog.getByLabel('Database engine').selectOption('sqlite');
   await expect(dialog.getByLabel('Host')).toHaveCount(0);
@@ -39,7 +39,7 @@ test('keeps MySQL and SQLite consoles and capabilities separate in one workspace
   await expect(page.getByRole('contentinfo')).toContainText('SQLite');
   await editor.press('ControlOrMeta+a');
   await page.keyboard.insertText('SELECT 2 AS sqlite_result;');
-  await editor.press('Control+Enter');
+  await editor.press('ControlOrMeta+Enter');
   await expect(results.getByRole('gridcell', { name: '9223372036854775807', exact: true })).toBeVisible();
   await page.getByRole('tab', { name: /Console 1/ }).click();
   await expect(page.getByRole('contentinfo')).toContainText('MySQL');

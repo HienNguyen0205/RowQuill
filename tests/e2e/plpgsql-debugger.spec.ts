@@ -1,11 +1,13 @@
 import { expect, test } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
+const debugShortcut = process.platform === 'darwin' ? 'Meta+Shift+d' : 'Control+Alt+d';
+
 test('opens a PL/pgSQL procedure from the tree and controls the debugger by keyboard', async ({ page }) => {
   await mountFixture(page, { debuggerFixture: true });
   await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
   await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
-  await page.getByRole('treeitem', { name: 'apply_value' }).press('Control+Alt+d');
+  await page.getByRole('treeitem', { name: 'apply_value' }).press(debugShortcut);
   const panel = page.getByRole('dialog', { name: 'PL/pgSQL debugger' });
   await expect(panel.getByText(/CALL "public"."apply_value"/)).toBeVisible();
   await panel.getByRole('button', { name: 'Set breakpoint at line 5' }).press('F9');
@@ -31,7 +33,7 @@ test('clears paused values when closing the desktop window reports an error', as
   await mountFixture(page, { debuggerFixture: true });
   await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
   await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
-  await page.getByRole('treeitem', { name: 'apply_value' }).press('Control+Alt+d');
+  await page.getByRole('treeitem', { name: 'apply_value' }).press(debugShortcut);
   const panel = page.getByRole('dialog', { name: 'PL/pgSQL debugger' });
   await panel.getByRole('button', { name: 'Start debugging' }).press('F5');
   await expect(panel.getByRole('rowheader', { name: 'total', exact: true })).toBeVisible();

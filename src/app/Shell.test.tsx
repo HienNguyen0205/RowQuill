@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { ActionRegistry } from './actions';
 import { WorkspaceShell } from './Shell';
 
@@ -54,4 +54,22 @@ it('includes the cell inspector in focus cycling while it is open', () => {
   expect(document.activeElement).toBe(inspector);
   fireEvent.keyDown(inspector, { key: 'F6' });
   expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Connections' }));
+});
+
+it('uses macOS modifiers in the palette and dispatches an Option letter shortcut', () => {
+  const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+  try {
+    const actions = new ActionRegistry();
+    const run = vi.fn();
+    actions.register({ id: 'format', labelKey: 'format', shortcut: 'Mod+Alt+L', isEnabled: () => true, run });
+    render(<WorkspaceShell activeTabId="one" actions={actions} explorer={null} editor={null} results={null} />);
+    fireEvent.keyDown(window, { key: 'P', metaKey: true, shiftKey: true });
+    const palette = screen.getByRole('dialog', { name: 'Command palette' });
+    expect(palette.textContent).toContain('Cmd+Option+L');
+    fireEvent.keyDown(palette, { key: 'Escape' });
+    fireEvent.keyDown(window, { key: '¬', code: 'KeyL', metaKey: true, altKey: true });
+    expect(run).toHaveBeenCalledOnce();
+  } finally {
+    platform.mockRestore();
+  }
 });

@@ -1,6 +1,7 @@
 import { Braces, ChevronDown, ChevronRight, Columns3, Copy, Database, Eye, Folder, ListOrdered, LoaderCircle, MoreHorizontal, Plus, RefreshCw, Search, Table2 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useMessage } from '../../app/strings';
+import { debuggerShortcut, ignoreShortcut, keyboardShortcut, shortcutLabel } from '../../app/actions';
 import * as ipc from '../../ipc/client';
 import { errorMessage, type CatalogPage, type ConnectionProfile, type ObjectRef } from '../../ipc/contracts';
 import { databaseRef, isInScope, objectKey, qualifiedName, withCatalogPage } from './objectSearch';
@@ -12,7 +13,7 @@ interface NodeState { object: ObjectRef; page?: CatalogPage; expanded: boolean; 
 interface VisibleNode { object: ObjectRef; key: string; level: number; parent?: string; title: string; profile: ConnectionProfile }
 interface Props {
   profiles: ConnectionProfile[]; activeId?: string; searchOpen: boolean;
-  initialSearch?: string;
+  initialSearch?: string; searchShortcut?: string;
   onCloseSearch: () => void; onOpenSearch: () => void;
   onAdd: () => void; onEdit: (profile: ConnectionProfile) => void;
   onActivate: (connectionId: string) => void; onPreview: (object: ObjectRef) => void;
@@ -112,8 +113,8 @@ export function Explorer(props: Props) {
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>, row: VisibleNode, index: number) {
     const key = event.key;
-    if (!event.nativeEvent.isComposing && !event.repeat && event.ctrlKey && event.altKey && !event.metaKey &&
-      !event.shiftKey && key.toLowerCase() === 'd' && props.onDebug && canDebug(row)) {
+    if (!ignoreShortcut(event.nativeEvent) && keyboardShortcut(event.nativeEvent) === debuggerShortcut() &&
+      props.onDebug && canDebug(row)) {
       event.preventDefault();
       openTool(row, () => props.onDebug?.(row.object));
       return;
@@ -145,7 +146,7 @@ export function Explorer(props: Props) {
 
   const roving = rows.some(row => row.key === current) ? current : rows[0]?.key;
   return <>
-    <div className="explorer-heading"><h2>Database explorer</h2><button className="icon-button" onClick={props.onOpenSearch} disabled={!props.profiles.length} aria-label="Find database object" title="Find database object (Ctrl+P)"><Search size={15} /></button><button className="icon-button" onClick={props.onAdd} disabled={!ipc.desktopAvailable} aria-label="New connection" title="New connection"><Plus size={16} /></button></div>
+    <div className="explorer-heading"><h2>Database explorer</h2><button className="icon-button" onClick={props.onOpenSearch} disabled={!props.profiles.length} aria-label="Find database object" title={`Find database object${props.searchShortcut ? ` (${props.searchShortcut})` : ''}`}><Search size={15} /></button><button className="icon-button" onClick={props.onAdd} disabled={!ipc.desktopAvailable} aria-label="New connection" title="New connection"><Plus size={16} /></button></div>
     {props.profiles.length ? <>
       <div className="tree-filter"><Search size={13} /><input value={filter} onChange={event => setFilter(event.target.value)} aria-label="Filter expanded tree" placeholder="Filter expanded tree" /></div>
       <div className="database-tree" ref={tree} role="tree" aria-label="Database objects">
@@ -170,7 +171,7 @@ export function Explorer(props: Props) {
               {canPreview(row.object) && props.onBrowse && <button autoFocus onClick={() => { props.onBrowse?.(row.object); setMenu(''); }}>{t('Open table data')}</button>}
               {canPreview(row.object) && <button autoFocus={!props.onBrowse} onClick={() => { props.onPreview(row.object); setMenu(''); }}>{t('Open data preview')}</button>}
               {hasDefinition(row.object) && props.onDetails && <button onClick={() => { props.onDetails?.(row.object); setMenu(''); }}>{t('Show object definition')}</button>}
-              {canDebug(row) && props.onDebug && <button onClick={() => openTool(row, () => props.onDebug?.(row.object))}>{t('Debug PL/pgSQL')} <kbd>Ctrl Alt D</kbd></button>}
+              {canDebug(row) && props.onDebug && <button onClick={() => openTool(row, () => props.onDebug?.(row.object))}>{t('Debug PL/pgSQL')} <kbd>{shortcutLabel(debuggerShortcut())}</kbd></button>}
               {canPreview(row.object) && props.onDraft && <><button onClick={() => { props.onDraft?.(row.object, false); setMenu(''); }}>{t('Draft SELECT')}</button><button onClick={() => { props.onDraft?.(row.object, true); setMenu(''); }}>{t('Draft COUNT(*)')}</button></>}
               {(row.object.kind === 'schema' || row.object.kind === 'database') && props.onSchemaTools && <>
                 <button onClick={() => openTool(row, () => props.onSchemaTools?.('diagram', row.object))}>{t('ER diagram')}</button>

@@ -1,6 +1,6 @@
 import { Search } from 'lucide-react';
 import type { Ref } from 'react';
-import type { Action } from './actions';
+import { shortcutLabel, type Action } from './actions';
 import { useStrings } from './strings';
 
 export function CommandPalette({ query, setQuery, actions, close, dialog }: { query: string; setQuery: (query: string) => void; actions: Action[]; close: () => void; dialog: Ref<HTMLDialogElement> }) {
@@ -14,7 +14,7 @@ export function CommandPalette({ query, setQuery, actions, close, dialog }: { qu
         {actions.length === 0 && <p>{strings.noCommands}</p>}
         {actions.map(action => <button className="palette-action" type="button" key={action.id} disabled={!action.isEnabled()} onClick={() => { close(); action.run(); }}>
           <span>{action.label ?? strings[action.labelKey]}{!action.isEnabled() && action.disabledReason && <small>{action.disabledReason()}</small>}</span>
-          {action.shortcut && <kbd>{action.shortcut}</kbd>}
+          {action.shortcut && <kbd>{shortcutLabel(action.shortcut)}</kbd>}
         </button>)}
       </div>
     </dialog>

@@ -20,7 +20,7 @@ test('inspects a statement and previews a quick fix and selective alias rename w
   await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toBeFocused();
   await editor.focus();
   await editor.press('ArrowLeft');
-  await editor.press('Control+Alt+r');
+  await editor.press('ControlOrMeta+Alt+r');
   const rename = page.getByRole('dialog', { name: 'Rename SQL symbol' });
   await rename.getByRole('textbox', { name: 'New name' }).fill('item');
   await rename.getByRole('button', { name: 'Preview rename' }).press('Enter');

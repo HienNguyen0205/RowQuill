@@ -1,6 +1,7 @@
 import { GitMerge, LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMessage } from '../../app/strings';
+import { primaryShortcut, shortcutLabel } from '../../app/actions';
 import { cancelCrossSource, listChildren, previewCrossSource, runCrossSource } from '../../ipc/client';
 import { errorMessage, type ConnectionProfile, type JoinInput, type JoinPreview, type JoinResult, type ObjectRef } from '../../ipc/contracts';
 import type { Density } from '../results/gridModel';
@@ -176,7 +177,7 @@ export function CrossSource({ profiles, activeId, density, onDensity, onClose }:
         <div className="join-actions">
           {busy ? <button ref={cancelButton} className="quiet-button" disabled={busy === 'cancel'} onClick={cancel}>{t('Cancel query')}</button> : <>
             <button className={preview ? 'quiet-button' : 'primary-button'} disabled={!ready} onClick={() => void perform('preview')}>{t('Preview sources')}</button>
-            <button ref={runButton} className="primary-button" disabled={!preview || !ready} onClick={() => void perform('join')}>{t('Run join')} <kbd>Ctrl Enter</kbd></button>
+            <button ref={runButton} className="primary-button" disabled={!preview || !ready} onClick={() => void perform('join')}>{t('Run join')} <kbd>{shortcutLabel(primaryShortcut('Enter'))}</kbd></button>
           </>}
         </div>
       </div>

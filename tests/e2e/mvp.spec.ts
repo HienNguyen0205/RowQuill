@@ -4,7 +4,7 @@ import { mountFixture } from './mvpFixture';
 test('connect_browse_run_export_restore', async ({ page }) => {
   await mountFixture(page, { empty: true });
   await expect(page.getByRole('heading', { name: 'Database explorer' })).toBeVisible();
-  await page.keyboard.press('Control+Shift+n');
+  await page.keyboard.press('ControlOrMeta+Shift+n');
   const connection = page.getByRole('dialog', { name: 'New connection' });
   await expect(connection).toBeVisible();
   await connection.getByRole('button', { name: 'Test connection' }).press('Enter');
@@ -24,11 +24,11 @@ test('connect_browse_run_export_restore', async ({ page }) => {
   await page.getByRole('button', { name: 'Export CSV' }).press('Enter');
   await page.getByRole('button', { name: 'Choose file…' }).press('Enter');
   await expect(page.getByText('2 rows exported')).toBeVisible();
-  await page.keyboard.press('Control+p');
+  await page.keyboard.press('ControlOrMeta+p');
   await page.getByRole('textbox', { name: 'Search database objects' }).fill('orders');
   await expect(page.getByRole('option', { name: /orders/ })).toBeVisible();
   await page.keyboard.press('Escape');
-  await page.keyboard.press('Control+Alt+h');
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+h' : 'Control+Alt+h');
   await expect(page.getByRole('dialog', { name: 'Query history' })).toContainText('LIMIT 200;');
   await page.keyboard.press('Escape');
   await expect.poll(() => page.evaluate(() => localStorage.getItem('rowquill.fixture.workspace'))).toContain('LIMIT 200;');

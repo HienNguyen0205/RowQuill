@@ -1,6 +1,6 @@
 import { ChevronRight, Feather, Search } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ActionRegistry } from './actions';
+import { ActionRegistry, ignoreShortcut, keyboardShortcut, paletteShortcut, shortcutLabel } from './actions';
 import { searchKey, useStrings } from './strings';
 import { CommandPalette } from './CommandPalette';
 
@@ -62,7 +62,7 @@ export function WorkspaceShell(props: Props) {
 
   useLayoutEffect(() => {
     function keyDown(event: KeyboardEvent) {
-      if (event.isComposing || event.keyCode === 229) return;
+      if (ignoreShortcut(event)) return;
       if (paletteOpen) {
         if (event.key === 'Escape') { event.preventDefault(); closePalette(); }
         if (event.key === 'Tab' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -78,8 +78,9 @@ export function WorkspaceShell(props: Props) {
         return;
       }
       if (document.querySelector('dialog[open]')) return;
-      if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'p') {
+      if (keyboardShortcut(event) === paletteShortcut()) {
         event.preventDefault();
+        event.stopPropagation();
         openPalette();
       } else if (event.key === 'F6' && !event.ctrlKey && !event.altKey && !event.metaKey) {
         const activeResults = props.dataActive ? data.current?.querySelector<HTMLElement>('.data-tab-panel:not([hidden])') : results.current;
@@ -106,7 +107,7 @@ export function WorkspaceShell(props: Props) {
   return <div className="workspace-shell" style={layout}>
     <header className="topbar">
       <div className="brand"><span className="brand-mark"><Feather size={19} /></span><strong>{strings.brand}</strong><ChevronRight size={14} className="brand-divider" /><span className="workspace-label">{strings.workspace}</span></div>
-      <button className="command-button" onClick={openPalette}><Search size={15} /><span>{strings.search}</span><kbd>Ctrl Shift P</kbd></button>
+      <button className="command-button" onClick={openPalette}><Search size={15} /><span>{strings.search}</span><kbd>{shortcutLabel(paletteShortcut())}</kbd></button>
       <div className="topbar-controls">{props.context}{props.controls}</div>
     </header>
     <div className={`work-area${props.explorerHidden ? ' explorer-hidden' : ''}`}>

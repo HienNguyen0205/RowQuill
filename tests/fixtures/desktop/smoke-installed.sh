@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+bundle="${1:?Expected an installed package}"
+root="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rowquill-installed.XXXXXX")"
+export ROWQUILL_ACCEPTANCE_WORKSPACE="$root"
+log="$root/rowquill.log"
+scripts="$(cd -- "$(dirname -- "$0")" && pwd)"
+pid=''
+
+stop_app() {
+  if [[ -n "$pid" ]]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    pid=''
+  fi
+}
+trap 'stop_app; if [[ -f "$log" ]]; then cat "$log"; fi' EXIT
+
+case "$(uname -s)" in
+  Darwin)
+    mkdir "$root/Applications"
+    tar -xzf "$bundle" -C "$root/Applications"
+    app="$root/Applications/Rowquill.app"
+    identity="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")"
+    [[ "$identity" == "com.rowquill.desktop" ]]
+    executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+    binary="$app/Contents/MacOS/$executable"
+    swiftc "$scripts/macos-key.swift" -o "$root/macos-key"
+    key_new=17 # T
+    key_explorer=11 # B
+    send_key() { "$root/macos-key" "$pid" "$1"; }
+    ;;
+  Linux)
+    sudo apt-get install -y "$bundle"
+    dpkg-query -W -f='${Status}\n' rowquill | grep -Fx 'install ok installed'
+    binary=/usr/bin/rowquill
+    key_new=ctrl+t
+    key_explorer=ctrl+b
+    send_key() {
+      local windows
+      windows="$(timeout 15s xdotool search --sync --onlyvisible --pid "$pid" --name '^Rowquill$')"
+      xdotool windowfocus --sync "${windows%%$'\n'*}" key --clearmodifiers "$1"
+    }
+    ;;
+  *) exit 2 ;;
+esac
+
+[[ -x "$binary" ]]
+start_app() {
+  "$binary" >> "$log" 2>&1 &
+  pid=$!
+}
+
+expect_workspace() {
+  local expected="$1" actual=''
+  for _ in {1..80}; do
+    kill -0 "$pid" || break
+    if [[ -f "$root/workspace.sqlite" ]]; then
+      actual="$(sqlite3 -readonly "$root/workspace.sqlite" \
+        "SELECT json_array_length(snapshot, '$.tabs') || ':' ||
+                json_extract(snapshot, '$.layout.explorerHidden')
+         FROM workspace WHERE singleton = 1" 2>/dev/null || true)"
+      if [[ "$actual" == "$expected" ]]; then return 0; fi
+    fi
+    sleep 0.25
+  done
+  printf 'Expected workspace %s, observed %s\n' "$expected" "$actual" >&2
+  return 1
+}
+
+start_app
+expect_workspace '1:0'
+send_key "$key_new"
+expect_workspace '2:0'
+send_key "$key_explorer"
+expect_workspace '2:1'
+
+stop_app
+start_app
+sleep 2
+send_key "$key_new"
+expect_workspace '3:1'
+echo 'Installed Rowquill opened, processed native shortcuts and restored its workspace after restart.'

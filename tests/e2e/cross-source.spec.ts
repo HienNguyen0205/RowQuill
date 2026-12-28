@@ -4,7 +4,7 @@ import { mountFixture } from './mvpFixture';
 test('previews two sources, joins from the keyboard and exports visible columns', async ({ page }) => {
   await mountFixture(page, { crossSource: true });
   await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toBeVisible();
-  await page.keyboard.press('Control+Alt+j');
+  await page.keyboard.press('ControlOrMeta+Alt+j');
   const panel = page.getByRole('dialog', { name: 'Cross-source query' });
   await expect(panel.getByRole('combobox', { name: 'Left source · Connection' })).toBeFocused();
   await panel.getByRole('combobox', { name: 'Left source · Table' }).selectOption('orders');
@@ -15,7 +15,7 @@ test('previews two sources, joins from the keyboard and exports visible columns'
   await preview.press('Enter');
   await expect(panel.getByText('3 rows available', { exact: true })).toBeVisible();
   await expect(panel.getByText('2 rows available', { exact: true })).toBeVisible();
-  await page.keyboard.press('Control+Enter');
+  await page.keyboard.press('ControlOrMeta+Enter');
   const grid = panel.getByRole('grid', { name: 'Query result grid' });
   await expect(grid.getByRole('gridcell', { name: 'Sài Gòn', exact: true })).toHaveCount(2);
   await grid.press('ArrowRight');

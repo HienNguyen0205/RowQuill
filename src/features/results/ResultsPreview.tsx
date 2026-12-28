@@ -8,7 +8,7 @@ import type { ResultState } from './results';
 import { ResultGrid } from './ResultGrid';
 import type { Density } from './gridModel';
 
-export function ResultsPreview({ result, source, runId, plan, density = 'normal', onDensity = () => {} }: { result: ResultState; source?: string; runId?: string; plan?: ExplainPlan; density?: Density; onDensity?: (density: Density) => void }) {
+export function ResultsPreview({ result, source, runId, plan, runShortcut, density = 'normal', onDensity = () => {} }: { result: ResultState; source?: string; runId?: string; plan?: ExplainPlan; runShortcut?: string; density?: Density; onDensity?: (density: Density) => void }) {
   const t = useMessage();
   const [view, setView] = useState<'rows' | 'messages' | 'plan'>(plan ? 'plan' : 'rows');
   const [index, setIndex] = useState(0);
@@ -40,7 +40,7 @@ export function ResultsPreview({ result, source, runId, plan, density = 'normal'
       {working ? <><span className="section-icon"><LoaderCircle size={22} className="spin" /></span><strong>{t(result.status === 'cancelling' ? 'Cancelling query' : 'Running query')}</strong><span>{t('Waiting for the database')}</span></> :
         result.status === 'succeeded' || current.affectedRows !== undefined ? <><span className="section-icon"><CircleCheck size={22} /></span><strong>{t('Statement completed')}</strong><span>{current.affectedRows ?? '0'} {t('affected rows')}</span></> :
           result.status === 'failed' || result.status === 'disconnected' || result.status === 'cancelled' ? <><span className="section-icon"><Terminal size={21} /></span><strong>{t(result.status === 'cancelled' ? 'Query cancelled' : result.status === 'disconnected' ? 'Session disconnected' : 'Query failed')}</strong><span>{t('SQL is still available in the editor.')}</span></> :
-            <><span className="section-icon"><Braces size={22} /></span><strong>{t('Query results appear here')}</strong><span>{t('Run the current statement with')} <kbd>Ctrl Enter</kbd></span></>}
+            <><span className="section-icon"><Braces size={22} /></span><strong>{t('Query results appear here')}</strong>{runShortcut && <span>{t('Run the current statement with')} <kbd>{runShortcut}</kbd></span>}</>}
     </div>}
   </div>;
 }

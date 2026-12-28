@@ -2,6 +2,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, Columns3, Copy, Download, PanelRight, Search } from 'lucide-react';
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useMessage } from '../../app/strings';
+import { primaryShortcut, shortcutLabel } from '../../app/actions';
 import * as ipc from '../../ipc/client';
 import { errorMessage, type ExportSpec, type Row } from '../../ipc/contracts';
 import { CellInspector } from './CellInspector';
@@ -142,7 +143,7 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
           {columns.map((name, index) => <label key={index}><input type="checkbox" aria-label={`${name || 'Column'} ${index + 1}`} checked={!hidden.includes(index)} disabled={visibleColumns.length === 1 && !hidden.includes(index)} onChange={() => { setSelection(home); setHidden(current => current.includes(index) ? current.filter(item => item !== index) : [...current, index]); if (sort?.column === index) setSort(undefined); }} />{name || `Column ${index + 1}`}</label>)}
         </div>}
       </div>
-      <div className="grid-actions"><button className="icon-button" aria-label={t('Copy selection')} title={`${t('Copy selection')} (Ctrl+C)`} disabled={!rowIds.length} onClick={() => copy()}><Copy size={15} /></button><button className="icon-button" aria-label={t('Inspect cell')} title={`${t('Inspect cell')} (Enter)`} aria-pressed={inspect} disabled={!rowIds.length} onClick={() => setInspect(value => !value)}><PanelRight size={16} /></button>{!table && <button className="quiet-button" disabled={running || !runId} onClick={beginExport}><Download size={14} /> {t('Export CSV')}</button>}</div>
+      <div className="grid-actions"><button className="icon-button" aria-label={t('Copy selection')} title={`${t('Copy selection')} (${shortcutLabel(primaryShortcut('C'))})`} disabled={!rowIds.length} onClick={() => copy()}><Copy size={15} /></button><button className="icon-button" aria-label={t('Inspect cell')} title={`${t('Inspect cell')} (Enter)`} aria-pressed={inspect} disabled={!rowIds.length} onClick={() => setInspect(value => !value)}><PanelRight size={16} /></button>{!table && <button className="quiet-button" disabled={running || !runId} onClick={beginExport}><Download size={14} /> {t('Export CSV')}</button>}</div>
     </div>
     <div className="grid-body">
       <div className="grid-viewport" ref={scroll} role="grid" aria-label={t(table ? 'Table data grid' : 'Query result grid')} aria-rowcount={rowIds.length + 1} aria-colcount={visibleColumns.length + 1} aria-activedescendant={visibleActive ? cellId(active.row, active.column) : undefined} tabIndex={0} onKeyDown={keyDown}>

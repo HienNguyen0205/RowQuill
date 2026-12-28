@@ -5,7 +5,7 @@ test('reviews Git layers by keyboard and reopens an existing SQL draft', async (
   await mountFixture(page);
   const editor = page.getByRole('textbox', { name: 'SQL editor input' });
   await expect(editor).toBeVisible();
-  await page.keyboard.press('Control+Alt+g');
+  await page.keyboard.press('ControlOrMeta+Alt+g');
   const git = page.getByRole('dialog', { name: 'Git workspace' });
   await git.getByRole('button', { name: 'Choose repository folder' }).press('Enter');
   const file = git.getByRole('button', { name: /reports\/orders\.sql/ });
@@ -22,7 +22,7 @@ test('reviews Git layers by keyboard and reopens an existing SQL draft', async (
   await editor.press('ControlOrMeta+a');
   await page.keyboard.insertText('SELECT 31;');
   await page.evaluate(() => (window as unknown as { __rowquillFixture: { stageGitFile(): void } }).__rowquillFixture.stageGitFile());
-  await page.keyboard.press('Control+Alt+g');
+  await page.keyboard.press('ControlOrMeta+Alt+g');
   await expect(git.getByRole('button', { name: 'Working tree', exact: true })).toBeDisabled();
   await expect(git.getByLabel('SQL patch')).toContainText('+SELECT 20;');
   await git.getByRole('button', { name: 'Open in editor' }).press('Enter');
@@ -33,7 +33,7 @@ test('reviews Git layers by keyboard and reopens an existing SQL draft', async (
 test('filters server lock waits and jumps to the blocker', async ({ page }) => {
   await mountFixture(page);
   await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toBeVisible();
-  await page.keyboard.press('Control+Alt+a');
+  await page.keyboard.press('ControlOrMeta+Alt+a');
   const panel = page.getByRole('dialog', { name: 'Sessions and locks' });
   await expect(panel.getByText('transactionid')).toBeVisible();
   await panel.getByRole('checkbox', { name: 'Lock waits only' }).check();

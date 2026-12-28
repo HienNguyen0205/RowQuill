@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { TableDialog } from '../features/table/EditDiff';
-import { keyboardShortcut, type Action } from './actions';
+import { debuggerShortcut, ignoreShortcut, isMac, keyboardShortcut, paletteShortcut, primaryShortcut, shortcutLabel, type Action } from './actions';
 import { useMessage, useStrings } from './strings';
 
 export function shortcutConflict(id: string, shortcut: string, actions: Pick<Action, 'id' | 'shortcut'>[], overrides: Record<string, string>) {
-  if (['F2', 'F6', 'Shift+F6', 'Ctrl+Shift+P', 'Ctrl+Space', 'Tab', 'Escape'].includes(shortcut)) return 'workspace navigation';
+  if (['F2', 'F6', 'Shift+F6', paletteShortcut(), debuggerShortcut(), 'Ctrl+Space', 'Tab', 'Escape'].includes(shortcut)) return 'workspace navigation';
+  if (isMac() && ['H', 'M', 'Q', 'W', 'Space', 'Alt+H', 'Alt+W'].some(key => primaryShortcut(key) === shortcut)) return 'macOS';
   return actions.find(action => action.id !== id && (overrides[action.id] ?? action.shortcut) === shortcut)?.id;
 }
 
@@ -19,13 +20,13 @@ export function KeymapSettings({ actions, overrides, onApply, onClose }: {
     <div className="table-dialog-content keymap-list">
       {error && <p role="alert" className="notice-error">{error}</p>}
       {actions.map(action => <label key={action.id}>{action.label ?? strings[action.labelKey]}
-        <input readOnly aria-label={`Shortcut for ${strings[action.labelKey]}`} value={draft[action.id] ?? action.shortcut ?? ''} placeholder="Unassigned" onKeyDown={event => {
-          if (['Control', 'Alt', 'Shift', 'Meta', 'Tab', 'Escape'].includes(event.key) || event.nativeEvent.isComposing) return;
+        <input readOnly aria-label={`Shortcut for ${strings[action.labelKey]}`} value={shortcutLabel(draft[action.id] ?? action.shortcut)} placeholder="Unassigned" onKeyDown={event => {
+          if (['Control', 'Alt', 'Shift', 'Meta', 'Tab', 'Escape'].includes(event.key) || ignoreShortcut(event.nativeEvent)) return;
           const shortcut = keyboardShortcut(event.nativeEvent);
           event.preventDefault();
           if (!event.ctrlKey && !event.altKey && !event.metaKey && !/^F(?:[1-9]|1[0-2])$/.test(event.key)) { setError('Use a modifier key or a function key.'); return; }
           const conflict = shortcutConflict(action.id, shortcut, actions, draft);
-          if (conflict) { setError(`${shortcut} is already used by ${conflict}.`); return; }
+          if (conflict) { setError(`${shortcutLabel(shortcut)} is already used by ${conflict}.`); return; }
           setError(''); setDraft(current => ({ ...current, [action.id]: shortcut }));
         }} />
       </label>)}
