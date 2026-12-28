@@ -5,7 +5,7 @@ Windows x64 tiếp tục dùng MSI và Windows Credential Manager. CI có thêm 
 | Nền tảng | Build | Kiểm thử tự động |
 | --- | --- | --- |
 | Windows x64 | MSI | Clippy, Rust, Playwright và đóng gói |
-| macOS Apple silicon | app, đóng tar.gz giữ quyền thực thi | Rust với SQLite và Git tạm, Playwright, Keychain tạm, mở app đã giải nén và thao tác trong WKWebView |
+| macOS 15 Apple silicon | app, đóng tar.gz giữ quyền thực thi | Rust với SQLite và Git tạm, Playwright, Keychain tạm, mở app đã giải nén và thao tác trong WKWebView |
 | Ubuntu 24.04 x64 | deb | Rust với SQLite và Git tạm, Playwright, cài gói deb và thao tác trong WebKitGTK |
 
 Trên macOS, các lệnh chung dùng `Cmd` và hiển thị đúng trong thanh công cụ, bảng lệnh, trang trợ giúp và trang cài đặt phím. Lịch sử dùng `Cmd+Shift+H`, debugger dùng `Cmd+Shift+D` và gợi ý SQL dùng `Cmd+I`. Các phím `F6` và `Shift+F6` vẫn chuyển vùng làm việc. Ubuntu dùng `Ctrl` cho các lệnh tương ứng. [Phím tắt macOS](https://support.apple.com/en-us/102650)

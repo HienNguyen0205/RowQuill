@@ -60,7 +60,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             artifact: linux-x64
-          - os: macos-latest
+          - os: macos-15
             artifact: macos
     runs-on: ${{ matrix.os }}
     steps:
