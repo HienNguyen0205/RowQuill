@@ -62,6 +62,8 @@ jobs:
             artifact: linux-x64
           - os: macos-15
             artifact: macos
+          - os: macos-15-intel
+            artifact: macos-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
