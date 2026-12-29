@@ -227,6 +227,8 @@ fn page_query(
         // Nothing identifies a row, so compare all of it byte for byte: a collation can tie distinct values.
         // shortcut: the MySQL manual lets a sort stop at max_sort_length (default 1,024) bytes. 8.4 compared
         // these binary keys in full; if rows that differ later move between pages, raise it for the session.
+        // shortcut: every page sorts the whole relation, even when the user sorts by an indexed column, so
+        // millions of rows may reach the read time limit; add keyset paging or similar if they do.
         order.extend(columns.iter().map(|column| {
             let name = identifier(engine, &column.name);
             match engine {

@@ -686,24 +686,32 @@ async fn sqlite_row_id_avoids_shadowed_names() {
         "sqlitePath": file, "environment": "local", "saveHistory": false
     })).unwrap();
     let fixture = rusqlite::Connection::open(&file).unwrap();
+    // Scan order is made to differ from the expected order: the index holds `shadowed` by descending note,
+    // and `source` and `search` are filled from the last note to the first.
     fixture
         .execute_batch(
             "CREATE TABLE shadowed (rowid TEXT, note TEXT);
+             CREATE INDEX shadowed_order ON shadowed (rowid, note DESC);
              WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 25)
-             INSERT INTO shadowed SELECT 'same', 'note ' || i FROM n;
+             INSERT INTO shadowed SELECT 'same', printf('note %02d', i) FROM n;
+             CREATE TABLE source (note TEXT);
+             INSERT INTO source SELECT note FROM shadowed ORDER BY note DESC;
              CREATE TABLE keyed (id TEXT PRIMARY KEY, note TEXT) WITHOUT ROWID;
-             INSERT INTO keyed SELECT note, rowid FROM shadowed;
-             CREATE VIEW computed AS SELECT note || '!', 1 + 1 FROM shadowed;
-             CREATE VIRTUAL TABLE search USING fts5(body);
-             INSERT INTO search SELECT note FROM shadowed;",
+             INSERT INTO keyed SELECT note, 'same' FROM source;
+             CREATE VIEW computed AS SELECT 1 + 1, note FROM source;
+             CREATE VIRTUAL TABLE search USING fts5(kind, note);
+             INSERT INTO search SELECT 'same', note FROM source;",
         )
         .unwrap();
     drop(fixture);
-    for (name, sort) in [
-        ("shadowed", "rowid"),
-        ("keyed", "note"),
-        ("computed", "1 + 1"),
-        ("search", "body"),
+    let expected: Vec<_> = (1..=25).map(|i| Some(format!("note {i:02}"))).collect();
+    let mut wrong = Vec::new();
+    // `keyed` has its key in the old order too: it only checks that WITHOUT ROWID browses.
+    for (name, sort, note) in [
+        ("shadowed", "rowid", 1),
+        ("keyed", "note", 0),
+        ("computed", "1 + 1", 1),
+        ("search", "kind", 1),
     ] {
         let mut object = sqlite_or_mysql_object(&profile, "main", name);
         if name == "computed" {
@@ -712,9 +720,12 @@ async fn sqlite_row_id_avoids_shadowed_names() {
         let rows = all_rows(&profile, Default::default(), object, sort)
             .await
             .unwrap();
-        let distinct: std::collections::HashSet<_> = rows.iter().collect();
-        assert_eq!((rows.len(), distinct.len()), (25, 25), "{name}");
+        let notes: Vec<_> = rows.into_iter().map(|mut row| row.remove(note)).collect();
+        if notes != expected {
+            wrong.push((name, notes));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 #[tokio::test]
@@ -740,20 +751,21 @@ async fn mysql_paging_is_stable_without_a_key() {
         &format!("CREATE TABLE {table} (grp VARCHAR(10), note VARCHAR(20), doc JSON, place POINT)"),
     )
     .await;
-    // Notes differ only by case, which the column collation treats as equal.
+    // Notes differ only by case, which the column collation treats as equal. Rows go in from last to first.
     query(
         &sessions,
         &console,
-        &format!("INSERT INTO {table} WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 24) SELECT 'same', IF(i % 2, 'a', 'A'), JSON_OBJECT('i', i DIV 2), POINT(i DIV 5, 0) FROM n"),
+        &format!("INSERT INTO {table} WITH RECURSIVE n(i) AS (SELECT 24 UNION ALL SELECT i - 1 FROM n WHERE i > 0) SELECT 'same', IF(i % 2, 'a', 'A'), JSON_OBJECT('i', 100 + i), POINT(i DIV 5, 0) FROM n"),
     )
     .await;
     query(
         &sessions,
         &console,
-        &format!("CREATE VIEW {view} AS SELECT CONCAT(note, doc), JSON_EXTRACT(doc, '$.i'), place FROM {table}"),
+        &format!("CREATE VIEW {view} AS SELECT 'same' AS kind, CONCAT(note, doc) AS label, place FROM {table}"),
     )
     .await;
     // Nothing here has a text form, so every tie-breaker is a bare column.
+    // Geometry has no order to assert: this only checks that the view browses.
     query(
         &sessions,
         &console,
@@ -764,17 +776,32 @@ async fn mysql_paging_is_stable_without_a_key() {
     let rows = all_rows(&profile, credentials, object(&table), "grp").await;
     let mut view_object = object(&view);
     view_object.kind = ObjectKind::View;
-    let viewed = all_rows(&profile, credentials, view_object, "place").await;
+    let viewed = all_rows(&profile, credentials, view_object, "kind").await;
     let mut shapes_object = object(&shapes);
     shapes_object.kind = ObjectKind::View;
     let shaped = all_rows(&profile, credentials, shapes_object, "place").await;
     // Clean up before asserting.
     query(&sessions, &console, &format!("DROP VIEW {view}, {shapes}")).await;
     query(&sessions, &console, &format!("DROP TABLE {table}")).await;
-    for rows in [rows.unwrap(), viewed.unwrap()] {
-        let distinct: std::collections::HashSet<_> = rows.iter().collect();
-        assert_eq!((rows.len(), distinct.len()), (25, 25), "{rows:?}");
-    }
+    // Byte order: every 'A' row before every 'a' row, then by the document.
+    let order: Vec<_> = (0..25).step_by(2).chain((1..25).step_by(2)).collect();
+    let note = |i: i32| if i % 2 == 0 { "A" } else { "a" };
+    let doc = |i: i32| format!(r#"{{"i": {}}}"#, 100 + i);
+    let cells = |rows: Vec<Vec<Option<String>>>, column: usize| -> Vec<String> {
+        rows.into_iter()
+            .map(|mut row| row.remove(column).unwrap())
+            .collect()
+    };
+    assert_eq!(
+        (cells(rows.unwrap(), 2), cells(viewed.unwrap(), 1)),
+        (
+            order.iter().map(|&i| doc(i)).collect(),
+            order
+                .iter()
+                .map(|&i| note(i).to_string() + &doc(i))
+                .collect()
+        )
+    );
     assert_eq!(shaped.unwrap().len(), 25);
 }
 
