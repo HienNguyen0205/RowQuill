@@ -449,7 +449,8 @@ async fn receive_prepared(
         }
         batch.complete(affected).await;
         if result.is_empty() {
-            return Ok(());
+            // A later step of a CALL can fail after its last result set; the driver keeps that error for the next read.
+            return result.next().await.map(|_| ());
         }
         index += 1;
     }

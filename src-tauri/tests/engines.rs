@@ -1144,3 +1144,72 @@ async fn mysql_query_timeout_follows_the_connection() {
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_call_reports_an_error_after_a_result_set() {
+    use mysql_async::{Conn, OptsBuilder, SslOpts, prelude::Queryable};
+
+    let (profile, password) = mysql_fixture();
+    let ca = std::fs::read(std::env::var_os("ROWQUILL_TEST_MYSQL_CA").unwrap()).unwrap();
+    // MySQL cannot prepare CREATE PROCEDURE, so the console cannot run it.
+    let mut admin = Conn::new(
+        OptsBuilder::default()
+            .ip_or_hostname(&profile.host)
+            .tcp_port(profile.port)
+            .db_name(Some(&profile.database))
+            .user(Some(&profile.user))
+            .pass(Some(&password))
+            .prefer_socket(false)
+            .ssl_opts(SslOpts::default().with_root_certs(vec![ca.into()])),
+    )
+    .await
+    .unwrap();
+    let name = format!("call_{}", Uuid::new_v4().simple());
+    for sql in [
+        format!("CREATE TABLE {name}(id INT PRIMARY KEY) ENGINE=InnoDB"),
+        format!(
+            "CREATE PROCEDURE {name}(fail INT) BEGIN SELECT 1; SELECT 2; IF fail THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'later step'; END IF; END"
+        ),
+    ] {
+        admin.query_drop(sql).await.unwrap();
+    }
+
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    query(&sessions, &session, "SET autocommit = 0").await;
+    query(
+        &sessions,
+        &session,
+        &format!("INSERT INTO {name} VALUES (1)"),
+    )
+    .await;
+    let rows = query(&sessions, &session, &format!("CALL {name}(0)")).await;
+    let (event, _) = finish(
+        &sessions,
+        start(&sessions, &session, &format!("CALL {name}(1)")),
+    )
+    .await;
+    let status = sessions.transaction_status("test", &session).await;
+    for kind in ["PROCEDURE", "TABLE"] {
+        // The open transaction holds a metadata lock on the table.
+        if kind == "TABLE" {
+            let _ = sessions.close("test", &session);
+        }
+        admin
+            .query_drop(format!("DROP {kind} {name}"))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(rows, [[Some("1".into())], [Some("2".into())]]);
+    assert!(
+        matches!(&event, QueryEvent::Finished { status: RunStatus::Failed, error: Some(error), session_closed: false, .. }
+            if error.message == "later step"),
+        "{event:?}"
+    );
+    assert_eq!(status, SessionStatus::InTransaction);
+}
