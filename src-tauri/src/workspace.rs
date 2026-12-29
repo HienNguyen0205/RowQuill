@@ -67,6 +67,23 @@ pub struct HistoryPage {
 
 pub struct Workspace(Mutex<Connection>);
 
+const HISTORY_LIMIT: i64 = 5_000;
+
+// shortcut: whole words only, so a password inside a URL is not seen; parse URLs if that matters.
+fn mentions_password(sql: &str) -> bool {
+    sql.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|word| {
+            [
+                "password",
+                "identified",
+                "source_password",
+                "master_password",
+            ]
+            .iter()
+            .any(|secret| word.eq_ignore_ascii_case(secret))
+        })
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProductivitySettings {
@@ -167,14 +184,18 @@ impl Workspace {
     }
 
     pub fn record(&self, profile: &ConnectionProfile, sql: &str) -> Result<(), AppError> {
-        if !profile.save_history {
+        if !profile.save_history || mentions_password(sql) {
             return Ok(());
         }
         let started_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
-        self.db()?.execute("INSERT INTO query_history (connection_id, connection_label, sql, started_at) VALUES (?1, ?2, ?3, ?4)", params![profile.id, profile.label, sql, started_at]).map_err(sqlite_error)?;
+        let mut database = self.db()?;
+        let transaction = database.transaction().map_err(sqlite_error)?;
+        transaction.execute("INSERT INTO query_history (connection_id, connection_label, sql, started_at) VALUES (?1, ?2, ?3, ?4)", params![profile.id, profile.label, sql, started_at]).map_err(sqlite_error)?;
+        transaction.execute("DELETE FROM query_history WHERE id <= (SELECT id FROM query_history ORDER BY id DESC LIMIT 1 OFFSET ?1)", [HISTORY_LIMIT]).map_err(sqlite_error)?;
+        transaction.commit().map_err(sqlite_error)?;
         Ok(())
     }
 

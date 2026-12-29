@@ -55,7 +55,7 @@ pub async fn details(
         ObjectKind::View => {
             let meta = metadata(client, profile, object).await?;
             if !matches!(meta.kind.as_str(), "v" | "m") { return Err(missing()); }
-            let view: String = client.query_one("SELECT pg_catalog.pg_get_viewdef($1, true)", &[&meta.table.oid]).await.map_err(table_error)?.get(0);
+            let view: String = client.query_one("SELECT pg_catalog.pg_get_viewdef($1::oid, true)", &[&meta.table.oid]).await.map_err(table_error)?.get(0);
             let kind = if meta.kind == "m" { "MATERIALIZED VIEW" } else { "VIEW" };
             format!("CREATE {kind} {qualified} AS\n{};", view.trim_end().trim_end_matches(';'))
         }

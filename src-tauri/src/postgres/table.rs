@@ -5,7 +5,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use tokio_postgres::{GenericClient, types::ToSql};
+use tokio_postgres::{GenericClient, error::SqlState, types::ToSql};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,10 +114,18 @@ pub(crate) struct TableMetadata {
     pub can_insert: bool,
     pub can_update: bool,
     pub can_delete: bool,
+    unvalidated_not_null: bool,
 }
 
 pub(crate) fn table_error(error: tokio_postgres::Error) -> AppError {
     if let Some(error) = error.as_db_error() {
+        if *error.code() == SqlState::QUERY_CANCELED {
+            return AppError::new(
+                "query_timeout",
+                "PostgreSQL stopped this request because it ran too long or was cancelled.",
+                true,
+            );
+        }
         let mut problem = AppError::new("table_query", error.message(), false);
         problem.details = Some(error.code().code().to_owned());
         return problem;
@@ -158,7 +166,7 @@ pub(crate) async fn metadata(
     object: &ObjectRef,
 ) -> Result<TableMetadata, AppError> {
     let qualified = qualified(profile, object)?;
-    let header = client.query_opt("SELECT c.oid, c.relkind::text, has_table_privilege(c.oid, 'INSERT'), has_table_privilege(c.oid, 'UPDATE'), has_table_privilege(c.oid, 'DELETE') FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r','p','v','m','f')", &[&object.schema.as_deref().unwrap_or_default(), &object.name]).await.map_err(table_error)?
+    let header = client.query_opt("SELECT c.oid, c.relkind::text, has_table_privilege(c.oid, 'INSERT'), has_table_privilege(c.oid, 'UPDATE'), has_table_privilege(c.oid, 'DELETE'), EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'n' AND NOT k.convalidated) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r','p','v','m','f')", &[&object.schema.as_deref().unwrap_or_default(), &object.name]).await.map_err(table_error)?
         .ok_or_else(|| AppError::new("table_object", "This relation was removed or renamed. Refresh the explorer.", true))?;
     let oid = header.get::<_, u32>(0);
     let kind = header.get::<_, String>(1);
@@ -220,6 +228,7 @@ pub(crate) async fn metadata(
         can_insert: header.get(2),
         can_update: header.get(3),
         can_delete: header.get(4),
+        unvalidated_not_null: header.get(5),
     })
 }
 
@@ -268,6 +277,20 @@ pub(crate) fn parameter(position: usize, column: &Column) -> Result<String, AppE
         "${position}::pg_catalog.text::pg_catalog.{}",
         ident(data_type)
     ))
+}
+
+// `=`, `IS NULL` and a bare ASC/DESC can use a btree index; `IS NOT DISTINCT FROM` cannot.
+fn filter_term(name: &str, parameter: Option<&str>) -> String {
+    match parameter {
+        Some(parameter) => format!("{name} = {parameter}"),
+        None => format!("{name} IS NULL"),
+    }
+}
+
+fn sort_term(expression: &str, descending: bool, nullable: bool) -> String {
+    let direction = if descending { "DESC" } else { "ASC" };
+    let nulls = if nullable { " NULLS LAST" } else { "" };
+    format!("{expression} {direction}{nulls}")
 }
 
 pub async fn browse(
@@ -319,12 +342,13 @@ pub async fn browse(
     let mut params: Vec<&(dyn ToSql + Sync)> = Vec::new();
     for filter in &request.filters {
         let column = meta.column(&filter.column)?;
-        params.push(&filter.value);
-        predicates.push(format!(
-            "r.{} IS NOT DISTINCT FROM {}",
-            ident(&column.name),
-            parameter(params.len(), column)?
-        ));
+        // Rendered for NULL too, so unsupported column types are still rejected.
+        let typed = parameter(params.len() + 1, column)?;
+        let typed = filter.value.as_ref().map(|_| {
+            params.push(&filter.value);
+            typed.as_str()
+        });
+        predicates.push(filter_term(&format!("r.{}", ident(&column.name)), typed));
     }
     let mut visited = HashSet::new();
     let mut order = Vec::new();
@@ -336,10 +360,11 @@ pub async fn browse(
             } else {
                 format!("r.{}::pg_catalog.text COLLATE \"C\"", ident(&column.name))
             };
-            order.push(format!(
-                "{expression} {} NULLS LAST",
-                if sort.descending { "DESC" } else { "ASC" }
-            ));
+            // Foreign tables and NOT VALID constraints (PostgreSQL 18) can hold NULL despite NOT NULL.
+            // shortcut: nullable DESC keeps NULLS LAST, which a default index cannot serve, and a
+            // foreign partition may still place unenforced NULLs first; revisit if either is reported.
+            let nullable = column.nullable || meta.kind == "f" || meta.unvalidated_not_null;
+            order.push(sort_term(&expression, sort.descending, nullable));
         }
     }
     for key in &meta.table.primary_key {
@@ -416,4 +441,20 @@ pub async fn browse(
         can_update: editable && meta.can_update,
         can_delete: editable && meta.can_delete,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_and_sort_terms_stay_index_friendly() {
+        assert_eq!(filter_term("r.\"id\"", Some("$1")), "r.\"id\" = $1");
+        assert_eq!(filter_term("r.\"id\"", None), "r.\"id\" IS NULL");
+        assert_eq!(sort_term("r.\"id\"", true, false), "r.\"id\" DESC");
+        assert_eq!(
+            sort_term("r.\"id\"", true, true),
+            "r.\"id\" DESC NULLS LAST"
+        );
+    }
 }

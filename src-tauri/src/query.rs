@@ -15,7 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    sync::{
+        OwnedSemaphorePermit, Semaphore,
+        broadcast::{self, error::RecvError, error::TryRecvError},
+        watch,
+    },
     time::{sleep, timeout},
 };
 use tokio_postgres::{
@@ -26,7 +30,6 @@ use tokio_postgres::{
 pub const ROW_LIMIT: usize = 10_000;
 pub const BATCH_ROWS: usize = 256;
 const BYTE_LIMIT: usize = 32 * 1024 * 1024;
-pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -85,6 +88,9 @@ pub enum QueryEvent {
         result_index: u32,
         affected_rows: String,
     },
+    Truncated {
+        run_id: String,
+    },
     Finished {
         run_id: String,
         status: RunStatus,
@@ -112,6 +118,7 @@ pub(crate) type EventSink = Box<dyn Fn(QueryEvent) -> bool + Send + Sync>;
 pub(crate) struct Run {
     pub id: String,
     pub owner: String,
+    pub timeout: Duration,
     stop: watch::Sender<Stop>,
     permits: Arc<Semaphore>,
     outstanding: Mutex<HashMap<u32, OwnedSemaphorePermit>>,
@@ -119,10 +126,11 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    pub fn new(id: String, owner: String, send: EventSink) -> Self {
+    pub fn new(id: String, owner: String, timeout: Duration, send: EventSink) -> Self {
         Self {
             id,
             owner,
+            timeout,
             stop: watch::channel(Stop::None).0,
             permits: Arc::new(Semaphore::new(2)),
             outstanding: Mutex::default(),
@@ -242,7 +250,7 @@ impl<'a> ResultBatch<'a> {
             return;
         }
         if self.progress.displayed as usize + self.rows.len() == ROW_LIMIT {
-            self.progress.truncated = true;
+            self.truncate().await;
             return;
         }
         let values = values();
@@ -250,7 +258,7 @@ impl<'a> ResultBatch<'a> {
         let row_bytes = serde_json::to_vec(&values).map_or(BYTE_LIMIT, |encoded| encoded.len() + 1);
         let envelope = if self.rows.is_empty() { 160 } else { 0 };
         if self.progress.bytes.saturating_add(row_bytes + envelope) > BYTE_LIMIT {
-            self.progress.truncated = true;
+            self.truncate().await;
             return;
         }
         self.progress.bytes += row_bytes + envelope;
@@ -259,6 +267,16 @@ impl<'a> ResultBatch<'a> {
             self.flush().await;
             self.first = false;
         }
+    }
+
+    // Reached once per run: `row` returns early afterwards, across all result sets.
+    async fn truncate(&mut self) {
+        self.progress.truncated = true;
+        // Draining the rest can take long, so send the retained rows before saying so.
+        self.flush().await;
+        self.run.emit(QueryEvent::Truncated {
+            run_id: self.run.id.clone(),
+        });
     }
 
     pub(crate) async fn flush(&mut self) {
@@ -276,6 +294,31 @@ impl<'a> ResultBatch<'a> {
     }
 }
 
+fn notice(run: &Run, message: String) {
+    run.emit(QueryEvent::Message {
+        run_id: run.id.clone(),
+        message,
+    });
+}
+
+fn skipped_notices(run: &Run, count: u64) {
+    notice(
+        run,
+        format!("{count} earlier server messages were skipped."),
+    );
+}
+
+// The result stream can end while its last notices are still queued.
+fn drain_notices(run: &Run, notices: &mut broadcast::Receiver<String>) {
+    loop {
+        match notices.try_recv() {
+            Ok(message) => notice(run, message),
+            Err(TryRecvError::Lagged(count)) => skipped_notices(run, count),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return,
+        }
+    }
+}
+
 async fn receive_query(
     connection: &PgConnection,
     run: &Run,
@@ -290,14 +333,21 @@ async fn receive_query(
     let mut described = false;
     loop {
         tokio::select! {
-            message = notices.recv() => {
-                if let Ok(message) = message { run.emit(QueryEvent::Message { run_id: run.id.clone(), message }); }
-            }
+            message = notices.recv() => match message {
+                Ok(message) => notice(run, message),
+                Err(RecvError::Lagged(count)) => skipped_notices(run, count),
+                // Unreachable: `connection` holds a sender for as long as we borrow it.
+                Err(RecvError::Closed) => (),
+            },
             item = stream.next() => {
                 let Some(item) = item else { break };
                 let item = match item {
                     Ok(item) => item,
-                    Err(error) => { batch.flush().await; return Err(error); }
+                    Err(error) => {
+                        batch.flush().await;
+                        drain_notices(run, &mut notices);
+                        return Err(error);
+                    }
                 };
                 match item {
                     SimpleQueryMessage::RowDescription(columns) => {
@@ -320,6 +370,7 @@ async fn receive_query(
         }
     }
     batch.flush().await;
+    drain_notices(run, &mut notices);
     Ok(())
 }
 
@@ -404,7 +455,7 @@ pub(crate) async fn execute(
             biased;
             reason = signal.wait_for(|reason| *reason != Stop::None) => Err(reason.map_or(Stop::Close, |reason| *reason)),
             result = &mut query => Ok(result),
-            _ = sleep(QUERY_TIMEOUT) => { run.stop(Stop::Timeout); Err(Stop::Timeout) }
+            _ = sleep(run.timeout) => { run.stop(Stop::Timeout); Err(Stop::Timeout) }
         };
         match event {
             Ok(Err((error, _)))
@@ -419,7 +470,7 @@ pub(crate) async fn execute(
             Ok(Ok(true)) => (RunStatus::Succeeded, None, connection.client.is_closed()),
             Ok(Ok(false)) => match *run.stop.borrow() {
                 Stop::Close => (RunStatus::Disconnected, None, true),
-                Stop::Timeout => (RunStatus::Failed, Some(timeout_error()), true),
+                Stop::Timeout => (RunStatus::Failed, Some(timeout_error(run.timeout)), true),
                 _ => (
                     RunStatus::Cancelled,
                     None,
@@ -456,7 +507,7 @@ pub(crate) async fn execute(
                 } else if confirmed {
                     (
                         RunStatus::Cancelled,
-                        (stop == Stop::Timeout).then(timeout_error),
+                        (stop == Stop::Timeout).then(|| timeout_error(run.timeout)),
                         true,
                     )
                 } else if matches!(result, Ok(Ok(true))) {
@@ -464,7 +515,7 @@ pub(crate) async fn execute(
                 } else if matches!(result, Ok(Ok(false))) && stop == Stop::Cancel {
                     (RunStatus::Cancelled, None, true)
                 } else if stop == Stop::Timeout {
-                    (RunStatus::Failed, Some(timeout_error()), true)
+                    (RunStatus::Failed, Some(timeout_error(run.timeout)), true)
                 } else {
                     (
                         RunStatus::Disconnected,
@@ -497,12 +548,15 @@ fn commit_unknown() -> (RunStatus, Option<AppError>, bool) {
     )
 }
 
-fn timeout_error() -> AppError {
-    AppError::new(
-        "timeout",
-        "The query exceeded its 120-second time limit.",
-        true,
+pub(crate) fn timeout_message(limit: Duration) -> String {
+    format!(
+        "The query exceeded its {}-second time limit.",
+        limit.as_secs()
     )
+}
+
+fn timeout_error(limit: Duration) -> AppError {
+    AppError::new("timeout", timeout_message(limit), true)
 }
 
 fn outcome(
@@ -545,5 +599,36 @@ pub(crate) fn finished(
         error,
         session_closed,
         session_status: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drained_notices_report_what_the_buffer_dropped() {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let sink = received.clone();
+        let run = Run::new(
+            "run".into(),
+            "owner".into(),
+            Duration::from_secs(120),
+            Box::new(move |event| {
+                if let QueryEvent::Message { message, .. } = event {
+                    sink.lock().unwrap().push(message);
+                }
+                true
+            }),
+        );
+        let (send, mut notices) = broadcast::channel(2);
+        for message in ["a", "b", "c", "d", "e"] {
+            send.send(message.to_owned()).unwrap();
+        }
+        drain_notices(&run, &mut notices);
+        assert_eq!(
+            *received.lock().unwrap(),
+            ["3 earlier server messages were skipped.", "d", "e"]
+        );
     }
 }

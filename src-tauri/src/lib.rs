@@ -42,10 +42,22 @@ pub fn run() {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    tauri::Builder::default()
+    let acceptance = std::env::var_os("ROWQUILL_ACCEPTANCE_WORKSPACE");
+    let mut builder = tauri::Builder::default();
+    // Two instances overwrite each other's drafts. Acceptance runs use their own workspace.
+    if acceptance.is_none() {
+        // Must stay the first plugin, so a second start exits before anything else runs.
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            let acceptance = std::env::var_os("ROWQUILL_ACCEPTANCE_WORKSPACE");
+        .setup(move |app| {
             #[cfg(target_os = "linux")]
             if acceptance.is_some()
                 && let Some(window) = app.get_webview_window("main")
@@ -85,6 +97,7 @@ pub fn run() {
             app.manage(workspace::Workspace::open(&data.join("workspace.sqlite"))?);
             app.manage(Arc::new(export::ResultCache::default()));
             app.manage(ipc_tools::ImportDraft::default());
+            app.manage(ipc_tools::ExportJobs::default());
             app.manage(ipc_operations::GitSelection::default());
             app.manage(ipc_cross_source::CrossSourceJobs::default());
             app.manage(ipc_debugger::DebuggerJobs::default());
@@ -101,7 +114,7 @@ pub fn run() {
             ipc_entra::open_entra_verification,
             ipc_entra::cancel_entra_sign_in,
             ipc_entra::forget_entra_sign_in,
-            ipc_entra::remove_entra_connection,
+            ipc_entra::remove_connection,
             ipc::open_ca_file,
             ipc::choose_ssh_file,
             ipc::choose_sqlite_file,
@@ -146,6 +159,7 @@ pub fn run() {
             ipc_tools::discard_table_import,
             ipc_tools::apply_table_import,
             ipc_tools::export_table_csv,
+            ipc_tools::cancel_table_export,
             ipc::browse_table,
             ipc::apply_table_edits,
             ipc::export_result_csv,

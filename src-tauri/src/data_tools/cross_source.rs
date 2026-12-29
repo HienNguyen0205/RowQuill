@@ -1,4 +1,4 @@
-use super::{Cell, Sink, issue, qualified, scan_controlled, table};
+use super::{Cell, ReadOptions, Sink, issue, qualified, scan, table};
 use crate::{
     catalog::ObjectRef,
     driver::identifier,
@@ -60,6 +60,12 @@ impl JoinCancellation {
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
+
+    pub(crate) async fn requested(&self) {
+        if !self.is_cancelled() {
+            self.notified.notified().await;
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -119,7 +125,7 @@ struct InputPlan<'a> {
     domain: Domain,
 }
 
-struct StopReads(Arc<AtomicBool>);
+pub(super) struct StopReads(pub(super) Arc<AtomicBool>);
 
 impl Drop for StopReads {
     fn drop(&mut self) {
@@ -263,12 +269,16 @@ impl InputPlan<'_> {
     ) -> Result<S, AppError> {
         let result = tokio::time::timeout(
             Duration::from_secs(25),
-            scan_controlled(
+            scan(
                 self.source.profile,
                 self.source.credentials,
                 sql,
                 sink,
-                Some(stop),
+                ReadOptions {
+                    stop: Some(stop),
+                    bounded: true,
+                    canonical_time: false,
+                },
             ),
         )
         .await

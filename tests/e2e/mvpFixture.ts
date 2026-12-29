@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean } = {}) {
-  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture }) => {
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean } = {}) {
+  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport, holdRemoval, holdQuery, ignoreCancel }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
     const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
@@ -23,7 +23,9 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const events = new Map<string, number>();
     const pending = new Map<string, () => void>();
     const exports: unknown[] = [];
+    let cancelExport: (() => void) | undefined;
     const history: unknown[] = [];
+    let releaseRemoval: (() => void) | undefined;
     const invocations: string[] = [];
     const debugRuns = new Map<string, (message: unknown) => void>();
     const debugVariables = [{ name: 'total', dataType: 'integer', declarationLine: 2, value: '8', truncated: false }];
@@ -37,6 +39,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let externallyStaged = false;
     let activityUnavailable = false;
     let debuggerCloseUnavailable = false;
+    let saveUnavailable = false;
+    let finishQuery: ((status: string) => void) | undefined;
     let joinTarget = '/fixtures/orders.sqlite';
     let joinPreview: { id: string; target: string } | undefined;
     const sqlite = { ...example, id: '7d4fa964-b519-4cc2-9c7d-caf8dd2391e1', label: 'Local SQLite', engine: 'sqlite', database: 'main' };
@@ -46,7 +50,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : crossSource ? [example, sqlite] : entraTransaction ? [azure] : [example]));
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
-    host.__rowquillFixture = { exports, invocations, stageGitFile: () => { externallyStaged = true; },
+    host.__rowquillFixture = { exports, invocations, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string) => finishQuery?.(status), failSaves: () => { saveUnavailable = true; }, stageGitFile: () => { externallyStaged = true; },
       retargetJoin: () => { joinTarget = '/fixtures/replacement.sqlite'; },
       failActivity: () => { activityUnavailable = true; }, failDebuggerClose: () => { debuggerCloseUnavailable = true; }, close: () => {
       const id = events.get('tauri://close-requested');
@@ -103,7 +107,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             return;
           }
           case 'forget_entra_sign_in': return;
-          case 'remove_entra_connection': {
+          case 'remove_connection': {
+            if (holdRemoval) await new Promise<void>(release => { releaseRemoval = release; });
             profiles = profiles.filter((profile: typeof example) => profile.id !== args.connectionId);
             localStorage.setItem('rowquill.fixture.profiles', JSON.stringify(profiles));
             return;
@@ -153,7 +158,9 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'restore_workspace': return JSON.parse(localStorage.getItem('rowquill.fixture.workspace') ?? 'null');
           case 'productivity_settings': return JSON.parse(localStorage.getItem('rowquill.fixture.productivity') ?? '{"snippets":[],"bookmarks":[],"keymap":{}}');
           case 'save_productivity_settings': localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(args.settings)); return null;
-          case 'save_workspace': localStorage.setItem('rowquill.fixture.workspace', JSON.stringify(args.snapshot)); return;
+          case 'save_workspace':
+            if (saveUnavailable) throw new Error('The workspace could not be saved.');
+            localStorage.setItem('rowquill.fixture.workspace', JSON.stringify(args.snapshot)); return;
           case 'list_children': {
             const parent = args.parent as typeof schema;
             if (parent.kind === 'schema') loaded.add(parent.connectionId);
@@ -204,7 +211,10 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             if (mapping.length !== 2 || mapping[1].target !== 'customer') throw new Error('Missing import mapping');
             return { inserted: 1 };
           }
-          case 'export_table_csv': return { rows: 12500 };
+          case 'export_table_csv': return slowExport ? new Promise((_, reject) => {
+            cancelExport = () => reject({ code: 'export_cancelled', message: 'The export was cancelled.' });
+          }) : { rows: 12500 };
+          case 'cancel_table_export': cancelExport?.(); return;
           case 'search_objects': return (args.connectionIds as string[]).filter(id => loaded.has(id))
             .flatMap(connectionId => [schema, table, column].map(object => ({ ...object, connectionId })))
             .filter(object => `${object.schema} ${object.name}`.includes(String(args.query).toLowerCase()));
@@ -224,7 +234,9 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           }
           case 'resolve_statement': return { startUtf16: 0, endUtf16: String(args.text).length };
           case 'open_session': return crypto.randomUUID();
-          case 'close_session': case 'release_result': case 'cancel_query': return;
+          case 'close_session': case 'release_result': return;
+          case 'cancel_query': if (!ignoreCancel) window.setTimeout(() => finishQuery?.('cancelled'), 200); return;
+          case 'explain_query': return new Promise(() => {});
           case 'session_alive': return true;
           case 'transaction_status': return entraTransaction ? 'inTransaction' : 'idle';
           case 'ack_rows': pending.get(String(args.runId))?.(); return;
@@ -240,6 +252,15 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
               });
               deliver({ type: 'resultStarted', runId, resultIndex: 0, columns: ['first'] });
               deliver({ type: 'rows', runId, resultIndex: 0, batchSeq: 0, rows: [['42']] });
+              return;
+            }
+            if (holdQuery) {
+              finishQuery = status => {
+                finishQuery = undefined;
+                invocations.push(`query ${status}`);
+                deliver({ type: 'finished', runId, status, elapsedMs: 12, displayedRows: 0, truncated: false, affectedRows: null, error: null, sessionClosed: false, sessionStatus: 'idle' });
+              };
+              deliver({ type: 'resultStarted', runId, resultIndex: 0, columns: ['n'] });
               return;
             }
             const columns = large ? ['n', 'customer', ...Array.from({ length: 10 }, (_, index) => `column_${index + 3}`)] : ['n', 'customer'];

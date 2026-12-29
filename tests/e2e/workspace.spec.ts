@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
 test('restores draft, pane size and theme after a reload', async ({ page }) => {
@@ -18,4 +18,218 @@ test('restores draft, pane size and theme after a reload', async ({ page }) => {
   await expect(splitter).toHaveAttribute('aria-valuenow', '272');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await expect(page.getByText(/No active session/)).toBeVisible();
+});
+
+async function openTransaction(page: Page) {
+  await mountFixture(page, { entraTransaction: true });
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('Enter');
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('BEGIN;');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(page.getByText('In transaction', { exact: true }).first()).toBeVisible();
+}
+
+const invocations = (page: Page) => page.evaluate(() => (window as unknown as { __rowquillFixture: { invocations: string[] } }).__rowquillFixture.invocations);
+const closeWindow = (page: Page) => page.evaluate(() => (window as unknown as { __rowquillFixture: { close(): unknown } }).__rowquillFixture.close());
+
+const closeQuestion = 'Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?';
+
+function answerPrompts(page: Page, accept: boolean) {
+  const messages: string[] = [];
+  page.on('dialog', prompt => { messages.push(prompt.message()); void (accept ? prompt.accept() : prompt.dismiss()); });
+  return messages;
+}
+
+test('keeps an open transaction when closing its tab is declined', async ({ page }) => {
+  await openTransaction(page);
+  const messages = answerPrompts(page, false);
+  await page.getByRole('button', { name: 'Close Console 1' }).click();
+  expect(messages).toEqual(['This console has a running query or an open transaction. Close it and lose uncommitted work?']);
+  expect(await invocations(page)).not.toContain('close_session');
+  await expect(page.getByText('In transaction', { exact: true }).first()).toBeVisible();
+});
+
+test('keeps the window open when discarding a transaction is declined', async ({ page }) => {
+  await openTransaction(page);
+  const messages = answerPrompts(page, false);
+  await closeWindow(page);
+  expect(messages).toEqual([closeQuestion]);
+  expect(await invocations(page)).not.toContain('plugin:window|destroy');
+});
+
+test('closes the window after the transaction prompt is accepted', async ({ page }) => {
+  await openTransaction(page);
+  const messages = answerPrompts(page, true);
+  await closeWindow(page);
+  await expect.poll(() => invocations(page)).toContain('plugin:window|destroy');
+  expect(messages).toHaveLength(1);
+});
+
+async function startQuery(page: Page, options: Parameters<typeof mountFixture>[1]) {
+  await mountFixture(page, options);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByRole('button', { name: /^Run/ }).click();
+  await expect.poll(() => invocations(page)).toContain('start_query');
+}
+
+test('asks before closing the window during a running explain', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByText('SQL tools', { exact: true }).click();
+  await page.getByRole('button', { name: 'Explain', exact: true }).click();
+  await expect.poll(() => invocations(page)).toContain('explain_query');
+  let accept = false;
+  const messages: string[] = [];
+  page.on('dialog', prompt => { messages.push(prompt.message()); void (accept ? prompt.accept() : prompt.dismiss()); });
+  await closeWindow(page);
+  expect(messages).toEqual([closeQuestion]);
+  expect(await invocations(page)).not.toContain('plugin:window|destroy');
+  accept = true;
+  await closeWindow(page);
+  expect(messages).toEqual([closeQuestion, closeQuestion]);
+  expect(await invocations(page)).toContain('plugin:window|destroy');
+});
+
+test('stops a running query before the window closes', async ({ page }) => {
+  await startQuery(page, { holdQuery: true });
+  const messages = answerPrompts(page, true);
+  await closeWindow(page);
+  expect(messages).toEqual([closeQuestion]);
+  expect((await invocations(page)).slice(-4)).toEqual(['save_productivity_settings', 'cancel_query', 'query cancelled', 'plugin:window|destroy']);
+});
+
+test('closes the window when a running query does not stop', async ({ page }) => {
+  await startQuery(page, { holdQuery: true, ignoreCancel: true });
+  answerPrompts(page, true);
+  await closeWindow(page);
+  expect((await invocations(page)).slice(-2)).toEqual(['cancel_query', 'plugin:window|destroy']);
+});
+
+test('keeps a query running when the workspace cannot be saved before closing', async ({ page }) => {
+  await startQuery(page, { holdQuery: true });
+  answerPrompts(page, true);
+  await page.evaluate(() => (window as unknown as { __rowquillFixture: { failSaves(): void } }).__rowquillFixture.failSaves());
+  await closeWindow(page);
+  await expect(page.locator('.workspace-notice')).toContainText('The workspace could not be saved.');
+  expect(await invocations(page)).not.toContain('cancel_query');
+  expect(await invocations(page)).not.toContain('plugin:window|destroy');
+});
+
+const removeQuestion = 'Remove this connection and its saved credentials? Query history is kept.';
+
+async function chooseRemove(page: Page) {
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('Shift+F10');
+  await page.getByRole('button', { name: 'Remove connection…' }).press('Enter');
+}
+
+test('removes a connection from the explorer and keeps its SQL', async ({ page }) => {
+  await mountFixture(page);
+  const connection = page.getByRole('treeitem', { name: 'Local PostgreSQL' });
+  const select = page.getByRole('combobox', { name: 'Console connection' });
+  await select.selectOption({ label: 'Local PostgreSQL / postgres' });
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('SELECT 7 -- keep me');
+  let accept = false;
+  const messages: string[] = [];
+  page.on('dialog', prompt => { messages.push(prompt.message()); void (accept ? prompt.accept() : prompt.dismiss()); });
+  await chooseRemove(page);
+  await expect(connection).toBeFocused();
+  expect(await invocations(page)).not.toContain('remove_connection');
+  accept = true;
+  await chooseRemove(page);
+  await expect(connection).toHaveCount(0);
+  await expect(select).toHaveValue('');
+  await expect(page.getByRole('region', { name: 'SQL editor' })).toContainText('keep me');
+  expect(messages).toEqual([removeQuestion, removeQuestion]);
+});
+
+test('keeps the end of a query on another connection while a connection is removed', async ({ page }) => {
+  await mountFixture(page, { crossSource: true, holdRemoval: true, holdQuery: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local SQLite / main' });
+  await page.getByRole('button', { name: /^Run/ }).click();
+  await expect.poll(() => invocations(page)).toContain('start_query');
+  answerPrompts(page, true);
+  await chooseRemove(page);
+  await expect.poll(() => invocations(page)).toContain('remove_connection');
+  // Both in one task, so the end of the query is still queued when the removal goes on.
+  await page.evaluate(() => {
+    const fixture = (window as unknown as { __rowquillFixture: { releaseRemoval(): void; finishQuery(status: string): void } }).__rowquillFixture;
+    fixture.finishQuery('succeeded');
+    fixture.releaseRemoval();
+  });
+  await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Run/ })).toBeEnabled();
+});
+
+test('opens one new console when the removed connection had the only tab', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'orders' }).press('Enter');
+  await expect(page.getByRole('tab')).toHaveText(['Console 1', 'orders']);
+  await page.getByRole('button', { name: 'Close Console 1' }).click();
+  answerPrompts(page, true);
+  await chooseRemove(page);
+  await expect(page.getByRole('tab')).toHaveText(['Console 2']);
+  await expect(page.getByRole('tab', { selected: true })).toHaveCount(1);
+  await expect(page.getByRole('textbox', { name: 'SQL editor input' })).toBeVisible();
+});
+
+test('keeps the end of a query while another tab is closed', async ({ page }) => {
+  await startQuery(page, { holdQuery: true });
+  await page.getByRole('button', { name: 'New console' }).click();
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  await page.evaluate(() => {
+    (window as unknown as { __rowquillFixture: { finishQuery(status: string): void } }).__rowquillFixture.finishQuery('succeeded');
+    document.querySelector<HTMLElement>('[aria-label="Close Console 2"]')!.click();
+  });
+  await expect(page.getByRole('tab', { name: 'Console 1', selected: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Run/ })).toBeEnabled();
+  answerPrompts(page, true);
+  await page.getByRole('button', { name: 'Close Console 1' }).click();
+  await expect(page.getByRole('tab')).toHaveText(['Console 3']);
+  await expect(page.getByRole('tab', { selected: true })).toHaveCount(1);
+});
+
+test('keeps a connection with an open transaction and says why', async ({ page }) => {
+  await openTransaction(page);
+  const messages = answerPrompts(page, true);
+  const reason = 'Commit or roll back open transactions before changing this connection.';
+  await chooseRemove(page);
+  await expect(page.locator('.workspace-notice')).toContainText(reason);
+  await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toBeFocused();
+  await page.getByRole('button', { name: 'Dismiss notice' }).click();
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('Shift+F10');
+  await page.getByRole('button', { name: 'Edit connection' }).press('Enter');
+  const edit = page.getByRole('dialog', { name: 'Edit connection' });
+  await edit.getByRole('button', { name: 'Remove connection…' }).press('Enter');
+  await expect(edit.getByRole('alert')).toContainText(reason);
+  await expect(edit.getByRole('button', { name: 'Remove connection…' })).toBeFocused();
+  expect(messages).toEqual([removeQuestion, removeQuestion]);
+  expect(await invocations(page)).not.toContain('remove_connection');
+  await expect(page.getByText('In transaction', { exact: true }).first()).toBeVisible();
+});
+
+test('takes no input while a connection is being removed', async ({ page }) => {
+  await mountFixture(page, { holdRemoval: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  const run = (await page.getByRole('button', { name: /^Run/ }).boundingBox())!;
+  answerPrompts(page, true);
+  await chooseRemove(page);
+  await expect.poll(() => invocations(page)).toContain('remove_connection');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.mouse.click(run.x + run.width / 2, run.y + run.height / 2);
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await page.keyboard.press('ControlOrMeta+t');
+  expect(await invocations(page)).not.toContain('open_session');
+  await expect(page.getByRole('tab')).toHaveCount(1);
+  await expect(page.getByRole('dialog', { name: 'Removing connection' })).toBeVisible();
+  await closeWindow(page);
+  await expect.poll(() => invocations(page)).toContain('plugin:window|destroy');
+  await page.evaluate(() => (window as unknown as { __rowquillFixture: { releaseRemoval(): void } }).__rowquillFixture.releaseRemoval());
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toHaveCount(0);
 });

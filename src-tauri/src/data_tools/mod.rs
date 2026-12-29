@@ -1,6 +1,8 @@
 pub mod cross_source;
 mod import;
 
+use cross_source::{JoinCancellation, StopReads};
+
 pub use import::{
     ImportFile, ImportMapping, ImportPreview, ImportReport, apply_import, importable, parse_import,
 };
@@ -146,34 +148,53 @@ impl Drop for CancelPgRead {
     }
 }
 
+#[derive(Default)]
+struct ReadOptions {
+    stop: Option<Arc<AtomicBool>>,
+    bounded: bool,
+    canonical_time: bool,
+}
+
+fn read_setup(engine: Engine, options: &ReadOptions) -> String {
+    let mut setup = match (engine, options.bounded) {
+        (Engine::Postgres, false) => "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'",
+        (Engine::Postgres, true) => {
+            "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'; SET LOCAL statement_timeout = '24s'"
+        }
+        (Engine::Mysql, false) => "SET SESSION lock_wait_timeout = 4",
+        (Engine::Mysql, true) => {
+            "SET SESSION lock_wait_timeout = 4, SESSION max_execution_time = 24000"
+        }
+        (Engine::Sqlite, _) => "",
+    }
+    .to_owned();
+    if options.canonical_time {
+        setup.push_str(match engine {
+            Engine::Postgres => {
+                "; SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, YMD'; SET LOCAL IntervalStyle = 'postgres'"
+            }
+            Engine::Mysql => ", SESSION time_zone = '+00:00'",
+            Engine::Sqlite => "",
+        });
+    }
+    setup
+}
+
 async fn scan<T: Sink>(
     profile: &ConnectionProfile,
     credentials: ConnectCredentials<'_>,
     sql: String,
-    sink: T,
-) -> Result<T, AppError> {
-    scan_controlled(profile, credentials, sql, sink, None).await
-}
-
-async fn scan_controlled<T: Sink>(
-    profile: &ConnectionProfile,
-    credentials: ConnectCredentials<'_>,
-    sql: String,
     mut sink: T,
-    stop: Option<Arc<AtomicBool>>,
+    options: ReadOptions,
 ) -> Result<T, AppError> {
+    let setup = read_setup(profile.engine, &options);
     match profile.engine {
         Engine::Postgres => {
             let connection = Arc::new(connect_with_credentials(profile, credentials).await?);
-            let mut cancellation = CancelPgRead(stop.as_ref().map(|_| connection.clone()));
-            let setup = if stop.is_some() {
-                "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'; SET LOCAL statement_timeout = '24s'"
-            } else {
-                "BEGIN READ ONLY"
-            };
+            let mut cancellation = CancelPgRead(Some(connection.clone()));
             connection
                 .client
-                .batch_execute(setup)
+                .batch_execute(&setup)
                 .await
                 .map_err(table_error)?;
             let stream = connection
@@ -198,16 +219,13 @@ async fn scan_controlled<T: Sink>(
         }
         Engine::Mysql => {
             let mut conn = mysql::connect_profile(profile, credentials.database).await?;
-            if stop.is_some() {
-                conn.query_drop(
-                    "SET SESSION max_execution_time = 24000, SESSION lock_wait_timeout = 4",
-                )
+            conn.query_drop(setup)
                 .await
                 .map_err(|error| mysql::query_error(&error))?;
-            }
             conn.query_drop("START TRANSACTION READ ONLY")
                 .await
                 .map_err(|error| mysql::query_error(&error))?;
+            let mut cancellation = mysql::CancelRead::new(&conn);
             let mut stream = conn
                 .exec_iter(sql, ())
                 .await
@@ -227,6 +245,7 @@ async fn scan_controlled<T: Sink>(
                     return Ok(sink);
                 }
             }
+            cancellation.disarm();
             stream
                 .drop_result()
                 .await
@@ -237,7 +256,7 @@ async fn scan_controlled<T: Sink>(
             return tokio::task::spawn_blocking(move || {
                 use rusqlite::types::ValueRef;
                 let mut conn = sqlite::open_file(&profile, true)?;
-                if let Some(stop) = stop {
+                if let Some(stop) = options.stop {
                     conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DQS_DML, false)
                         .map_err(sqlite::query_error)?;
                     conn.progress_handler(1_000, Some(move || stop.load(Ordering::Relaxed)))
@@ -253,7 +272,7 @@ async fn scan_controlled<T: Sink>(
                                 match row.get_ref(index).map_err(sqlite::query_error)? {
                                     ValueRef::Null => return Ok(Cell::from(None)),
                                     ValueRef::Integer(value) => (value.to_string(), "integer"),
-                                    ValueRef::Real(value) => (value.to_string(), "real"),
+                                    ValueRef::Real(value) => (format!("{value:?}"), "real"),
                                     ValueRef::Text(bytes) => match std::str::from_utf8(bytes) {
                                         Ok(value) => (value.to_owned(), "text"),
                                         Err(_) => (hex(bytes), "invalid UTF-8"),
@@ -368,13 +387,21 @@ pub async fn compare_data(
                 source.0,
                 source.1,
                 select(source.0.engine, &left, &columns, limit),
-                Sample::default()
+                Sample::default(),
+                ReadOptions {
+                    canonical_time: true,
+                    ..Default::default()
+                }
             ),
             scan(
                 target.0,
                 target.1,
                 select(target.0.engine, &right, &columns, limit),
-                Sample::default()
+                Sample::default(),
+                ReadOptions {
+                    canonical_time: true,
+                    ..Default::default()
+                }
             ),
         )
     })
@@ -469,7 +496,7 @@ fn diff_rows(
 }
 
 struct CsvSink {
-    output: BufWriter<tempfile::NamedTempFile>,
+    output: BufWriter<std::fs::File>,
     rows: usize,
     neutralize: bool,
 }
@@ -507,7 +534,9 @@ pub async fn export_table(
     object: &ObjectRef,
     path: &Path,
     neutralize: bool,
+    cancel: &JoinCancellation,
 ) -> Result<ExportReport, AppError> {
+    let cancelled = || AppError::new("export_cancelled", "The export was cancelled.", false);
     if !path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -530,42 +559,100 @@ pub async fn export_table(
             "Choose a destination separate from the SQLite database.",
         ));
     }
-    let relation = table(profile, credentials, object).await?;
-    let columns = relation
-        .columns
-        .iter()
-        .map(|column| column.name.clone())
-        .collect::<Vec<_>>();
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| issue("data_file", "Choose a local destination file."))?;
-    let file = tempfile::NamedTempFile::new_in(parent).map_err(file_error)?;
-    let mut sink = CsvSink {
-        output: BufWriter::new(file),
-        rows: 0,
-        neutralize,
+    let stop = StopReads(Arc::new(AtomicBool::new(false)));
+    let export = async {
+        let relation = table(profile, credentials, object).await?;
+        let columns = relation
+            .columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect::<Vec<_>>();
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .ok_or_else(|| issue("data_file", "Choose a local destination file."))?;
+        // The path stays here, so cancelling removes the file even while a blocking reader writes it.
+        let (file, temporary) = tempfile::NamedTempFile::new_in(parent)
+            .map_err(file_error)?
+            .into_parts();
+        let mut sink = CsvSink {
+            output: BufWriter::new(file),
+            rows: 0,
+            neutralize,
+        };
+        write_row(
+            &mut sink.output,
+            columns.iter().map(String::as_str),
+            neutralize,
+        )
+        .map_err(file_error)?;
+        let mut sink = scan(
+            profile,
+            credentials,
+            select(profile.engine, &relation, &columns, None),
+            sink,
+            ReadOptions {
+                stop: Some(stop.0.clone()),
+                bounded: false,
+                // A MySQL TIMESTAMP carries no offset, so forcing UTC would silently change the file.
+                canonical_time: false,
+            },
+        )
+        .await?;
+        sink.output.flush().map_err(file_error)?;
+        let file = sink
+            .output
+            .into_inner()
+            .map_err(|error| file_error(error.into_error()))?;
+        file.sync_all().map_err(file_error)?;
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        temporary
+            .persist(path)
+            .map_err(|error| file_error(error.error))?;
+        Ok(ExportReport { rows: sink.rows })
     };
-    write_row(
-        &mut sink.output,
-        columns.iter().map(String::as_str),
-        neutralize,
-    )
-    .map_err(file_error)?;
-    let mut sink = scan(
-        profile,
-        credentials,
-        select(profile.engine, &relation, &columns, None),
-        sink,
-    )
-    .await?;
-    sink.output.flush().map_err(file_error)?;
-    let file = sink
-        .output
-        .into_inner()
-        .map_err(|error| file_error(error.into_error()))?;
-    file.as_file().sync_all().map_err(file_error)?;
-    file.persist(path)
-        .map_err(|error| file_error(error.error))?;
-    Ok(ExportReport { rows: sink.rows })
+    tokio::select! {
+        biased;
+        () = cancel.requested() => Err(cancelled()),
+        result = export => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_setup_bounds_lock_waits_and_optionally_the_statement() {
+        let bounded = ReadOptions {
+            bounded: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            read_setup(Engine::Postgres, &ReadOptions::default()),
+            "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'"
+        );
+        assert_eq!(
+            read_setup(Engine::Postgres, &bounded),
+            "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'; SET LOCAL statement_timeout = '24s'"
+        );
+        assert_eq!(
+            read_setup(Engine::Mysql, &ReadOptions::default()),
+            "SET SESSION lock_wait_timeout = 4"
+        );
+        assert_eq!(
+            read_setup(Engine::Mysql, &bounded),
+            "SET SESSION lock_wait_timeout = 4, SESSION max_execution_time = 24000"
+        );
+        let canonical = ReadOptions {
+            canonical_time: true,
+            ..Default::default()
+        };
+        assert!(read_setup(Engine::Postgres, &canonical).ends_with(
+            "; SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, YMD'; SET LOCAL IntervalStyle = 'postgres'"
+        ));
+        assert!(read_setup(Engine::Mysql, &canonical).ends_with(", SESSION time_zone = '+00:00'"));
+    }
 }

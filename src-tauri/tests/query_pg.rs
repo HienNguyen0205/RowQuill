@@ -159,6 +159,7 @@ async fn large_result_reports_the_preview_limit() {
         "SELECT generate_series(1, 100000) AS n",
     );
     let mut row_count = 0;
+    let mut notices = 0;
     timeout(Duration::from_secs(12), async {
         while let Some(event) = receive.recv().await {
             match event {
@@ -168,6 +169,11 @@ async fn large_result_reports_the_preview_limit() {
                     assert!(rows.len() <= 256);
                     row_count += rows.len();
                     sessions.ack(OWNER, &id, batch_seq);
+                }
+                QueryEvent::Truncated { .. } => {
+                    // Every retained row is already on screen when the notice arrives.
+                    assert_eq!(row_count, 10_000);
+                    notices += 1;
                 }
                 QueryEvent::Finished {
                     status,
@@ -179,6 +185,7 @@ async fn large_result_reports_the_preview_limit() {
                     assert!(truncated);
                     assert_eq!(displayed_rows, 10_000);
                     assert_eq!(row_count, 10_000);
+                    assert_eq!(notices, 1);
                     return;
                 }
                 _ => (),
@@ -188,4 +195,100 @@ async fn large_result_reports_the_preview_limit() {
     })
     .await
     .unwrap();
+}
+
+async fn messages(sessions: &Arc<Sessions>, session: &str, sql: &str) -> Vec<String> {
+    let (_, mut receive) = start(sessions, session, sql);
+    let mut output = Vec::new();
+    timeout(Duration::from_secs(12), async {
+        while let Some(event) = receive.recv().await {
+            match event {
+                QueryEvent::Message { message, .. } => output.push(message),
+                QueryEvent::Finished { .. } => return,
+                _ => (),
+            }
+        }
+        panic!("run channel closed without a finished event");
+    })
+    .await
+    .expect("run completes promptly");
+    output
+}
+
+#[tokio::test]
+async fn notices_survive_fast_and_failed_statements() {
+    let sessions = Arc::new(Sessions::default());
+    let session = connect(&sessions).await;
+    for _ in 0..200 {
+        let kept = messages(
+            &sessions,
+            &session,
+            "DO $$ BEGIN RAISE NOTICE 'kept'; END $$",
+        )
+        .await;
+        assert_eq!(kept, ["kept"]);
+    }
+    let failed = messages(
+        &sessions,
+        &session,
+        "DO $$ BEGIN RAISE NOTICE 'before error'; RAISE EXCEPTION 'stop'; END $$",
+    )
+    .await;
+    assert!(
+        failed
+            .iter()
+            .any(|message| message.contains("before error"))
+    );
+}
+
+#[tokio::test]
+async fn notices_beyond_the_buffer_are_delivered_or_counted() {
+    let sessions = Arc::new(Sessions::default());
+    let session = connect(&sessions).await;
+    let received = messages(
+        &sessions,
+        &session,
+        "DO $$ BEGIN FOR i IN 1..1000 LOOP RAISE NOTICE 'n'; END LOOP; END $$",
+    )
+    .await;
+    let accounted: u64 = received
+        .iter()
+        .map(|message| {
+            message
+                .strip_suffix(" earlier server messages were skipped.")
+                .map_or(1, |count| count.parse().unwrap())
+        })
+        .sum();
+    assert_eq!(accounted, 1000);
+    assert!(messages(&sessions, &session, "SELECT 1").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_connection_sets_its_own_query_time_limit() {
+    let url = std::env::var("ROWQUILL_TEST_PG_URL").expect("test PostgreSQL URL");
+    let (mut profile, password) = profile_from_url(&url).unwrap();
+    profile.query_timeout_seconds = 10;
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open(OWNER, &profile, password.as_deref().map(String::as_str))
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let (_, mut receive) = start(&sessions, &session, "SELECT pg_sleep(30)");
+    let error = timeout(Duration::from_secs(16), async {
+        while let Some(event) = receive.recv().await {
+            if let QueryEvent::Finished { error, .. } = event {
+                return error;
+            }
+        }
+        panic!("run channel closed without a finished event");
+    })
+    .await
+    .expect("the limit stops the query")
+    .expect("a timeout error");
+    assert!(started.elapsed() >= Duration::from_secs(10));
+    assert_eq!(
+        error.message,
+        "The query exceeded its 10-second time limit."
+    );
 }

@@ -74,9 +74,9 @@ export function useEntraSignIn() {
   return { flow, verified, error, status, revision, start, discard, cancel, open, copy, setStatus };
 }
 
-export function EntraSignIn({ login, disabled, required, canRemember, remember, setRemember, onStart, onForget, onRemove, credentialHint }: {
+export function EntraSignIn({ login, disabled, required, canRemember, remember, setRemember, onStart, onForget, credentialHint }: {
   login: ReturnType<typeof useEntraSignIn>; disabled: boolean; required: boolean; canRemember: boolean; remember: boolean;
-  setRemember: (value: boolean) => void; onStart: () => void; onForget?: () => void; onRemove?: () => void; credentialHint: string;
+  setRemember: (value: boolean) => void; onStart: () => void; onForget?: () => void; credentialHint: string;
 }) {
   const t = useMessage();
   const browser = useRef<HTMLButtonElement>(null);
@@ -109,7 +109,6 @@ export function EntraSignIn({ login, disabled, required, canRemember, remember, 
       <div className="entra-actions">
         <button ref={start} type="button" disabled={disabled} className="quiet-button" onClick={onStart}><ShieldCheck size={15} />{t(login.verified ? 'Sign in again' : 'Sign in and test')}</button>
         {onForget && <button type="button" disabled={disabled} className="quiet-button" onClick={onForget}>{t('Clear saved sign-in')}</button>}
-        {onRemove && <button type="button" disabled={disabled} className="quiet-button notice-error" onClick={onRemove}>{t('Remove connection…')}</button>}
       </div>
       {login.verified && <p role="status" className="notice-success">{t('Sign-in verified. Save the connection to use it in the workspace.')}</p>}
       {required && <small className="entra-url">{t('Sign in and test to save this connection.')}</small>}

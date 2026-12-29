@@ -158,6 +158,33 @@ fn connector(ca_pem: Option<&str>) -> Result<MakeRustlsConnect, AppError> {
     Ok(MakeRustlsConnect::new(config))
 }
 
+/// Reads in a read-only transaction whose statements the server stops itself, even after the app gave up.
+pub(crate) async fn read<T>(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    statement_seconds: u16,
+    work: impl AsyncFnOnce(&Client) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let connection = connect_with_credentials(profile, credentials).await?;
+    connection
+        .client
+        .batch_execute(&format!(
+            "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'; SET LOCAL statement_timeout = '{statement_seconds}s'"
+        ))
+        .await
+        .map_err(super::table::table_error)?;
+    let result = work(&connection.client).await?;
+    // The server logs a disconnect inside a transaction. Detached, so COMMIT cannot delay or fail the read.
+    tokio::spawn(async move {
+        let _ = timeout(
+            Duration::from_secs(4),
+            connection.client.batch_execute("COMMIT"),
+        )
+        .await;
+    });
+    Ok(result)
+}
+
 pub async fn connect(
     profile: &ConnectionProfile,
     password: Option<&str>,
@@ -351,6 +378,7 @@ pub fn profile_from_url(
             grid_read_only: false,
             ssh: None,
             connect_timeout_seconds: 10,
+            query_timeout_seconds: 120,
         },
         password,
     ))

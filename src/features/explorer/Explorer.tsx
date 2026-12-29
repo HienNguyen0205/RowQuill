@@ -16,6 +16,7 @@ interface Props {
   initialSearch?: string; searchShortcut?: string;
   onCloseSearch: () => void; onOpenSearch: () => void;
   onAdd: () => void; onEdit: (profile: ConnectionProfile) => void;
+  onRemove: (profile: ConnectionProfile) => void;
   onActivate: (connectionId: string) => void; onPreview: (object: ObjectRef) => void;
   onBrowse?: (object: ObjectRef) => void;
   onDetails?: (object: ObjectRef) => void;
@@ -185,6 +186,7 @@ export function Explorer(props: Props) {
               <button autoFocus={!canPreview(row.object)} onClick={() => { copy(row.object); setMenu(''); focus(row.key); }}><Copy size={13} />{t('Copy qualified name')}</button>
               {expands(row.object) && <button onClick={() => { load(row.object, true); setMenu(''); focus(row.key); }}><RefreshCw size={13} />{t('Refresh')}</button>}
               {row.level === 1 && <button onClick={() => { props.onEdit(row.profile); setMenu(''); }}>{t('Edit connection')}</button>}
+              {row.level === 1 && <button onClick={() => openTool(row, () => props.onRemove(row.profile))}>{t('Remove connection…')}</button>}
             </div>}
             {node?.expanded && node.error && <div className="tree-feedback notice-error" role="alert">{node.error} <button className="quiet-button" onClick={() => load(row.object, true)}>Retry</button></div>}
             {node?.expanded && node.page?.objects.length === 0 && <div className="tree-feedback">No visible objects</div>}

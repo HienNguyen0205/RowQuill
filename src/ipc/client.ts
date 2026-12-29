@@ -21,7 +21,7 @@ export const finishEntraSignIn = (flowId: string) => invoke<EntraResult>('finish
 export const openEntraVerification = (flowId: string) => invoke<void>('open_entra_verification', { flowId });
 export const cancelEntraSignIn = (flowId: string) => invoke<void>('cancel_entra_sign_in', { flowId });
 export const forgetEntraSignIn = (connectionId: string) => invoke<void>('forget_entra_sign_in', { connectionId });
-export const removeEntraConnection = (connectionId: string) => invoke<void>('remove_entra_connection', { connectionId });
+export const removeConnection = (connectionId: string) => invoke<void>('remove_connection', { connectionId });
 export const openCaFile = () => invoke<string | null>('open_ca_file');
 export const chooseSshFile = (privateKey: boolean) => invoke<string | null>('choose_ssh_file', { privateKey });
 export const listChildren = (parent: ObjectRef, refresh = false) => invoke<CatalogPage>('list_children', { parent, refresh });
@@ -42,6 +42,7 @@ export const previewTableImport = (object: ObjectRef) => invoke<ImportPreview | 
 export const discardTableImport = (token: string) => invoke<void>('discard_table_import', { token });
 export const applyTableImport = (token: string, mappings: ImportMapping[]) => invoke<ImportReport>('apply_table_import', { token, mappings });
 export const exportTableCsv = (object: ObjectRef, neutralize: boolean) => invoke<ExportReport | null>('export_table_csv', { object, neutralize });
+export const cancelTableExport = () => invoke<void>('cancel_table_export');
 export const browseTable = (request: TableBrowseRequest) => invoke<TablePage>('browse_table', { request });
 export const applyTableEdits = (request: EditBatch) => invoke<EditReport>('apply_table_edits', { request });
 export const resolveStatement = (text: string, selection: TextSelection, engine?: ConnectionProfile['engine']) => invoke<StatementSpan>('resolve_statement', { text, selection, engine });

@@ -8,7 +8,7 @@ use rowquill::{
     },
     profiles::Engine,
     profiles::{ConnectionProfile, CredentialChange, Profiles},
-    query::{QueryEvent, RunStatus},
+    query::{QueryEvent, RunStatus, SessionStatus},
     secrets::MemorySecrets,
     session::Sessions,
     sql_assist::{
@@ -527,6 +527,319 @@ async fn mysql_connection_metadata_browse_decode_and_cancel() {
 }
 
 #[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_browse_stops_on_the_server() {
+    let (profile, password) = mysql_fixture();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let sessions = Arc::new(Sessions::default());
+    let console = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let view = format!("rq_slow_{}", Uuid::new_v4().simple());
+    query(
+        &sessions,
+        &console,
+        &format!("CREATE VIEW {view} AS SELECT 1 AS id, SLEEP(60) AS wait"),
+    )
+    .await;
+    let request = TableBrowseRequest {
+        object: ObjectRef {
+            connection_id: profile.id.clone(),
+            database: profile.database.clone(),
+            schema: Some(profile.database.clone()),
+            kind: ObjectKind::View,
+            name: view.clone(),
+            relation: None,
+            data_type: None,
+        },
+        cursor: None,
+        page_size: 1,
+        filters: Vec::new(),
+        sort: Vec::new(),
+    };
+    // Only the end matters: an interrupted SLEEP may return a value instead of an error.
+    let finished = tokio::time::timeout(
+        Duration::from_secs(18),
+        driver::browse(&profile, credentials, &request),
+    )
+    .await
+    .is_ok();
+    let running = query(
+        &sessions,
+        &console,
+        &format!("SELECT ID FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE '%{view}%'"),
+    )
+    .await;
+    // Clean up before asserting; a leftover query would hold the view's metadata lock.
+    for row in &running {
+        let id = row[0].as_deref().unwrap();
+        query(&sessions, &console, &format!("KILL {id}")).await;
+    }
+    query(&sessions, &console, &format!("DROP VIEW {view}")).await;
+    assert!(finished, "browse outlived the server limit");
+    assert!(running.is_empty(), "{running:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_session_reports_transaction_state() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let table = format!("tx_state_{}", Uuid::new_v4().simple());
+    let create = format!("CREATE TABLE {table}(id INT PRIMARY KEY) ENGINE=InnoDB");
+    query(&sessions, &session, &create).await;
+
+    query(&sessions, &session, "SELECT 1").await;
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::Idle
+    );
+    query(&sessions, &session, "SET autocommit = 0").await;
+    query(
+        &sessions,
+        &session,
+        &format!("INSERT INTO {table} VALUES (1)"),
+    )
+    .await;
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::InTransaction
+    );
+    query(&sessions, &session, &format!("SELECT id FROM {table}")).await;
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::InTransaction
+    );
+    finish(
+        &sessions,
+        start(&sessions, &session, "SELECT missing_column"),
+    )
+    .await;
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::InTransaction
+    );
+    query(&sessions, &session, "COMMIT").await;
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::Idle
+    );
+    let (begin, _) = finish(&sessions, start(&sessions, &session, "START TRANSACTION")).await;
+    eprintln!("MySQL START TRANSACTION: {begin:?}"); // Spec mục 7: ghi nhận, không assert.
+    query(&sessions, &session, &format!("DROP TABLE {table}")).await;
+}
+
+fn sqlite_or_mysql_object(profile: &ConnectionProfile, schema: &str, name: &str) -> ObjectRef {
+    ObjectRef {
+        connection_id: profile.id.clone(),
+        database: profile.database.clone(),
+        schema: Some(schema.into()),
+        kind: ObjectKind::Table,
+        name: name.into(),
+        relation: None,
+        data_type: None,
+    }
+}
+
+// Every page of a ten-row browse, in order.
+async fn all_rows(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    object: ObjectRef,
+    sort: &str,
+) -> Result<Vec<Vec<Option<String>>>, rowquill::error::AppError> {
+    let mut request = TableBrowseRequest {
+        object,
+        cursor: None,
+        page_size: 10,
+        filters: Vec::new(),
+        sort: vec![Sort {
+            column: sort.into(),
+            descending: false,
+        }],
+    };
+    let mut rows = Vec::new();
+    loop {
+        let page = driver::browse(profile, credentials, &request).await?;
+        rows.extend(page.rows.into_iter().map(|row| row.cells));
+        request.cursor = page.next_cursor;
+        if request.cursor.is_none() {
+            return Ok(rows);
+        }
+    }
+}
+
+#[tokio::test]
+async fn sqlite_row_id_avoids_shadowed_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("paging.sqlite");
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "SQLite", "database": "paging.sqlite",
+        "sqlitePath": file, "environment": "local", "saveHistory": false
+    })).unwrap();
+    let fixture = rusqlite::Connection::open(&file).unwrap();
+    // Scan order is made to differ from the expected order: the index holds `shadowed` by descending note,
+    // and `source` and `search` are filled from the last note to the first.
+    fixture
+        .execute_batch(
+            "CREATE TABLE shadowed (rowid TEXT, note TEXT);
+             CREATE INDEX shadowed_order ON shadowed (rowid, note DESC);
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 25)
+             INSERT INTO shadowed SELECT 'same', printf('note %02d', i) FROM n;
+             CREATE TABLE source (note TEXT);
+             INSERT INTO source SELECT note FROM shadowed ORDER BY note DESC;
+             CREATE TABLE keyed (id TEXT PRIMARY KEY, note TEXT) WITHOUT ROWID;
+             INSERT INTO keyed SELECT note, 'same' FROM source;
+             CREATE VIEW computed AS SELECT 1 + 1, note FROM source;
+             CREATE VIRTUAL TABLE search USING fts5(kind, note);
+             INSERT INTO search SELECT 'same', note FROM source;",
+        )
+        .unwrap();
+    drop(fixture);
+    let expected: Vec<_> = (1..=25).map(|i| Some(format!("note {i:02}"))).collect();
+    let mut wrong = Vec::new();
+    // `keyed` has its key in the old order too: it only checks that WITHOUT ROWID browses.
+    for (name, sort, note) in [
+        ("shadowed", "rowid", 1),
+        ("keyed", "note", 0),
+        ("computed", "1 + 1", 1),
+        ("search", "kind", 1),
+    ] {
+        let mut object = sqlite_or_mysql_object(&profile, "main", name);
+        if name == "computed" {
+            object.kind = ObjectKind::View;
+        }
+        let rows = all_rows(&profile, Default::default(), object, sort)
+            .await
+            .unwrap();
+        let notes: Vec<_> = rows.into_iter().map(|mut row| row.remove(note)).collect();
+        if notes != expected {
+            wrong.push((name, notes));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_paging_is_stable_without_a_key() {
+    let (profile, password) = mysql_fixture();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let sessions = Arc::new(Sessions::default());
+    let console = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let suffix = Uuid::new_v4().simple();
+    let table = format!("rq_paging_{suffix}");
+    let view = format!("rq_paging_view_{suffix}");
+    let shapes = format!("rq_paging_shapes_{suffix}");
+    query(
+        &sessions,
+        &console,
+        &format!("CREATE TABLE {table} (grp VARCHAR(10), note VARCHAR(20), doc JSON, place POINT)"),
+    )
+    .await;
+    // Notes differ only by case, which the column collation treats as equal. Rows go in from last to first.
+    query(
+        &sessions,
+        &console,
+        &format!("INSERT INTO {table} WITH RECURSIVE n(i) AS (SELECT 24 UNION ALL SELECT i - 1 FROM n WHERE i > 0) SELECT 'same', IF(i % 2, 'a', 'A'), JSON_OBJECT('i', 100 + i), POINT(i DIV 5, 0) FROM n"),
+    )
+    .await;
+    query(
+        &sessions,
+        &console,
+        &format!("CREATE VIEW {view} AS SELECT 'same' AS kind, CONCAT(note, doc) AS label, place FROM {table}"),
+    )
+    .await;
+    // Nothing here has a text form, so every tie-breaker is a bare column.
+    // Geometry has no order to assert: this only checks that the view browses.
+    query(
+        &sessions,
+        &console,
+        &format!("CREATE VIEW {shapes} AS SELECT place, ST_Buffer(place, 1) AS area FROM {table}"),
+    )
+    .await;
+    let object = |name: &str| sqlite_or_mysql_object(&profile, &profile.database, name);
+    let rows = all_rows(&profile, credentials, object(&table), "grp").await;
+    let mut view_object = object(&view);
+    view_object.kind = ObjectKind::View;
+    let viewed = all_rows(&profile, credentials, view_object, "kind").await;
+    let mut shapes_object = object(&shapes);
+    shapes_object.kind = ObjectKind::View;
+    let shaped = all_rows(&profile, credentials, shapes_object, "place").await;
+    // Clean up before asserting.
+    query(&sessions, &console, &format!("DROP VIEW {view}, {shapes}")).await;
+    query(&sessions, &console, &format!("DROP TABLE {table}")).await;
+    // Byte order: every 'A' row before every 'a' row, then by the document.
+    let order: Vec<_> = (0..25).step_by(2).chain((1..25).step_by(2)).collect();
+    let note = |i: i32| if i % 2 == 0 { "A" } else { "a" };
+    let doc = |i: i32| format!(r#"{{"i": {}}}"#, 100 + i);
+    let cells = |rows: Vec<Vec<Option<String>>>, column: usize| -> Vec<String> {
+        rows.into_iter()
+            .map(|mut row| row.remove(column).unwrap())
+            .collect()
+    };
+    assert_eq!(
+        (cells(rows.unwrap(), 2), cells(viewed.unwrap(), 1)),
+        (
+            order.iter().map(|&i| doc(i)).collect(),
+            order
+                .iter()
+                .map(|&i| note(i).to_string() + &doc(i))
+                .collect()
+        )
+    );
+    assert_eq!(shaped.unwrap().len(), 25);
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_pages_a_wide_table_without_a_key() {
+    let (profile, password) = mysql_fixture();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let sessions = Arc::new(Sessions::default());
+    let console = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let table = format!("rq_wide_{}", Uuid::new_v4().simple());
+    let columns: Vec<_> = (0..30).map(|index| format!("c{index}")).collect();
+    query(
+        &sessions,
+        &console,
+        &format!("CREATE TABLE {table} ({} TEXT)", columns.join(" TEXT, ")),
+    )
+    .await;
+    // Sorting every column of these rows needs more than MySQL's default sort buffer.
+    query(
+        &sessions,
+        &console,
+        &format!("INSERT INTO {table} WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 24) SELECT i{} FROM n", ", REPEAT('a', 2000)".repeat(29)),
+    )
+    .await;
+    let object = sqlite_or_mysql_object(&profile, &profile.database, &table);
+    let rows = all_rows(&profile, credentials, object, "c1").await;
+    query(&sessions, &console, &format!("DROP TABLE {table}")).await;
+    assert_eq!(rows.unwrap().len(), 25);
+}
+
+#[tokio::test]
 async fn sqlite_uses_existing_files_and_supports_catalog_query_preview_and_interrupt() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("dữ liệu.sqlite");
@@ -760,4 +1073,143 @@ async fn sqlite_uses_existing_files_and_supports_catalog_query_preview_and_inter
         matches!(write, QueryEvent::Finished { status, .. } if status == expected),
         "{write:?}; persisted rows {count}"
     );
+}
+
+#[tokio::test]
+async fn sqlite_real_values_keep_their_type() {
+    let local = tempfile::tempdir().unwrap();
+    let file = local.path().join("real.sqlite");
+    rusqlite::Connection::open(&file).unwrap();
+    let sqlite: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "SQLite", "database": "real.sqlite",
+        "sqlitePath": file, "environment": "local", "saveHistory": false
+    }))
+    .unwrap();
+    let sessions = Arc::new(Sessions::default());
+    let console = sessions.open("test", &sqlite, None).await.unwrap();
+    assert_eq!(
+        query(&sessions, &console, "SELECT 1.0, 1e300, 0.1").await,
+        vec![vec![
+            Some("1.0".into()),
+            Some("1e300".into()),
+            Some("0.1".into())
+        ]]
+    );
+}
+
+async fn assert_time_limit(mut profile: ConnectionProfile, password: Option<&str>, sql: &str) {
+    profile.query_timeout_seconds = 10;
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions.open("test", &profile, password).await.unwrap();
+    let started = std::time::Instant::now();
+    let (event, _) = finish(&sessions, start(&sessions, &session, sql)).await;
+    let elapsed = started.elapsed().as_secs();
+    assert!((10..16).contains(&elapsed), "{elapsed}");
+    assert!(
+        matches!(&event, QueryEvent::Finished { error: Some(error), .. }
+            if error.message == "The query exceeded its 10-second time limit."),
+        "{event:?}"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_query_timeout_follows_the_connection() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("timeout.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE t (x)")
+        .unwrap();
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "Timeout", "database": "timeout.sqlite",
+        "sqlitePath": path.to_str().unwrap(), "environment": "local", "saveHistory": false
+    }))
+    .unwrap();
+    assert_time_limit(
+        profile,
+        None,
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT count(*) FROM n",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_query_timeout_follows_the_connection() {
+    let (profile, password) = mysql_fixture();
+    assert_time_limit(
+        profile,
+        Some(&password),
+        "SELECT count(*) FROM information_schema.columns a, information_schema.columns b, information_schema.columns c",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_call_reports_an_error_after_a_result_set() {
+    use mysql_async::{Conn, OptsBuilder, SslOpts, prelude::Queryable};
+
+    let (profile, password) = mysql_fixture();
+    let ca = std::fs::read(std::env::var_os("ROWQUILL_TEST_MYSQL_CA").unwrap()).unwrap();
+    // MySQL cannot prepare CREATE PROCEDURE, so the console cannot run it.
+    let mut admin = Conn::new(
+        OptsBuilder::default()
+            .ip_or_hostname(&profile.host)
+            .tcp_port(profile.port)
+            .db_name(Some(&profile.database))
+            .user(Some(&profile.user))
+            .pass(Some(&password))
+            .prefer_socket(false)
+            .ssl_opts(SslOpts::default().with_root_certs(vec![ca.into()])),
+    )
+    .await
+    .unwrap();
+    let name = format!("call_{}", Uuid::new_v4().simple());
+    for sql in [
+        format!("CREATE TABLE {name}(id INT PRIMARY KEY) ENGINE=InnoDB"),
+        format!(
+            "CREATE PROCEDURE {name}(fail INT) BEGIN SELECT 1; SELECT 2; IF fail THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'later step'; END IF; END"
+        ),
+    ] {
+        admin.query_drop(sql).await.unwrap();
+    }
+
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    query(&sessions, &session, "SET autocommit = 0").await;
+    query(
+        &sessions,
+        &session,
+        &format!("INSERT INTO {name} VALUES (1)"),
+    )
+    .await;
+    let rows = query(&sessions, &session, &format!("CALL {name}(0)")).await;
+    let (event, _) = finish(
+        &sessions,
+        start(&sessions, &session, &format!("CALL {name}(1)")),
+    )
+    .await;
+    let status = sessions.transaction_status("test", &session).await;
+    for kind in ["PROCEDURE", "TABLE"] {
+        // The open transaction holds a metadata lock on the table.
+        if kind == "TABLE" {
+            let _ = sessions.close("test", &session);
+        }
+        admin
+            .query_drop(format!("DROP {kind} {name}"))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(rows, [[Some("1".into())], [Some("2".into())]]);
+    assert!(
+        matches!(&event, QueryEvent::Finished { status: RunStatus::Failed, error: Some(error), session_closed: false, .. }
+            if error.message == "later step"),
+        "{event:?}"
+    );
+    assert_eq!(status, SessionStatus::InTransaction);
 }

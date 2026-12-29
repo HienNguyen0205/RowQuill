@@ -7,7 +7,7 @@
     "core:default", "allow-app-info", "allow-list-profiles", "allow-save-profile",
     "allow-test-connection", "allow-resolve-statement", "allow-open-sql-file",
     "allow-begin-entra-sign-in", "allow-finish-entra-sign-in", "allow-open-entra-verification",
-    "allow-cancel-entra-sign-in", "allow-forget-entra-sign-in", "allow-remove-entra-connection",
+    "allow-cancel-entra-sign-in", "allow-forget-entra-sign-in", "allow-remove-connection",
     "allow-save-sql-file", "allow-open-ca-file", "allow-open-session", "allow-close-session",
     "allow-start-query", "allow-ack-rows", "allow-cancel-query",
     "allow-list-children", "allow-search-objects", "allow-preview-object",
@@ -22,7 +22,7 @@
     "allow-preview-cross-source", "allow-run-cross-source", "allow-cancel-cross-source",
     "allow-prepare-plpgsql-debugger", "allow-start-plpgsql-debugger", "allow-act-plpgsql-debugger",
     "allow-stop-plpgsql-debugger", "allow-close-plpgsql-debugger",
-    "allow-compare-table-data", "allow-preview-table-import", "allow-discard-table-import", "allow-apply-table-import", "allow-export-table-csv",
+    "allow-compare-table-data", "allow-preview-table-import", "allow-discard-table-import", "allow-apply-table-import", "allow-export-table-csv", "allow-cancel-table-export",
     "allow-productivity-settings", "allow-save-productivity-settings",
     "allow-list-history", "allow-clear-history", "core:window:allow-destroy"
   ]

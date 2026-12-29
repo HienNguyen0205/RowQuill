@@ -434,6 +434,7 @@ mod tests {
             grid_read_only: false,
             ssh: None,
             connect_timeout_seconds: 10,
+            query_timeout_seconds: 120,
             sqlite_path: Some(path.to_str().unwrap().into()),
             sqlite_read_only: true,
         }

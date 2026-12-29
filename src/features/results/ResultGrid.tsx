@@ -13,7 +13,7 @@ import './grid.css';
 const rowNumberWidth = 48;
 const headerHeight = 32;
 const home: GridSelection = { anchor: { row: 0, column: 0 }, active: { row: 0, column: 0 } };
-const numberText = /^-?\d+(?:\.\d+)?$/;
+const numberText = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
 
 interface Props {
   rows: Row[]; columns: string[]; runId?: string; firstBatchSentAt?: number; truncated: boolean; running: boolean;

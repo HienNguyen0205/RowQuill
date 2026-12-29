@@ -16,12 +16,14 @@ interface Props {
   onChooseSsh?: (privateKey: boolean) => Promise<string | null>;
   onChooseSqlite?: () => Promise<string | null>;
   onForgetEntra?: (connectionId: string) => Promise<void>;
-  onRemoveEntra?: (connectionId: string) => Promise<void>;
+  onRemove?: (connectionId: string) => Promise<void>;
 }
 
 const guid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-export function ConnectionDialog({ profile, credentialStorage = 'windows', onClose, onSave, onTest, onOpenCa, onChooseSsh, onChooseSqlite, onForgetEntra, onRemoveEntra }: Props) {
+export const removeConfirmation = 'Remove this connection and its saved credentials? Query history is kept.';
+
+export function ConnectionDialog({ profile, credentialStorage = 'windows', onClose, onSave, onTest, onOpenCa, onChooseSsh, onChooseSqlite, onForgetEntra, onRemove }: Props) {
   const t = useMessage();
   const copy = Object.fromEntries(Object.entries(connectionCopy).map(([key, text]) => [key, t(text)])) as Record<keyof typeof connectionCopy, string>;
   const [draft, setDraft] = useState(() => profile ? { ...profile } : newConnection());
@@ -43,6 +45,7 @@ export function ConnectionDialog({ profile, credentialStorage = 'windows', onClo
   const [result, setResult] = useState<ConnectionTest | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const save = useRef<HTMLButtonElement>(null);
+  const remove = useRef<HTMLButtonElement>(null);
   const working = !!pending || !!login.flow;
   const needsSignIn = !!entra && !sameEntraTarget(profile, draft) && !login.verified;
   const connected = login.verified?.result.connection ?? result;
@@ -105,6 +108,11 @@ export function ConnectionDialog({ profile, credentialStorage = 'windows', onClo
       setError(localFile ? t('Enter a name and choose an existing SQLite database file.') : copy.profileError);
       return;
     }
+    const limit = cleaned.queryTimeoutSeconds ?? 120;
+    if (!Number.isInteger(limit) || limit < 10 || limit > 86400) {
+      setError(t('Enter a query timeout between 10 and 86,400 seconds.'));
+      return;
+    }
     if (cleaned.entra) {
       const ids = { tenantId: cleaned.entra.tenantId.trim(), clientId: cleaned.entra.clientId.trim() };
       if (!guid.test(ids.tenantId) || !guid.test(ids.clientId)) {
@@ -138,13 +146,13 @@ export function ConnectionDialog({ profile, credentialStorage = 'windows', onClo
     finally { setPending(null); }
   }
 
-  async function removeCurrentEntra() {
-    if (!profile?.entra || !onRemoveEntra || !window.confirm(t('Remove this connection and clear its local Microsoft Entra sign-in?'))) return;
+  async function removeCurrent() {
+    if (!profile || !onRemove || !window.confirm(t(removeConfirmation))) return;
     login.discard();
     setPending('remove'); setError('');
-    try { await onRemoveEntra(profile.id); }
+    try { await onRemove(profile.id); }
     catch (issue) { setError(errorMessage(issue)); }
-    finally { setPending(null); }
+    finally { setPending(null); window.requestAnimationFrame(() => remove.current?.focus()); }
   }
 
   async function submit(kind: 'test' | 'save') {
@@ -214,19 +222,20 @@ export function ConnectionDialog({ profile, credentialStorage = 'windows', onClo
         </>}
         <label>{t('Connection timeout (seconds)')}<input type="number" min={3} max={120} value={draft.connectTimeoutSeconds ?? 10} onChange={event => update('connectTimeoutSeconds', Number(event.target.value))} /></label>
         </>}
+        <label>{t('Query timeout (seconds)')}<input type="number" min={10} max={86400} value={draft.queryTimeoutSeconds ?? 120} onChange={event => update('queryTimeoutSeconds', Number(event.target.value))} /></label>
         <label>{copy.environment}<select value={draft.environment} onChange={event => update('environment', event.target.value as Environment)}>{Object.entries(environmentLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
         <label className="check-field wide-field"><input type="checkbox" checked={draft.saveHistory} onChange={event => update('saveHistory', event.target.checked)} /> {t('Save query history for this connection')}</label>
         {engine === 'postgres' && <label className="check-field wide-field"><input type="checkbox" checked={draft.gridReadOnly ?? false} onChange={event => update('gridReadOnly', event.target.checked)} /> {t('Open table data read-only')}</label>}
       </fieldset>
       {entra && <EntraSignIn login={login} disabled={!!pending} canRemember={canRemember} remember={rememberEntra} setRemember={setRememberEntra}
         required={needsSignIn}
-        onStart={startEntra} onForget={profile?.entra && onForgetEntra ? () => void forgetCurrentEntra() : undefined}
-        onRemove={profile?.entra && onRemoveEntra ? () => void removeCurrentEntra() : undefined} credentialHint={credentialHint} />}
+        onStart={startEntra} onForget={profile?.entra && onForgetEntra ? () => void forgetCurrentEntra() : undefined} credentialHint={credentialHint} />}
       <div className="dialog-feedback" aria-live="polite">
         {error && <p role="alert" className="notice-error">{error}</p>}
         {connected && <p className="notice-success"><CheckCircle2 size={15} /> {copy.testSuccess} {connected.database} · {engineNames[engine]} {connected.serverVersion}</p>}
       </div>
-      <footer className="dialog-footer"><button type="button" className="quiet-button" disabled={working || needsSignIn || !!login.verified} onClick={() => void submit('test')}>{pending === 'test' && <LoaderCircle size={15} className="spin" />}{pending === 'test' ? copy.testing : copy.test}</button><div><button type="button" className="quiet-button" disabled={working} onClick={onClose}>{copy.cancel}</button><button ref={save} className="primary-button" disabled={working || needsSignIn}>{pending === 'save' ? copy.saving : copy.save}</button></div></footer>
+      <footer className="dialog-footer"><div><button type="button" className="quiet-button" disabled={working || needsSignIn || !!login.verified} onClick={() => void submit('test')}>{pending === 'test' && <LoaderCircle size={15} className="spin" />}{pending === 'test' ? copy.testing : copy.test}</button>
+        {profile && onRemove && <button ref={remove} type="button" className="quiet-button notice-error" disabled={working} onClick={() => void removeCurrent()}>{t('Remove connection…')}</button>}</div><div><button type="button" className="quiet-button" disabled={working} onClick={onClose}>{copy.cancel}</button><button ref={save} className="primary-button" disabled={working || needsSignIn}>{pending === 'save' ? copy.saving : copy.save}</button></div></footer>
     </form>
   </dialog>;
 }

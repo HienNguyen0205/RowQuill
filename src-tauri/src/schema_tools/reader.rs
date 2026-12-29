@@ -165,6 +165,9 @@ async fn postgres_schema(
         .start()
         .await
         .map_err(table_error)?;
+    tx.batch_execute("SET LOCAL lock_timeout = '4s'")
+        .await
+        .map_err(table_error)?;
     let schema = &scope.name;
     let accessible = tx.query_opt("SELECT has_schema_privilege(oid, 'USAGE') FROM pg_catalog.pg_namespace WHERE nspname=$1", &[schema]).await.map_err(table_error)?;
     if !accessible.is_some_and(|row| row.get(0)) {

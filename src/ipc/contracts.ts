@@ -25,6 +25,7 @@ export interface ConnectionProfile {
   gridReadOnly?: boolean;
   ssh?: SshConfig | null;
   connectTimeoutSeconds?: number;
+  queryTimeoutSeconds?: number;
   sqlitePath?: string;
   sqliteReadOnly?: boolean;
 }
@@ -163,6 +164,7 @@ export type QueryEvent =
   | { type: 'rows'; runId: RunId; resultIndex: number; batchSeq: number; rows: Row[]; emittedAtMs?: number }
   | { type: 'message'; runId: RunId; message: string }
   | { type: 'resultCompleted'; runId: RunId; resultIndex: number; affectedRows: string }
+  | { type: 'truncated'; runId: RunId }
   | { type: 'finished'; runId: RunId; status: RunStatus; elapsedMs: number; truncated: boolean;
       displayedRows: number; affectedRows: string | null; error: AppError | null; sessionClosed: boolean; sessionStatus?: SessionStatus };
 

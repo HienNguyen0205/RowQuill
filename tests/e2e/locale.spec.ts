@@ -15,3 +15,29 @@ test('vietnamese_palette_matches_and_preserves_ime', async ({ page }) => {
   await page.keyboard.press('Escape');
   await expect.poll(() => page.evaluate(() => localStorage.getItem('rowquill.fixture.productivity'))).toContain('vi-VN');
 });
+
+test('vietnamese_panels_are_translated', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'orders' }).press('Shift+F10');
+  await page.getByRole('button', { name: 'Open data preview' }).press('Enter');
+  await expect(page.getByRole('gridcell', { name: 'Sài Gòn' })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Interface language' }).selectOption('vi-VN');
+
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+h' : 'Control+Alt+h');
+  const history = page.getByRole('dialog', { name: 'Lịch sử truy vấn' });
+  await expect(history.getByRole('textbox', { name: 'Tìm trong lịch sử' })).toBeVisible();
+  await expect(history).toContainText('Câu lệnh có nhắc đến mật khẩu không được lưu. Giữ lại 5.000 câu lệnh mới nhất.');
+  await history.getByRole('button', { name: 'Đóng lịch sử' }).click();
+
+  await page.keyboard.press('ControlOrMeta+Shift+p');
+  await page.getByRole('dialog', { name: 'Bảng lệnh' }).getByRole('button', { name: /Đoạn SQL mẫu và dấu trang/ }).click();
+  const snippets = page.getByRole('dialog', { name: 'Đoạn SQL mẫu và dấu trang' });
+  await expect(snippets.getByRole('textbox', { name: 'Tên đoạn SQL mẫu' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('gridcell', { name: 'Sài Gòn' }).click();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('complementary', { name: 'Xem ô dữ liệu' }).getByRole('button', { name: 'Sao chép giá trị ô' })).toBeVisible();
+});

@@ -8,27 +8,39 @@ use crate::{
         table::{Column, TableBrowseRequest, TablePage, TableRow},
     },
     profiles::{ConnectionProfile, TlsOptions},
-    query::{self, Progress, ResultBatch, Run, RunStatus, Stop},
+    query::{self, Progress, ResultBatch, Run, RunStatus, SessionStatus, Stop},
     sql_span::starts_commit,
 };
 use mysql_async::{
-    Conn, Error, Opts, OptsBuilder, Params, Row, SslOpts, Value, consts::ColumnType,
+    Conn, Error, Opts, OptsBuilder, Params, Row, SslOpts, Value,
+    consts::{ColumnType, StatusFlags},
     prelude::Queryable,
 };
+use rustls::{RootCertStore, pki_types::CertificateDer};
 use std::time::{Duration, Instant};
 use tokio::{
     sync::Mutex,
     time::{sleep, timeout},
 };
 
+// mysql_async fails the whole connection on the first root it cannot read.
+fn usable_roots(certificates: Vec<CertificateDer<'static>>) -> Vec<Vec<u8>> {
+    certificates
+        .into_iter()
+        .filter(|certificate| RootCertStore::empty().add(certificate.clone()).is_ok())
+        .map(|certificate| certificate.to_vec())
+        .collect()
+}
+
 fn options(profile: &ConnectionProfile, password: Option<&str>) -> Opts {
     let ssl = match &profile.tls {
         TlsOptions::Disabled => None,
         TlsOptions::VerifyFull { ca_pem } => Some(
             SslOpts::default().with_root_certs(
-                ca_pem
-                    .iter()
-                    .map(|pem| pem.as_bytes().to_vec().into())
+                usable_roots(rustls_native_certs::load_native_certs().certs)
+                    .into_iter()
+                    .chain(ca_pem.iter().map(|pem| pem.as_bytes().to_vec()))
+                    .map(Into::into)
                     .collect(),
             ),
         ),
@@ -86,6 +98,22 @@ async fn connect(opts: Opts, seconds: u16) -> Result<Conn, AppError> {
         .map_err(connect_error)
 }
 
+/// Connects for a single read that the server stops itself, even after the app gave up.
+async fn connect_read(
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    statement_seconds: u16,
+) -> Result<Conn, AppError> {
+    let mut conn = connect(options(profile, password), profile.connect_timeout_seconds).await?;
+    conn.query_drop(format!(
+        "SET SESSION lock_wait_timeout = 4, SESSION max_execution_time = {}",
+        u32::from(statement_seconds) * 1000
+    ))
+    .await
+    .map_err(|error| query_error(&error))?;
+    Ok(conn)
+}
+
 pub(crate) fn query_error(error: &Error) -> AppError {
     match error {
         Error::Server(server) => {
@@ -106,6 +134,38 @@ pub(crate) async fn connect_profile(
     password: Option<&str>,
 ) -> Result<Conn, AppError> {
     connect(options(profile, password), profile.connect_timeout_seconds).await
+}
+
+async fn kill_query(opts: Opts, id: u32) -> Result<(), Error> {
+    let mut conn = Conn::new(opts).await?;
+    conn.query_drop(format!("KILL QUERY {id}")).await
+}
+
+/// Kills the statement if dropped before `disarm`: dropping the connection alone reads every remaining row first.
+pub(crate) struct CancelRead(Option<(Opts, u32)>);
+
+impl CancelRead {
+    pub(crate) fn new(conn: &Conn) -> Self {
+        // Cloned options share the connection's copy of the password.
+        Self(Some((conn.opts().clone(), conn.id())))
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.0.take();
+    }
+}
+
+impl Drop for CancelRead {
+    fn drop(&mut self) {
+        if let Some((opts, id)) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            // The kill needs a new connection, which can take seconds; CANCEL_TIMEOUT leaves room for it.
+            runtime.spawn(async move {
+                let _ = timeout(query::CANCEL_TIMEOUT, kill_query(opts, id)).await;
+            });
+        }
+    }
 }
 
 pub(super) async fn test(
@@ -170,9 +230,32 @@ impl Session {
         })
     }
 
+    // shortcut: a connection the server dropped while idle keeps its last transaction flag until the next statement;
+    // ping on every call if users see an open transaction that is already gone.
+    pub(crate) async fn status(&self) -> SessionStatus {
+        let mut conn = self.conn.lock().await;
+        // A server error discards the last OK packet, so ping to get fresh status flags.
+        if conn.last_ok_packet().is_none()
+            && !matches!(
+                timeout(Duration::from_secs(4), conn.ping()).await,
+                Ok(Ok(()))
+            )
+        {
+            return SessionStatus::Disconnected;
+        }
+        if conn.last_ok_packet().is_some_and(|packet| {
+            packet
+                .status_flags()
+                .contains(StatusFlags::SERVER_STATUS_IN_TRANS)
+        }) {
+            SessionStatus::InTransaction
+        } else {
+            SessionStatus::Idle
+        }
+    }
+
     async fn cancel(&self) -> Result<(), Error> {
-        let mut cancel = Conn::new(self.cancel_opts.clone()).await?;
-        cancel.query_drop(format!("KILL QUERY {}", self.id)).await
+        kill_query(self.cancel_opts.clone(), self.id).await
     }
 
     pub(crate) async fn execute(&self, run: &Run, sql: &str) -> (query::QueryEvent, bool) {
@@ -187,7 +270,7 @@ impl Session {
                 biased;
                 reason = run.stopped() => Err(reason),
                 result = &mut stream => Ok(result),
-                _ = sleep(query::QUERY_TIMEOUT) => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
+                _ = sleep(run.timeout) => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
             };
             match result {
                 Ok((Ok(()), closed)) => (RunStatus::Succeeded, None, closed),
@@ -220,7 +303,7 @@ impl Session {
                                         RunStatus::Failed,
                                         Some(AppError::new(
                                             "mysql_timeout",
-                                            "MySQL interrupted the query after the time limit.",
+                                            query::timeout_message(run.timeout),
                                             false,
                                         )),
                                         true,
@@ -366,7 +449,8 @@ async fn receive_prepared(
         }
         batch.complete(affected).await;
         if result.is_empty() {
-            return Ok(());
+            // A later step of a CALL can fail after its last result set; the driver keeps that error for the next read.
+            return result.next().await.map(|_| ());
         }
         index += 1;
     }
@@ -443,7 +527,7 @@ pub(super) async fn children(
     password: Option<&str>,
     parent: &ObjectRef,
 ) -> Result<Vec<ObjectRef>, AppError> {
-    let mut conn = connect(options(profile, password), profile.connect_timeout_seconds).await?;
+    let mut conn = connect_read(profile, password, 8).await?;
     match parent.kind {
         ObjectKind::Database => Ok(vec![child(
             parent,
@@ -542,9 +626,15 @@ pub(super) async fn browse(
     request: &TableBrowseRequest,
 ) -> Result<TablePage, AppError> {
     let name = qualified(profile, &request.object, &profile.database)?;
-    let mut conn = connect(options(profile, password), profile.connect_timeout_seconds).await?;
+    let mut conn = connect_read(profile, password, 15).await?;
+    // A table without a key is sorted by every column, which overflows the 256 KiB default (error 1038).
+    // Memory is taken only as the sort needs it.
+    // shortcut: 16 MiB per sort; rows of around a megabyte across several columns can still overflow it.
+    conn.query_drop("SET SESSION sort_buffer_size = 16777216")
+        .await
+        .map_err(|error| query_error(&error))?;
     let (columns, keys) = columns(&mut conn, &request.object).await?;
-    let (sql, values) = page_query(profile.engine, request, &name, &columns, &keys)?;
+    let (sql, values) = page_query(profile.engine, request, &name, &columns, &keys, None)?;
     let mut result = conn
         .exec_iter(
             sql,
@@ -571,7 +661,7 @@ pub(super) async fn details(
     object: &ObjectRef,
 ) -> Result<ObjectDetails, AppError> {
     let name = qualified(profile, object, &profile.database)?;
-    let mut conn = connect(options(profile, password), profile.connect_timeout_seconds).await?;
+    let mut conn = connect_read(profile, password, 8).await?;
     let keyword = if object.kind == ObjectKind::View {
         "VIEW"
     } else {
@@ -604,4 +694,16 @@ pub(super) async fn details(
         reconstructed: false,
         foreign_keys,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_system_certificates_are_skipped() {
+        assert!(usable_roots(vec![CertificateDer::from(vec![1, 2, 3])]).is_empty());
+        let system = rustls_native_certs::load_native_certs().certs;
+        assert!(!usable_roots(system).is_empty());
+    }
 }

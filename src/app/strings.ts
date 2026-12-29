@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import { viErrors, viMessages, viStrings } from './locales/vi-VN';
+import { viErrors, viMessages, viPatterns, viStrings } from './locales/vi-VN';
 
 export const strings = {
   findObject: 'Find database object',
@@ -30,7 +30,13 @@ export type StringKey = keyof typeof strings;
 export type Locale = 'en-US' | 'vi-VN';
 export const LocaleContext = createContext<Locale>('en-US');
 export const localizedStrings = (locale: Locale): Record<StringKey, string> => locale === 'vi-VN' ? { ...strings, ...viStrings } : strings;
-export const localizeMessage = (message: string, locale: string, code?: string) => locale === 'vi-VN' ? (code ? viErrors[code] : undefined) ?? viMessages[message] ?? message : message;
+export function localizeMessage(message: string, locale: string, code?: string) {
+  if (locale !== 'vi-VN') return message;
+  // Patterns go first: their number would be lost to the generic text of the code.
+  const pattern = viPatterns.find(([match]) => match.test(message));
+  if (pattern) return message.replace(...pattern);
+  return (code ? viErrors[code] : undefined) ?? viMessages[message] ?? message;
+}
 export const useStrings = () => localizedStrings(useContext(LocaleContext));
 export function useMessage() {
   const locale = useContext(LocaleContext);

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
 test('follows a foreign key and opens an additive migration draft on the selected target', async ({ page }) => {
@@ -49,4 +49,39 @@ test('compares data, maps an import and reports the full-table export count', as
   const exportDialog = page.getByRole('dialog', { name: 'Export full table CSV' });
   await exportDialog.getByRole('button', { name: 'Choose CSV destination' }).press('Enter');
   await expect(exportDialog.getByRole('status')).toHaveText('12500 rows exported');
+});
+
+async function startSlowExport(page: Page) {
+  await mountFixture(page, { dataTools: true, slowExport: true });
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'orders' }).press('Shift+F10');
+  await page.getByRole('button', { name: 'Export full table CSV' }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Export full table CSV' });
+  await dialog.getByRole('button', { name: 'Choose CSV destination' }).press('Enter');
+  await expect(dialog.getByRole('button', { name: 'Cancel export' })).toBeVisible();
+  return dialog;
+}
+
+test('cancels a running export', async ({ page }) => {
+  const dialog = await startSlowExport(page);
+  await dialog.getByRole('button', { name: 'Cancel export' }).press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText('The export was cancelled.');
+  await expect(dialog.getByRole('button', { name: 'Choose CSV destination' })).toBeEnabled();
+  await expect(dialog.getByRole('button', { name: 'Cancel export' })).toBeHidden();
+});
+
+test('asks before closing the window during an export and cancels it first', async ({ page }) => {
+  await startSlowExport(page);
+  const close = () => page.evaluate(() => (window as unknown as { __rowquillFixture: { close(): unknown } }).__rowquillFixture.close());
+  const closing = () => page.evaluate(() => (window as unknown as { __rowquillFixture: { invocations: string[] } }).__rowquillFixture.invocations
+    .filter(command => command === 'cancel_table_export' || command === 'plugin:window|destroy'));
+  const questions: string[] = [];
+  page.once('dialog', dialog => { questions.push(dialog.message()); void dialog.dismiss(); });
+  await close();
+  expect(questions).toEqual(['A data tool is still running. Stop it and close Rowquill?']);
+  expect(await closing()).toEqual([]);
+  page.once('dialog', dialog => void dialog.accept());
+  await close();
+  await expect.poll(closing).toEqual(['cancel_table_export', 'plugin:window|destroy']);
 });

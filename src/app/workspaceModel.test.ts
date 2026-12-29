@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { WorkspaceDraft, WorkspaceSnapshot } from '../ipc/contracts';
-import { defaultLayout, draftOf, sameWorkspace, workspaceWriter } from './workspaceModel';
+import { defaultLayout, draftOf, holdsWork, sameWorkspace, workspaceWriter } from './workspaceModel';
 
 it('restores_unsaved_tabs_and_layout_without_restoring_session', async () => {
   const input = { id: 'first', title: 'notes.sql', text: 'select 2', savedText: 'select 1', connectionId: 'pg', eol: '\n', path: 'D:/notes.sql', selection: { anchorUtf16: 2, focusUtf16: 4 }, sessionId: 'gone' } as WorkspaceDraft & { sessionId: string };
@@ -13,4 +13,11 @@ it('restores_unsaved_tabs_and_layout_without_restoring_session', async () => {
   const writer = workspaceWriter(vi.fn(async state => { calls.push(state.tabs[0].text); }));
   await Promise.all([writer(snapshot), writer({ ...snapshot, tabs: [{ ...snapshot.tabs[0], text: 'select 3' }] })]);
   expect(calls).toEqual(['select 2', 'select 3']);
+});
+
+it('a console holds work while a query runs or a transaction may be open', () => {
+  expect(holdsWork(undefined, false, true)).toBe(true);
+  expect(holdsWork('idle', true, false)).toBe(false);
+  expect(holdsWork('inTransaction', false, false)).toBe(false);
+  for (const status of ['inTransaction', 'failedTransaction', 'unknown'] as const) expect(holdsWork(status, true, false)).toBe(true);
 });

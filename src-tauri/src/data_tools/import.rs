@@ -451,9 +451,11 @@ pub async fn apply_import(
         Engine::Postgres => {
             let mut connection = connect_with_credentials(profile, credentials).await?;
             let tx = connection.client.transaction().await.map_err(table_error)?;
-            tx.batch_execute(&format!("LOCK TABLE {destination} IN ROW EXCLUSIVE MODE"))
-                .await
-                .map_err(table_error)?;
+            tx.batch_execute(&format!(
+                "SET LOCAL lock_timeout = '5s'; LOCK TABLE {destination} IN ROW EXCLUSIVE MODE"
+            ))
+            .await
+            .map_err(table_error)?;
             let metadata = pg_table::metadata(&tx, profile, object).await?;
             if !matches!(metadata.kind.as_str(), "r" | "p") || !metadata.can_insert {
                 return Err(issue(
@@ -492,6 +494,11 @@ pub async fn apply_import(
         }
         Engine::Mysql => {
             let mut conn = mysql::connect_profile(profile, credentials.database).await?;
+            conn.query_drop(
+                "SET SESSION lock_wait_timeout = 5, SESSION innodb_lock_wait_timeout = 5",
+            )
+            .await
+            .map_err(|error| mysql::query_error(&error))?;
             conn.query_drop("SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode,''), 'STRICT_ALL_TABLES')").await.map_err(|error| mysql::query_error(&error))?;
             let mut tx = conn
                 .start_transaction(TxOpts::default())

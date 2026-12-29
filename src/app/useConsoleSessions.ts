@@ -1,0 +1,211 @@
+import { useEffect, useRef } from 'react';
+import { updateResult, emptyResult } from '../features/results/results';
+import * as ipc from '../ipc/client';
+import { engineOf } from '../features/connections/connections';
+import { errorMessage, type AppError, type ConnectionProfile, type ExplainMode, type QueryEvent, type QueryMode, type SessionStatus, type StatementSpan, type TransactionAction } from '../ipc/contracts';
+import { holdsWork as statusHoldsWork, type ConsoleTab } from './workspaceModel';
+
+interface ActiveRun { id: string; started: boolean; cancelled: boolean; closed?: boolean }
+
+export function useConsoleSessions({ profiles, changeTab, notify, t }: {
+  profiles: ConnectionProfile[];
+  changeTab(id: string, update: (tab: ConsoleTab) => ConsoleTab): void;
+  notify(message: string): void;
+  t(message: string): string;
+}) {
+  const sessions = useRef(new Map<string, string>());
+  const runs = useRef(new Map<string, ActiveRun>());
+  const sessionTools = useRef(new Set<string>());
+  // Keyed by tab so close(id) can drop the entry.
+  const acknowledgements = useRef(new Map<string, { resultId: string; batch: number }>());
+
+  useEffect(() => {
+    if (!ipc.desktopAvailable) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      for (const [tabId, sessionId] of sessions.current) {
+        if (runs.current.has(tabId) || sessionTools.current.has(tabId)) continue;
+        void ipc.sessionAlive(sessionId).then(alive => {
+          if (!active || alive || sessions.current.get(tabId) !== sessionId || runs.current.has(tabId) || sessionTools.current.has(tabId)) return;
+          sessions.current.delete(tabId);
+          changeTab(tabId, item => ({ ...item, status: 'disconnected' }));
+        }).catch(() => {});
+      }
+    }, 4000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
+
+  function acknowledge(tabs: ConsoleTab[]) {
+    for (const item of tabs) {
+      if (!item.resultId || item.result.batchSeq === undefined) continue;
+      const acked = acknowledgements.current.get(item.id);
+      const last = acked?.resultId === item.resultId ? acked.batch : -1;
+      for (let batch = last + 1; batch <= item.result.batchSeq; batch++) {
+        void ipc.ackRows(item.resultId, batch).catch(error => notify(errorMessage(error)));
+      }
+      acknowledgements.current.set(item.id, { resultId: item.resultId, batch: item.result.batchSeq });
+    }
+  }
+
+  function hasSession(id: string) { return sessions.current.has(id); }
+  function isQuerying(id: string) { return runs.current.has(id); }
+  // App's window-close handler keeps the first render's hook, so isToolRunning, holdsWork and stopAll may read only refs and arguments.
+  function isToolRunning(id: string) { return sessionTools.current.has(id); }
+  function isBusy(id: string) { return isQuerying(id) || isToolRunning(id); }
+  function holdsWork(tab: ConsoleTab) { return statusHoldsWork(tab.status, hasSession(tab.id), isQuerying(tab.id)); }
+
+  function liveStatuses(ids: string[]): Promise<SessionStatus[]> {
+    const live = ids.flatMap(id => {
+      const session = sessions.current.get(id);
+      return session ? [session] : [];
+    });
+    return Promise.all(live.map(ipc.transactionStatus));
+  }
+
+  function forgetSession(id: string) {
+    const current = sessions.current.get(id);
+    sessions.current.delete(id);
+    if (current) void ipc.closeSession(current).catch(error => notify(errorMessage(error)));
+    changeTab(id, item => ({ ...item, status: undefined }));
+  }
+
+  function close(id: string) {
+    const run = runs.current.get(id);
+    if (run) run.closed = true;
+    runs.current.delete(id);
+    acknowledgements.current.delete(id);
+    forgetSession(id);
+  }
+
+  async function run(requested: ConsoleTab, mode: QueryMode = 'statement') {
+    const profile = profiles.find(item => item.id === requested.connectionId);
+    if (!ipc.desktopAvailable || !profile || requested.table || !requested.text.trim() || runs.current.has(requested.id) || sessionTools.current.has(requested.id)) return;
+    const context: ActiveRun = { id: crypto.randomUUID(), started: false, cancelled: false };
+    const snapshot = { ...requested };
+    const source = `${profile.label} / ${profile.database}`;
+    acknowledgements.current.delete(snapshot.id);
+    runs.current.set(snapshot.id, context);
+    changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, resultId: context.id, resultSource: source, issue: undefined, plan: undefined }));
+
+    function handle(event: QueryEvent, span: StatementSpan) {
+      if (event.runId !== context.id || runs.current.get(snapshot.id) !== context) return;
+      if (event.type === 'finished') {
+        runs.current.delete(snapshot.id);
+        if (event.sessionClosed) sessions.current.delete(snapshot.id);
+      }
+      changeTab(snapshot.id, item => {
+        if (item.resultId !== event.runId) return item;
+        const result = updateResult(item.result, event);
+        const offset = event.type === 'finished' ? event.error?.sqlPosition : undefined;
+        return { ...item, result, status: event.type === 'finished' ? event.sessionStatus ?? (event.sessionClosed ? 'disconnected' : 'idle') : item.status, issue: offset !== undefined && snapshot.text === item.text
+          ? { offset: span.startUtf16 + offset, message: result.error!.message } : item.issue };
+      });
+    }
+
+    function abandoned() { return runs.current.get(snapshot.id) !== context || context.cancelled; }
+    try {
+      const span = mode === 'script' ? { startUtf16: 0, endUtf16: snapshot.text.length } : await ipc.resolveStatement(snapshot.text, snapshot.selection, engineOf(profile));
+      if (abandoned()) return;
+      let session = sessions.current.get(snapshot.id);
+      if (!session) {
+        session = await ipc.openSession(profile.id, snapshot.preview);
+        if (abandoned()) { await ipc.closeSession(session); return; }
+        sessions.current.set(snapshot.id, session);
+      }
+      context.started = true;
+      await ipc.startQuery(session, context.id, snapshot.id, snapshot.text.slice(span.startUtf16, span.endUtf16), event => handle(event, span), mode);
+      if (context.closed) { await ipc.releaseResult(snapshot.id); return; }
+      if (context.cancelled && runs.current.get(snapshot.id) === context) await ipc.cancelQuery(context.id);
+    } catch (error) {
+      if (runs.current.get(snapshot.id) !== context) return;
+      runs.current.delete(snapshot.id);
+      const issue: AppError = error && typeof error === 'object' && 'code' in error ? error as AppError : { code: 'query', message: errorMessage(error), retryable: true };
+      if (issue.code === 'session_closed') sessions.current.delete(snapshot.id);
+      changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'failed', error: issue } }));
+    } finally {
+      if (context.cancelled && !context.started && runs.current.get(snapshot.id) === context) {
+        runs.current.delete(snapshot.id);
+        changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'cancelled' } }));
+      }
+    }
+  }
+
+  async function consoleTool(requested: ConsoleTab, useSession: (sessionId: string) => Promise<void>, openIfMissing = true) {
+    if (!requested.connectionId || runs.current.has(requested.id) || sessionTools.current.has(requested.id)) return;
+    sessionTools.current.add(requested.id);
+    changeTab(requested.id, item => ({ ...item, runningTool: true }));
+    notify('');
+    try {
+      let sessionId = sessions.current.get(requested.id);
+      if (!sessionId) {
+        if (!openIfMissing) { notify(t('This transaction session is no longer available.')); return; }
+        sessionId = await ipc.openSession(requested.connectionId, requested.preview);
+        sessions.current.set(requested.id, sessionId);
+      }
+      await useSession(sessionId);
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && ['session_closed', 'explain_timeout', 'explain_connection'].includes(String(error.code))) {
+        forgetSession(requested.id);
+        changeTab(requested.id, item => ({ ...item, status: 'disconnected' }));
+      }
+      notify(errorMessage(error));
+    } finally {
+      sessionTools.current.delete(requested.id);
+      changeTab(requested.id, item => ({ ...item, runningTool: false }));
+    }
+  }
+
+  async function transaction(requested: ConsoleTab, action: TransactionAction) {
+    if (action !== 'begin' && !sessions.current.has(requested.id)) { notify(t('This transaction session is no longer available.')); return; }
+    let confirmed = false;
+    if (action === 'commit' && requested.status === 'unknown') {
+      if (!window.confirm(t('The transaction state could not be verified. Send COMMIT to PostgreSQL?'))) return;
+      confirmed = true;
+    }
+    await consoleTool(requested, async sessionId => {
+      let outcome;
+      try { outcome = await ipc.transactionAction(sessionId, action, confirmed); }
+      catch (error) {
+        if (action !== 'commit' || !(error && typeof error === 'object' && 'code' in error && error.code === 'transaction_unknown')) throw error;
+        changeTab(requested.id, item => ({ ...item, status: 'unknown' }));
+        if (!window.confirm(t('The transaction state could not be verified. Send COMMIT to PostgreSQL?'))) return;
+        outcome = await ipc.transactionAction(sessionId, action, true);
+      }
+      if (outcome.sessionClosed) sessions.current.delete(requested.id);
+      changeTab(requested.id, item => ({ ...item, status: outcome.status }));
+      if (outcome.error) notify(errorMessage(outcome.error));
+    }, action === 'begin');
+  }
+
+  function explain(requested: ConsoleTab, sql: string, mode: ExplainMode, confirmed = false) {
+    void consoleTool(requested, async sessionId => {
+      try {
+        const plan = await ipc.explainQuery(sessionId, sql, mode, confirmed);
+        changeTab(requested.id, item => ({ ...item, plan, status: plan.sessionStatus }));
+      } catch (error) {
+        const status = await ipc.transactionStatus(sessionId).catch(() => 'unknown' as const);
+        if (status === 'disconnected') sessions.current.delete(requested.id);
+        changeTab(requested.id, item => ({ ...item, status }));
+        throw error;
+      }
+    });
+  }
+
+  function cancel(id: string) {
+    const context = runs.current.get(id);
+    if (!context || context.cancelled) return;
+    context.cancelled = true;
+    changeTab(id, item => ({ ...item, result: { ...item.result, status: 'cancelling' } }));
+    if (context.started) void ipc.cancelQuery(context.id).catch(error => notify(errorMessage(error)));
+  }
+
+  async function stopAll() {
+    const deadline = Date.now() + 2000;
+    while (runs.current.size && Date.now() < deadline) {
+      for (const id of runs.current.keys()) cancel(id);
+      await new Promise(resolve => window.setTimeout(resolve, 20));
+    }
+  }
+
+  return { acknowledge, hasSession, isQuerying, isToolRunning, isBusy, holdsWork, liveStatuses, run, cancel, stopAll, transaction, explain, close, forgetSession };
+}

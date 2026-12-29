@@ -88,7 +88,9 @@ impl ResultCache {
                 .rows
                 .extend_from_slice(rows),
             QueryEvent::Finished { .. } => capture.finished = true,
-            QueryEvent::Message { .. } | QueryEvent::ResultCompleted { .. } => (),
+            QueryEvent::Message { .. }
+            | QueryEvent::ResultCompleted { .. }
+            | QueryEvent::Truncated { .. } => (),
         }
     }
 

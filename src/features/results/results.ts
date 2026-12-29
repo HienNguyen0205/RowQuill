@@ -33,6 +33,7 @@ export function updateResult(result: ResultState, event: QueryEvent): ResultStat
         batchSeq: event.type === 'rows' ? event.batchSeq : result.batchSeq };
     }
     case 'message': return { ...result, messages: [...result.messages.slice(-499), event.message] };
+    case 'truncated': return { ...result, truncated: true };
     case 'finished': return { ...result, status: event.status, error: event.error ?? undefined,
       elapsedMs: event.elapsedMs, truncated: event.truncated, displayedRows: event.displayedRows,
       affectedRows: event.affectedRows ?? undefined, sessionClosed: event.sessionClosed };
