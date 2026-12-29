@@ -110,11 +110,7 @@ jobs:
       - name: Open and exercise the macOS app bundle in WKWebView
         if: runner.os == 'macOS'
         timeout-minutes: 6
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: |
-          if ! command -v xcodegen; then brew install xcodegen; fi
-          bash tests/fixtures/desktop/smoke-installed.sh "$RUNNER_TEMP/rowquill-bundle/Rowquill.app.tar.gz"
+        run: bash tests/fixtures/desktop/smoke-installed.sh "$RUNNER_TEMP/rowquill-bundle/Rowquill.app.tar.gz"
       - name: Hash the verified packages
         working-directory: ${{ runner.temp }}/rowquill-bundle
         run: |

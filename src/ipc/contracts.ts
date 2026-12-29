@@ -55,6 +55,9 @@ export interface JoinInput { object: ObjectRef; key: string }
 export interface JoinRequest { left: JoinInput; right: JoinInput }
 export interface JoinSourcePreview { columns: string[]; rows: number; rowLimited: boolean }
 export interface JoinPreview {
+  previewId: string;
+  leftTarget: string;
+  rightTarget: string;
   left: JoinSourcePreview;
   right: JoinSourcePreview;
   inputRowLimit: number;

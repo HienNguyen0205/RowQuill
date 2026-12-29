@@ -27,15 +27,14 @@ case "$(uname -s)" in
     executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
     [[ -x "$app/Contents/MacOS/$executable" ]]
     mkdir "$root/ui-tests"
-    cp "$scripts"/macos/{project.yml,InstalledAppTests.swift} "$root/ui-tests"
+    cp -R "$scripts"/macos/{RowquillInstalled.xcodeproj,InstalledAppTests.swift} "$root/ui-tests"
     python3 - "$root" > "$root/ui-tests/SmokePath.swift" <<'PYTHON'
 import json
 import sys
 print("let workspaceRoot = " + json.dumps(sys.argv[1], ensure_ascii=False))
 PYTHON
     cd "$root/ui-tests"
-    xcodegen generate
-    xcodebuild test -scheme RowquillInstalled -destination 'platform=macOS' \
+    xcodebuild test -project RowquillInstalled.xcodeproj -scheme RowquillInstalled -destination 'platform=macOS' \
       -parallel-testing-enabled NO -derivedDataPath "$root/DerivedData"
     exit 0
     ;;

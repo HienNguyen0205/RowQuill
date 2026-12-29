@@ -37,6 +37,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let externallyStaged = false;
     let activityUnavailable = false;
     let debuggerCloseUnavailable = false;
+    let joinTarget = '/fixtures/orders.sqlite';
+    let joinPreview: { id: string; target: string } | undefined;
     const sqlite = { ...example, id: '7d4fa964-b519-4cc2-9c7d-caf8dd2391e1', label: 'Local SQLite', engine: 'sqlite', database: 'main' };
     const azure = { ...example, host: 'qa.postgres.database.azure.com', user: 'reader@example.com', entra: {
       tenantId: 'ddddd9a8-715b-461a-b010-9cfeec4abea9', clientId: '444449a8-715b-461a-b010-9cfeec4abea9',
@@ -45,6 +47,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
     host.__rowquillFixture = { exports, invocations, stageGitFile: () => { externallyStaged = true; },
+      retargetJoin: () => { joinTarget = '/fixtures/replacement.sqlite'; },
       failActivity: () => { activityUnavailable = true; }, failDebuggerClose: () => { debuggerCloseUnavailable = true; }, close: () => {
       const id = events.get('tauri://close-requested');
       return id === undefined ? undefined : callbacks.get(id)?.({ event: 'tauri://close-requested', id, payload: null });
@@ -105,16 +108,25 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             localStorage.setItem('rowquill.fixture.profiles', JSON.stringify(profiles));
             return;
           }
-          case 'preview_cross_source': return {
-            left: { rows: 3, rowLimited: false, columns: ['customer'] }, right: { rows: 2, rowLimited: false, columns: ['customer'] },
-            inputRowLimit: 2000, outputRowLimit: 5000, byteLimit: 4194304, cellByteLimit: 65536,
-          };
-          case 'run_cross_source': return {
-            data: { columns: ['Left · customer', 'Right · customer'], rows: [['Sài Gòn', 'Sài Gòn']] },
-            left: { rows: 3, rowLimited: false, byteLimited: false }, right: { rows: 2, rowLimited: false, byteLimited: false },
-            outputLimited: false,
-          };
-          case 'cancel_cross_source': return;
+          case 'preview_cross_source':
+            joinPreview = { id: String(args.jobId), target: joinTarget };
+            return {
+              previewId: joinPreview.id, leftTarget: 'postgres@localhost:5432/postgres', rightTarget: joinTarget,
+              left: { rows: 3, rowLimited: false, columns: ['customer'] }, right: { rows: 2, rowLimited: false, columns: ['customer'] },
+              inputRowLimit: 2000, outputRowLimit: 5000, byteLimit: 4194304, cellByteLimit: 65536,
+            };
+          case 'run_cross_source':
+            if (joinPreview?.id !== args.previewId || joinPreview?.target !== joinTarget) {
+              throw { code: 'join_preview_stale', message: 'The source selection or connection changed. Preview the sources again.' };
+            }
+            return {
+              data: { columns: ['Left · customer', 'Right · customer'], rows: [['Sài Gòn', 'Sài Gòn']] },
+              left: { rows: 3, rowLimited: false, byteLimited: false }, right: { rows: 2, rowLimited: false, byteLimited: false },
+              outputLimited: false,
+            };
+          case 'cancel_cross_source':
+            if (joinPreview?.id === args.jobId) joinPreview = undefined;
+            return;
           case 'choose_git_workspace': return git;
           case 'git_workspace_status': return externallyStaged ? { ...git, files: [{ ...git.files[0], working: null }, git.files[1]] } : git;
           case 'git_workspace_diff': return { text: args.layer === 'staged' ? "-SELECT 10;\n+SELECT 20;\n" : "-SELECT 20;\n+SELECT 30;\n", truncated: false };

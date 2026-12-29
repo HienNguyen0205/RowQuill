@@ -7,6 +7,7 @@ dialog.cross-source-dialog { width: min(calc(100vw - 36px), 1080px); max-width: 
 .join-preview header { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
 .join-preview header strong { overflow-wrap: anywhere; }
 .join-preview header span, .join-preview summary, .join-preview > small { color: var(--muted); }
+.join-target { display: block; color: var(--muted); overflow-wrap: anywhere; }
 .join-preview summary { cursor: pointer; }
 .join-preview details p { margin: 4px 0 0; max-height: 60px; overflow: auto; overflow-wrap: anywhere; }
 .join-preview > small { grid-column: 1 / -1; }

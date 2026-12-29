@@ -1,0 +1,129 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A01000000000000000000001 /* InstalledAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000001 /* InstalledAppTests.swift */; };
+		A01000000000000000000002 /* SmokePath.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000002 /* SmokePath.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A02000000000000000000001 /* InstalledAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstalledAppTests.swift; sourceTree = "<group>"; };
+		A02000000000000000000002 /* SmokePath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokePath.swift; sourceTree = "<group>"; };
+		A02000000000000000000003 /* RowquillInstalledTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RowquillInstalledTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A03000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A04000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A02000000000000000000001 /* InstalledAppTests.swift */,
+				A02000000000000000000002 /* SmokePath.swift */,
+				A04000000000000000000002 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A04000000000000000000002 /* Products */ = {
+			isa = PBXGroup;
+			children = (A02000000000000000000003 /* RowquillInstalledTests.xctest */);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A05000000000000000000001 /* RowquillInstalledTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A09000000000000000000002 /* Target build configurations */;
+			buildPhases = (
+				A07000000000000000000001 /* Sources */,
+				A03000000000000000000001 /* Frameworks */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = RowquillInstalledTests;
+			productName = RowquillInstalledTests;
+			productReference = A02000000000000000000003 /* RowquillInstalledTests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A06000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			buildConfigurationList = A09000000000000000000001 /* Project build configurations */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = A04000000000000000000001;
+			productRefGroup = A04000000000000000000002 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A05000000000000000000001 /* RowquillInstalledTests */);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A07000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A01000000000000000000001 /* InstalledAppTests.swift in Sources */,
+				A01000000000000000000002 /* SmokePath.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A08000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		A08000000000000000000002 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.rowquill.ci.installed-tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A09000000000000000000001 /* Project build configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A08000000000000000000001 /* Debug */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A09000000000000000000002 /* Target build configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A08000000000000000000002 /* Debug */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A06000000000000000000001 /* Project object */;
+}

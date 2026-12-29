@@ -26,13 +26,13 @@ const DATA_BYTES: usize = 4 * 1024 * 1024;
 const CELL_BYTES: usize = 64 * 1024;
 const COLUMNS_PER_SIDE: usize = 64;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 pub struct Input {
     pub object: ObjectRef,
     pub key: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone)]
 pub struct ConfirmedColumns {
     pub left: Vec<String>,
     pub right: Vec<String>,

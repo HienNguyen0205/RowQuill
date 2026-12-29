@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
-test('previews two sources, joins from the keyboard and exports visible columns', async ({ page }) => {
+async function selectSources(page: Page) {
   await mountFixture(page, { crossSource: true });
   await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toBeVisible();
   await page.keyboard.press('ControlOrMeta+Alt+j');
@@ -11,6 +11,11 @@ test('previews two sources, joins from the keyboard and exports visible columns'
   await panel.getByRole('combobox', { name: 'Left source · Key column' }).selectOption('customer');
   await panel.getByRole('combobox', { name: 'Right source · Table' }).selectOption('orders');
   await panel.getByRole('combobox', { name: 'Right source · Key column' }).selectOption('customer');
+  return panel;
+}
+
+test('previews two sources, joins from the keyboard and exports visible columns', async ({ page }) => {
+  const panel = await selectSources(page);
   const preview = panel.getByRole('button', { name: 'Preview sources' });
   await preview.press('Enter');
   await expect(panel.getByText('3 rows available', { exact: true })).toBeVisible();
@@ -32,4 +37,26 @@ test('previews two sources, joins from the keyboard and exports visible columns'
     const fixture = (window as unknown as { __rowquillFixture: { exports: { columnIds: number[] }[] } }).__rowquillFixture;
     return fixture.exports.at(-1)?.columnIds;
   })).toEqual([1]);
+});
+
+test('returns keyboard focus to preview when a saved source is retargeted', async ({ page }) => {
+  const panel = await selectSources(page);
+  const preview = panel.getByRole('button', { name: 'Preview sources' });
+  const run = panel.getByRole('button', { name: 'Run join' });
+  await preview.press('Enter');
+  await expect(panel.getByText('/fixtures/orders.sqlite')).toBeVisible();
+  await expect(run).toBeFocused();
+  await page.evaluate(() => {
+    (window as unknown as { __rowquillFixture: { retargetJoin(): void } }).__rowquillFixture.retargetJoin();
+  });
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(panel.getByRole('alert')).toContainText('Preview the sources again.');
+  await expect(run).toBeDisabled();
+  await expect(panel.getByText('/fixtures/orders.sqlite')).toHaveCount(0);
+  await expect(preview).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(panel.getByText('/fixtures/replacement.sqlite')).toBeVisible();
+  await expect(run).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(panel.getByRole('grid', { name: 'Query result grid' })).toBeVisible();
 });

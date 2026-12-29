@@ -74,6 +74,7 @@ export const viMessages: Record<string, string> = {
   'Select a table and an integer or text key on each side.': 'Chọn bảng và cột khóa kiểu số nguyên hoặc văn bản ở mỗi nguồn.',
   'Reading source previews…': 'Đang xem trước hai nguồn…', 'Reading and joining rows…': 'Đang đọc và ghép các hàng…',
   'Cancelling cross-source query…': 'Đang hủy truy vấn xuyên nguồn…', 'Cross-source query cancelled.': 'Đã hủy truy vấn xuyên nguồn.',
+  'The source selection or connection changed. Preview the sources again.': 'Nguồn hoặc thông tin kết nối đã thay đổi. Hãy xem trước lại hai nguồn.',
   'Preview sources': 'Xem trước nguồn', 'Run join': 'Chạy phép nối',
   'Joined rows': 'Hàng đã ghép', 'joined rows': 'hàng đã ghép', 'rows read': 'hàng đã đọc',
   'Size limit reached': 'Đã chạm giới hạn dung lượng', 'Row limit reached': 'Đã chạm giới hạn số hàng',

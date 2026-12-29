@@ -4,7 +4,7 @@ Mở truy vấn xuyên nguồn từ bảng lệnh, menu Vận hành hoặc `Ctrl
 
 ## Dữ liệu và quyền
 
-Đọc catalogue và dữ liệu qua hai profile do người dùng chọn. Mỗi profile cần quyền xem metadata và SELECT trên bảng tương ứng. Hiển thị tên hai profile và phạm vi cột trước khi chạy. Giữ dữ liệu trung gian trong bộ nhớ của tác vụ, có giới hạn hàng ở mỗi nguồn, số hàng kết quả và dung lượng. Hủy hoặc lỗi ở một phía dừng toàn bộ tác vụ với thông báo chỉ rõ nguồn. Dữ liệu chỉ ra khỏi workspace khi người dùng chọn xuất kết quả.
+Đọc catalogue và dữ liệu qua hai profile do người dùng chọn. Mỗi profile cần quyền xem metadata và SELECT trên bảng tương ứng. Bản xem trước hiển thị tên profile, đích kết nối và phạm vi cột. Rust lưu xác nhận theo cửa sổ, gắn với hai bảng, cột khóa và đích đã xem. Nếu profile đổi đích, tài khoản, thiết lập TLS hoặc đường hầm SSH, ứng dụng yêu cầu xem trước lại trước khi đọc dữ liệu. Giữ dữ liệu trung gian trong bộ nhớ của tác vụ, có giới hạn hàng ở mỗi nguồn, số hàng kết quả và dung lượng. Hủy hoặc lỗi ở một phía dừng toàn bộ tác vụ với thông báo chỉ rõ nguồn. Dữ liệu chỉ ra khỏi workspace khi người dùng chọn xuất kết quả.
 
 Phép nối trong hỗ trợ cặp khóa số nguyên hoặc cặp khóa văn bản. Số nguyên được so sánh chính xác, gồm giá trị lớn hơn ngưỡng số nguyên chính xác của JavaScript. Văn bản so sánh nguyên dạng, phân biệt hoa thường, dấu, khoảng trắng và dạng chuẩn hóa Unicode. Khóa NULL rời khỏi phép nối. Khóa trùng tạo từng cặp hàng khớp. SQLite kiểm tra kiểu lưu trữ thực tế của từng khóa trong phần dữ liệu đã đọc.
 

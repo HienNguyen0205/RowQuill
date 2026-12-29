@@ -67,9 +67,11 @@ export function CrossSource({ profiles, activeId, density, onDensity, onClose }:
   const [preview, setPreview] = useState<JoinPreview>();
   const [result, setResult] = useState<{ id: string; joined: JoinResult }>();
   const [busy, setBusy] = useState<'preview' | 'join' | 'cancel'>();
-  const [feedback, setFeedback] = useState({ error: false, text: '' });
+  const [feedback, setFeedback] = useState<{ error: boolean; text: string; needsPreview?: boolean }>({ error: false, text: '' });
   const job = useRef<{ id: string; cancelled: boolean } | undefined>(undefined);
+  const previewId = useRef<string | undefined>(undefined);
   const exportId = useRef<string | undefined>(undefined);
+  const previewButton = useRef<HTMLButtonElement>(null);
   const runButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const grid = useRef<HTMLElement>(null);
@@ -83,42 +85,56 @@ export function CrossSource({ profiles, activeId, density, onDensity, onClose }:
     if (exportId.current) { void cancelCrossSource(exportId.current).catch(() => {}); exportId.current = undefined; }
     setResult(undefined);
   }, []);
-  const reset = useCallback(() => { clearResult(); setPreview(undefined); setFeedback({ error: false, text: '' }); }, [clearResult]);
+  const clearPreview = useCallback(() => {
+    if (previewId.current) void cancelCrossSource(previewId.current).catch(() => {});
+    previewId.current = undefined;
+    setPreview(undefined);
+  }, []);
+  const reset = useCallback(() => { clearResult(); clearPreview(); setFeedback({ error: false, text: '' }); }, [clearResult, clearPreview]);
   const changeLeft = useCallback((input?: JoinInput) => { setLeft(input); reset(); }, [reset]);
   const changeRight = useCallback((input?: JoinInput) => { setRight(input); reset(); }, [reset]);
   useEffect(() => () => {
-    const id = job.current?.id ?? exportId.current;
+    const ids = [job.current?.id, previewId.current, exportId.current];
     job.current = undefined;
-    if (id) void cancelCrossSource(id).catch(() => {});
+    for (const id of ids) if (id) void cancelCrossSource(id).catch(() => {});
   }, []);
   useEffect(() => {
     if (busy === 'preview' || busy === 'join') cancelButton.current?.focus();
     else if (!busy && result) grid.current?.querySelector<HTMLElement>('[role="grid"]')?.focus();
     else if (!busy && preview) runButton.current?.focus();
-  }, [busy, preview, result]);
+    else if (!busy && feedback.needsPreview) previewButton.current?.focus();
+  }, [busy, feedback.needsPreview, preview, result]);
 
   async function perform(mode: 'preview' | 'join') {
     if (!left || !right || !ready || job.current || (mode === 'join' && !preview)) return;
     const token = { id: crypto.randomUUID(), cancelled: false };
     job.current = token;
     clearResult();
-    if (mode === 'preview') setPreview(undefined);
+    if (mode === 'preview') clearPreview();
     setFeedback({ error: false, text: '' });
     setBusy(mode);
     try {
       if (mode === 'preview') {
         const plan = await previewCrossSource(token.id, { left, right });
-        if (job.current === token && !token.cancelled) setPreview(plan);
+        if (job.current === token && !token.cancelled) {
+          previewId.current = plan.previewId;
+          setPreview(plan);
+        }
       } else {
         if (!preview) return;
-        const joined = await runCrossSource(token.id, { left, right }, { left: preview.left.columns, right: preview.right.columns });
+        const joined = await runCrossSource(token.id, { left, right }, preview.previewId);
         if (job.current === token && !token.cancelled) {
           exportId.current = token.id;
           setResult({ id: token.id, joined });
         }
       }
     } catch (issue) {
-      if (job.current === token && !token.cancelled) setFeedback({ error: true, text: errorMessage(issue) });
+      if (job.current === token && !token.cancelled) {
+        const code = issue && typeof issue === 'object' && 'code' in issue ? issue.code : undefined;
+        const needsPreview = code === 'join_preview_stale' || code === 'join_schema_changed';
+        if (needsPreview) clearPreview();
+        setFeedback({ error: true, text: errorMessage(issue), needsPreview });
+      }
     } finally {
       if (job.current === token) {
         job.current = undefined;
@@ -127,6 +143,8 @@ export function CrossSource({ profiles, activeId, density, onDensity, onClose }:
           void cancelCrossSource(token.id).catch(() => {});
           setFeedback({ error: false, text: 'Cross-source query cancelled.' });
         }
+      } else {
+        void cancelCrossSource(token.id).catch(() => {});
       }
     }
   }
@@ -161,6 +179,7 @@ export function CrossSource({ profiles, activeId, density, onDensity, onClose }:
           const profile = profiles.find(item => item.id === input?.object.connectionId);
           return <section key={side} aria-label={t(side === 'left' ? 'Left source' : 'Right source')}>
             <header><strong>{profile?.label}</strong><span>{localNumber(source.rows)}{source.rowLimited ? '+' : ''} {t('rows available')}</span></header>
+            <small className="join-target">{side === 'left' ? preview.leftTarget : preview.rightTarget}</small>
             <details><summary>{localNumber(source.columns.length)} {t('columns to read')}</summary><p>{source.columns.join(', ')}</p></details>
           </section>;
         })}
@@ -176,7 +195,7 @@ export function CrossSource({ profiles, activeId, density, onDensity, onClose }:
         </div>
         <div className="join-actions">
           {busy ? <button ref={cancelButton} className="quiet-button" disabled={busy === 'cancel'} onClick={cancel}>{t('Cancel query')}</button> : <>
-            <button className={preview ? 'quiet-button' : 'primary-button'} disabled={!ready} onClick={() => void perform('preview')}>{t('Preview sources')}</button>
+            <button ref={previewButton} className={preview ? 'quiet-button' : 'primary-button'} disabled={!ready} onClick={() => void perform('preview')}>{t('Preview sources')}</button>
             <button ref={runButton} className="primary-button" disabled={!preview || !ready} onClick={() => void perform('join')}>{t('Run join')} <kbd>{shortcutLabel(primaryShortcut('Enter'))}</kbd></button>
           </>}
         </div>

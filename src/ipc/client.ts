@@ -53,8 +53,8 @@ export const gitWorkspaceDiff = (repositoryId: string, path: string, layer: GitL
 export const openGitSql = (repositoryId: string, path: string) => invoke<SqlFile>('open_git_sql', { repositoryId, path });
 export const inspectServerActivity = (connectionId: string) => invoke<ServerActivity>('inspect_server_activity', { connectionId });
 export const previewCrossSource = (jobId: string, request: JoinRequest) => invoke<JoinPreview>('preview_cross_source', { jobId, request });
-export const runCrossSource = (jobId: string, request: JoinRequest, columns: { left: string[]; right: string[] }) =>
-  invoke<JoinResult>('run_cross_source', { jobId, request, columns });
+export const runCrossSource = (jobId: string, request: JoinRequest, previewId: string) =>
+  invoke<JoinResult>('run_cross_source', { jobId, request, previewId });
 export const cancelCrossSource = (jobId: string) => invoke<void>('cancel_cross_source', { jobId });
 export const preparePlpgsqlDebugger = (workspaceId: string, object: ObjectRef) =>
   invoke<DebuggerRoutine>('prepare_plpgsql_debugger', { workspaceId, object });
