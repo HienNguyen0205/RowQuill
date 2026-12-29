@@ -52,7 +52,8 @@ struct Snapshot {
     generation: u64,
     revision: u64,
     entries: HashMap<ObjectRef, Entry>,
-    // shortcut: DDL run in a console shows up after COLUMN_TTL, clear on DDL if that is too slow.
+    // shortcut: after DDL in a console, autocomplete suggestions can be stale for COLUMN_TTL,
+    // clear on DDL if that is too slow.
     columns: HashMap<ColumnKey, (Instant, RelationColumns)>,
 }
 
@@ -158,6 +159,18 @@ impl Catalog {
             }
         });
         found
+    }
+
+    pub fn drop_columns(
+        &self,
+        connection_id: &str,
+        references: &BTreeSet<(Option<String>, String)>,
+    ) {
+        let mut snapshot = self.snapshot();
+        for (schema, name) in references {
+            let key = (connection_id.to_string(), schema.clone(), name.clone());
+            snapshot.columns.remove(&key);
+        }
     }
 
     /// Stores nothing if `revision` changed since the load started.
@@ -397,6 +410,15 @@ mod tests {
 
         catalog.remember_columns("a", catalog.revision(), &[resolved("users", &[])], start);
         assert_eq!(read(&catalog, "a", start), (0, 1));
+
+        remember(start);
+        let users_only = BTreeSet::from([(None, "users".to_string())]);
+        let narrower = [resolved("users", &["name"])];
+        catalog.remember_columns("a", catalog.revision(), &narrower, after(1));
+        let found = catalog.cached_columns("a", &mut users_only.clone(), after(1));
+        assert_eq!(found[0].relation.columns, ["name"]);
+        catalog.drop_columns("a", &users_only);
+        assert_eq!(read(&catalog, "a", after(1)), (0, 1));
 
         remember(start);
         catalog.remember_columns("b", catalog.revision(), &users, after(61));

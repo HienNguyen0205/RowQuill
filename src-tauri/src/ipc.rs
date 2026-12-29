@@ -203,7 +203,7 @@ pub(crate) async fn complete_sql(
     let references = sql_assist::relation_references_for_engine(&request, profile.engine)?;
     if !references.is_empty() {
         let revision = request.catalog_generation;
-        let resolved = sql_columns(&profiles, &catalog, &profile, revision, references)
+        let resolved = sql_columns(&profiles, &catalog, &profile, revision, references, true)
             .await
             .into_iter()
             .map(|item| item.relation)
@@ -222,15 +222,23 @@ pub(crate) async fn complete_sql(
 }
 
 /// `revision` must be read before `profile`, so that an edit in between is not cached.
+/// Inspection reports unknown columns, so it passes `use_cache: false`.
 async fn sql_columns(
     profiles: &Profiles,
     catalog: &Catalog,
     profile: &ConnectionProfile,
     revision: u64,
     mut references: std::collections::BTreeSet<(Option<String>, String)>,
+    use_cache: bool,
 ) -> Vec<sql_assist::ResolvedColumns> {
     let now = std::time::Instant::now();
-    let mut columns = catalog.cached_columns(&profile.id, &mut references, now);
+    let mut columns = Vec::new();
+    if use_cache {
+        columns = catalog.cached_columns(&profile.id, &mut references, now);
+    } else {
+        // A table that the load no longer finds must not stay cached.
+        catalog.drop_columns(&profile.id, &references);
+    }
     if !references.is_empty()
         && let (Ok(password), Ok(ssh)) = (
             profiles.database_secret_for(profile).await,
@@ -271,7 +279,7 @@ pub(crate) async fn inspect_sql(
             if references.is_empty() {
                 Vec::new()
             } else {
-                sql_columns(&profiles, &catalog, &profile, revision, references).await
+                sql_columns(&profiles, &catalog, &profile, revision, references, false).await
             }
         } else {
             Vec::new()
