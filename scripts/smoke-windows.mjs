@@ -47,3 +47,32 @@ try {
   await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 })
     .catch(caught => console.warn(`Could not remove ${root}: ${caught.code}`));
 }
+
+// Starts the app on its real data folder, so only throwaway CI machines run it.
+if (process.env.CI) {
+  const env = { ...process.env };
+  delete env.ROWQUILL_ACCEPTANCE_WORKSPACE;
+  const start = () => spawn(executable, [], { windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'], env });
+  const running = child => child.exitCode === null && child.signalCode === null;
+  const first = start();
+  let second;
+  try {
+    await once(first, 'spawn');
+    await sleep(5_000);
+    if (!running(first)) throw new Error(`The first instance exited early (${first.signalCode ?? first.exitCode}).`);
+    second = start();
+    await once(second, 'exit', { signal: AbortSignal.timeout(15_000) })
+      .catch(caught => { throw caught.name === 'AbortError' ? new Error('The second instance did not exit.') : caught; });
+    if (second.exitCode !== 0) throw new Error(`The second instance failed (${second.signalCode ?? second.exitCode}).`);
+    if (!running(first)) throw new Error('The first instance exited after the second start.');
+    console.log('A second start exited and left the first window running.');
+  } finally {
+    for (const child of [second, first]) {
+      if (child?.pid && running(child)) {
+        const exited = once(child, 'exit');
+        child.kill();
+        await exited;
+      }
+    }
+  }
+}

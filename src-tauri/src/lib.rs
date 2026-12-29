@@ -42,10 +42,22 @@ pub fn run() {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    tauri::Builder::default()
+    let acceptance = std::env::var_os("ROWQUILL_ACCEPTANCE_WORKSPACE");
+    let mut builder = tauri::Builder::default();
+    // Two instances overwrite each other's drafts. Acceptance runs use their own workspace.
+    if acceptance.is_none() {
+        // Must stay the first plugin, so a second start exits before anything else runs.
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            let acceptance = std::env::var_os("ROWQUILL_ACCEPTANCE_WORKSPACE");
+        .setup(move |app| {
             #[cfg(target_os = "linux")]
             if acceptance.is_some()
                 && let Some(window) = app.get_webview_window("main")

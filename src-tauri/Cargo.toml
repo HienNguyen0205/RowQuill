@@ -6,7 +6,7 @@ edition = "2024"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:open", "dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:webkit2gtk"]
+desktop = ["dep:open", "dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-single-instance", "dep:webkit2gtk"]
 
 [[bin]]
 name = "rowquill"
@@ -33,6 +33,7 @@ serde_json = { version = "1", features = ["arbitrary_precision"] }
 sqlparser = { version = "0.64", features = ["visitor"] }
 tauri = { version = "2", optional = true , features = [] }
 tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "fs", "net", "io-util"] }
 tokio-postgres = "0.7"
