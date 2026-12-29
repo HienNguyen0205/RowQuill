@@ -1,4 +1,4 @@
-# Rowquill v1 · Windows acceptance
+# RowQuill v1 · Windows acceptance
 
 Target Windows 11 x64 and PostgreSQL 16, 17 and 18. The [product specification](../superpowers/specs/2026-12-26-rowquill-product-spec.md) defines release sign-off. The candidate version is 1.0.0.
 
@@ -15,7 +15,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --test workspace --test
 npm run tauri build -- --bundles msi -- --locked
 ```
 
-Seed `tests/fixtures/postgres/acceptance.sql` in a disposable database. Run `npm run test:pg` separately against PostgreSQL 16, 17 and 18. Supply the loopback TLS URL and fixture CA to include the SSH tests. CI archives the MSI and SHA-256 digest, the Playwright JUnit report and one Rust test log per PostgreSQL version. [Rowquill CI runs](https://github.com/HienNguyen0205/RowQuill/actions/workflows/ci.yml)
+Seed `tests/fixtures/postgres/acceptance.sql` in a disposable database. Run `npm run test:pg` separately against PostgreSQL 16, 17 and 18. Supply the loopback TLS URL and fixture CA to include the SSH tests. CI archives the MSI and SHA-256 digest, the Playwright JUnit report and one Rust test log per PostgreSQL version. [RowQuill CI runs](https://github.com/HienNguyen0205/RowQuill/actions/workflows/ci.yml)
 
 The Windows smoke script takes the executable extracted from the candidate MSI, a disposable localhost fixture URL, its CA file and the `psql.exe` path. It creates its own workspace, seeds the fixture and exercises real WebView2 and Tauri IPC. Add `--csv-picker` to open the native Save dialog. Save to the isolated path printed by the script so it can verify the actual file.
 

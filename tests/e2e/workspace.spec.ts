@@ -34,7 +34,7 @@ async function openTransaction(page: Page) {
 const invocations = (page: Page) => page.evaluate(() => (window as unknown as { __rowquillFixture: { invocations: string[] } }).__rowquillFixture.invocations);
 const closeWindow = (page: Page) => page.evaluate(() => (window as unknown as { __rowquillFixture: { close(): unknown } }).__rowquillFixture.close());
 
-const closeQuestion = 'Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?';
+const closeQuestion = 'Some consoles have a running query or an open transaction. Close RowQuill and lose uncommitted work?';
 
 function answerPrompts(page: Page, accept: boolean) {
   const messages: string[] = [];

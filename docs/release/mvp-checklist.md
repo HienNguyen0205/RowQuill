@@ -1,4 +1,4 @@
-# Rowquill PostgreSQL MVP · Windows acceptance
+# RowQuill PostgreSQL MVP · Windows acceptance
 
 ## Build and stage
 
@@ -29,17 +29,17 @@ Stage the `.msi` from `src-tauri/target/release/bundle/msi`. Use a clean Windows
 ## Release gates
 
 - For A6, watch five people use the same packaged version. Give each person fixture credentials and the goal to connect, open `orders`, run a statement and export CSV. Start the timer when the window is ready. Record time, requests for help and unfinished steps. At least four must finish within five minutes. Verify one equivalent keyboard-only pass.
-- For A10, use the reference Windows 11 host with four physical cores, 16 GB RAM, SSD and local PostgreSQL. Close other Rowquill windows on the disposable test host. Each sample starts a new process with a seeded, isolated workspace. The default run keeps its isolated WebView profile between samples. Run again with `-FreshWebViewProfile` to measure the cost of creating a WebView profile on every launch. WebView debugging is temporary and bound to loopback. Pass a passwordless, loopback-only PostgreSQL fixture and its CA.
+- For A10, use the reference Windows 11 host with four physical cores, 16 GB RAM, SSD and local PostgreSQL. Close other RowQuill windows on the disposable test host. Each sample starts a new process with a seeded, isolated workspace. The default run keeps its isolated WebView profile between samples. Run again with `-FreshWebViewProfile` to measure the cost of creating a WebView profile on every launch. WebView debugging is temporary and bound to loopback. Pass a passwordless, loopback-only PostgreSQL fixture and its CA.
 
 ```powershell
-./scripts/bench-windows.ps1 -Executable 'C:/Program Files/Rowquill/rowquill.exe' -FixtureUrl 'postgres://rowquill@localhost:54329/postgres' -FixtureCa 'C:/fixture/ca.pem' -DisposableWorkspace
+./scripts/bench-windows.ps1 -Executable 'C:/Program Files/RowQuill/rowquill.exe' -FixtureUrl 'postgres://rowquill@localhost:54329/postgres' -FixtureCa 'C:/fixture/ca.pem' -DisposableWorkspace
 ```
 
 Keep the benchmark JSON from 20 runs. Required p95 is startup to editor ≤ 2,500 ms, batch emission to first row paint ≤ 300 ms, and scrolling frame time ≤ 25 ms. Attach the 16/17/18 matrix, native smoke report, first-use notes and performance report before signing off on release.
 
 ## Development-host evidence
 
-Tested Rowquill 0.1.0 from an administratively extracted x64 MSI on Windows 11 Pro build 26300, with an Intel Core i5-10300H (four physical cores), approximately 24 GiB RAM, WebView2 159.0.4402.78 and local PostgreSQL 16. The fixture requests 100,000 rows × 12 columns. The grid caps loaded rows at 10,000 and shows `Truncated`.
+Tested RowQuill 0.1.0 from an administratively extracted x64 MSI on Windows 11 Pro build 26300, with an Intel Core i5-10300H (four physical cores), approximately 24 GiB RAM, WebView2 159.0.4402.78 and local PostgreSQL 16. The fixture requests 100,000 rows × 12 columns. The grid caps loaded rows at 10,000 and shows `Truncated`.
 
 | Sample configuration | Runs | Startup p95 | First-row p95 | Scroll-frame p95 |
 | --- | ---: | ---: | ---: | ---: |

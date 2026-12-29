@@ -106,7 +106,7 @@ expect(message).toBe('This console has a running query or an open transaction. C
 expect(invocations).not.toContain('close_session');
 await expect(page.getByText('In transaction', { exact: true }).first()).toBeVisible();
 // 'keeps the window open when discarding a transaction is declined': dismiss, gọi __rowquillFixture.close()
-expect(message).toBe('Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?');
+expect(message).toBe('Some consoles have a running query or an open transaction. Close RowQuill and lose uncommitted work?');
 expect(invocations).not.toContain('plugin:window|destroy');
 // 'closes the window after the transaction prompt is accepted': accept
 await expect.poll(readInvocations).toContain('plugin:window|destroy');
@@ -194,7 +194,7 @@ assert_eq!(std::fs::read_to_string(&csv).unwrap(), "previous");
 - [ ] **Step 2: Viết kiểm thử `postgres_cancelled_export_stops_the_server_query`** (`#[ignore]`). View `SELECT g AS id, pg_sleep(0.05)::text AS note FROM generate_series(1, 2000) g`; gọi `cancel()` sau 1 giây. Export phải trả lỗi trong 2 giây; trong 5 giây tiếp theo `pg_stat_activity` không còn dòng `active` nào chứa tên view (trừ `pg_backend_pid()`).
 - [ ] **Step 3: Viết hai kiểm thử e2e** với `slowExport: true`: `export_table_csv` chờ mãi, chỉ bị từ chối với `{ code: 'export_cancelled', message: 'The export was cancelled.' }` khi có `cancel_table_export`.
   - Bấm `Cancel export`: `role="alert"` hiện `The export was cancelled.` và nút `Choose CSV destination` bấm lại được.
-  - Gọi `__rowquillFixture.close()` khi đang export. Từ chối: `invocations` không có `cancel_table_export` và `plugin:window|destroy`. Đồng ý: có cả hai, theo thứ tự đó. Câu hỏi: `A data tool is still running. Stop it and close Rowquill?`
+  - Gọi `__rowquillFixture.close()` khi đang export. Từ chối: `invocations` không có `cancel_table_export` và `plugin:window|destroy`. Đồng ý: có cả hai, theo thứ tự đó. Câu hỏi: `A data tool is still running. Stop it and close RowQuill?`
 - [ ] **Step 4: Chạy, chờ FAIL**: `RT --test schema_tools cancelled_export` và `npx playwright test schema-tools.spec.ts`
 - [ ] **Step 5: Sửa `export_table`.** Tạo cờ `StopReads` và truyền vào `ReadOptions.stop` với `bounded: false`. Dùng `tokio::select!` có `biased`: nhánh đầu là `cancel.requested()` trả lỗi `export_cancelled`, nhánh sau là toàn bộ việc đọc metadata, ghi file tạm và `persist`.
 - [ ] **Step 6: Thêm `ExportJobs` và lệnh hủy.** `export_table_csv` đăng ký job trước khi mở hộp chọn file và gỡ bằng `Drop`. Đã có job cho cửa sổ thì trả lỗi `export_busy`. Hủy khi không có job thì không làm gì.

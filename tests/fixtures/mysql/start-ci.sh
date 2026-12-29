@@ -3,7 +3,7 @@ set -euo pipefail
 
 fixture="$(mktemp -d)"
 mkdir "$fixture/certs"
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$fixture/ca.key" -out "$fixture/certs/ca.pem" -days 2 -subj '/CN=Rowquill MySQL CI CA'
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$fixture/ca.key" -out "$fixture/certs/ca.pem" -days 2 -subj '/CN=RowQuill MySQL CI CA'
 openssl req -newkey rsa:2048 -nodes -keyout "$fixture/certs/server.key" -out "$fixture/server.csr" -subj '/CN=localhost'
 printf '%s\n' 'subjectAltName=DNS:localhost' > "$fixture/server.ext"
 openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/certs/ca.pem" -CAkey "$fixture/ca.key" -CAcreateserial -out "$fixture/certs/server.pem" -days 2 -extfile "$fixture/server.ext"

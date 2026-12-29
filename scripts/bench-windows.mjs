@@ -34,12 +34,12 @@ async function freePort() {
 async function connect(port, processState) {
   const url = `http://127.0.0.1:${port}`;
   for (let attempt = 0; attempt < 125; attempt++) {
-    if (processState.exitCode !== null) throw new Error(`Rowquill exited before the WebView started (${processState.exitCode})`);
+    if (processState.exitCode !== null) throw new Error(`RowQuill exited before the WebView started (${processState.exitCode})`);
     try { if ((await fetch(`${url}/json/version`, { signal: AbortSignal.timeout(400) })).ok) return await chromium.connectOverCDP(url, { timeout: 4000 }); }
     catch { /* The WebView is still starting. */ }
     await sleep(100);
   }
-  throw new Error('Could not attach to the Rowquill benchmark WebView');
+  throw new Error('Could not attach to the RowQuill benchmark WebView');
 }
 
 async function waitForWebviewExit(port) {

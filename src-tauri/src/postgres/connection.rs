@@ -108,7 +108,7 @@ fn connection_error(error: tokio_postgres::Error) -> AppError {
     }
     AppError::new(
         "network",
-        "Rowquill could not reach PostgreSQL. Check the host, port and network.",
+        "RowQuill could not reach PostgreSQL. Check the host, port and network.",
         true,
     )
 }
@@ -211,7 +211,7 @@ pub async fn connect_with_credentials(
         .port(profile.port)
         .user(&profile.user)
         .dbname(&profile.database)
-        .application_name("Rowquill")
+        .application_name("RowQuill")
         .connect_timeout(connection_timeout);
     if let Some(password) = credentials.database {
         config.password(password);

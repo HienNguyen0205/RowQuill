@@ -73,7 +73,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
         switch (command) {
           case 'plugin:event|listen': events.set(String(args.event), Number(args.handler)); return Number(args.handler);
           case 'plugin:event|unlisten': case 'plugin:window|destroy': return;
-          case 'app_info': return { name: 'Rowquill', version: '1.0.0', credentialStorage: 'windows' };
+          case 'app_info': return { name: 'RowQuill', version: '1.0.0', credentialStorage: 'windows' };
           case 'prepare_plpgsql_debugger': return { signature: '"public"."apply_value"(IN n integer)',
             callSql: 'CALL "public"."apply_value"($1::pg_catalog.text::"pg_catalog"."int4")', arguments: [{ name: 'n', dataType: 'integer' }],
             source: '\nDECLARE total integer;\nBEGIN\n  total := n + 1;\n  PERFORM total;\n  RAISE NOTICE \'ok\';\nEND;\n' };

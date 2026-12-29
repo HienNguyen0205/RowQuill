@@ -5,7 +5,7 @@ test('opens v1 help from the keyboard and returns focus to the SQL editor', asyn
   await mountFixture(page);
   const editor = page.getByRole('textbox', { name: 'SQL editor input' });
   await editor.press('F1');
-  const help = page.getByRole('dialog', { name: 'Rowquill help' });
+  const help = page.getByRole('dialog', { name: 'RowQuill help' });
   await expect(help.getByText(/PostgreSQL 16–18/)).toBeVisible();
   await expect(help.getByText(process.platform === 'darwin' ? 'Cmd+Shift+Enter' : 'Ctrl+Shift+Enter')).toBeVisible();
   await page.keyboard.press('Escape');

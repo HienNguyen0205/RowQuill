@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Đưa hướng "Dòng mực" và logo "Lông hàng" vào Rowquill, gồm màu, chuyển động và các cải tiến cách dùng trong spec.
+**Goal:** Đưa hướng "Dòng mực" và logo "Lông hàng" vào RowQuill, gồm màu, chuyển động và các cải tiến cách dùng trong spec.
 
 **Architecture:** Màu và chuyển động nằm trong CSS, điều khiển bằng biến và thuộc tính `data-*`. Chỉ hiệu ứng hàng kết quả dùng Web Animations API, vì nó phải chạy đúng một lần trong grid ảo hóa. Ba component nhỏ được thêm: `Menu`, `InkLine`, `Welcome`.
 
@@ -74,10 +74,10 @@ Thứ tự bắt buộc: 1 → 2 → 3 → 4 → 5. Task 6 cần menu của Task
 **Interfaces:**
 - Produces: `src/app/logo.svg`, import mặc định cho ra URL ảnh.
 
-- [ ] **Step 1: Viết test** `shows the Rowquill logo as decoration` trong `Shell.test.tsx`:
+- [ ] **Step 1: Viết test** `shows the RowQuill logo as decoration` trong `Shell.test.tsx`:
 
 ```tsx
-it('shows the Rowquill logo as decoration', () => {
+it('shows the RowQuill logo as decoration', () => {
   const { container } = render(<WorkspaceShell activeTabId="one" actions={new ActionRegistry()} explorer={null} editor={null} results={null} />);
   const logo = container.querySelector('.brand img');
   expect(logo?.getAttribute('src')).toContain('svg');
@@ -127,7 +127,7 @@ npx tauri icon src/app/logo.svg -o $out
 
 - [ ] **Step 7: Chạy** `npm run check` và `npm run build`. Kỳ vọng: PASS.
 
-- [ ] **Step 8: Commit** `Add the Rowquill row-feather logo and app icons`
+- [ ] **Step 8: Commit** `Add the RowQuill row-feather logo and app icons`
 
 ---
 

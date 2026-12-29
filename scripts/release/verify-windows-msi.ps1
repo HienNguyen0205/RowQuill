@@ -33,7 +33,7 @@ try {
     $embedded = @(Get-ChildItem -LiteralPath $target -Filter ([IO.Path]::GetFileName($binary)) -File -Recurse)
     if ($embedded.Count -ne 1 -or
         (Get-FileHash -LiteralPath $embedded[0].FullName).Hash -ne (Get-FileHash -LiteralPath $binary).Hash) {
-        throw 'The MSI payload differs from the supplied Rowquill executable.'
+        throw 'The MSI payload differs from the supplied RowQuill executable.'
     }
     Write-Output 'Verified the executable embedded in the Windows MSI.'
 } finally {

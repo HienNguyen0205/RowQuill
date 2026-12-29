@@ -1,4 +1,4 @@
-# Rowquill: đặc tả xử lý 17 phát hiện từ đợt review
+# RowQuill: đặc tả xử lý 17 phát hiện từ đợt review
 
 Trạng thái: chờ duyệt. Mốc code: `6a42e4a`. Plan: `docs/superpowers/plans/2026-12-29-review-fixes.md`.
 
@@ -196,7 +196,7 @@ Người thực hiện tự quyết: tên biến cục bộ, cách chia hàm ri�
 
 ## 7. Phát hiện mới, chưa đưa vào plan
 
-Console MySQL chạy mọi câu lệnh qua prepared statement (`driver/mysql.rs`, hàm `receive`). Một báo cáo của dự án khác cho biết MySQL 8.4.11 trả lỗi 1295 cho `BEGIN` và `START TRANSACTION` theo cách này: <https://github.com/0xErwin1/dbflux/issues/701>. **[Unverified]** với Rowquill. Nếu đúng, người dùng chỉ mở được transaction MySQL bằng `SET autocommit=0`.
+Console MySQL chạy mọi câu lệnh qua prepared statement (`driver/mysql.rs`, hàm `receive`). Một báo cáo của dự án khác cho biết MySQL 8.4.11 trả lỗi 1295 cho `BEGIN` và `START TRANSACTION` theo cách này: <https://github.com/0xErwin1/dbflux/issues/701>. **[Unverified]** với RowQuill. Nếu đúng, người dùng chỉ mở được transaction MySQL bằng `SET autocommit=0`.
 
 Task 1 của plan có bước ghi nhận hành vi này trên CI. Cách sửa cần quyết định riêng, vì chạy lại bằng text protocol làm mất cơ chế chặn nhiều câu lệnh trong một lần chạy.
 

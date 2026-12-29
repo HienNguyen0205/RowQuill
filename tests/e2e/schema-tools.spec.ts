@@ -80,7 +80,7 @@ test('asks before closing the window during an export and cancels it first', asy
   const questions: string[] = [];
   page.once('dialog', dialog => { questions.push(dialog.message()); void dialog.dismiss(); });
   await close();
-  expect(questions).toEqual(['A data tool is still running. Stop it and close Rowquill?']);
+  expect(questions).toEqual(['A data tool is still running. Stop it and close RowQuill?']);
   expect(await closing()).toEqual([]);
   page.once('dialog', dialog => void dialog.accept());
   await close();

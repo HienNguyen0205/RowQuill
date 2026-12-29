@@ -1,6 +1,6 @@
-# Rowquill M5 · Signed release candidates
+# RowQuill M5 · Signed release candidates
 
-Run **Rowquill signed packages** manually from `main`. Select Windows, macOS, or both. The workflow attaches verified candidates and SHA-256 checksums to the run for release review. Regular CI uploads previews and checks that they fail the production signature gates.
+Run **RowQuill signed packages** manually from `main`. Select Windows, macOS, or both. The workflow attaches verified candidates and SHA-256 checksums to the run for release review. Regular CI uploads previews and checks that they fail the production signature gates.
 
 ## Windows
 
@@ -38,9 +38,9 @@ The job submits each signed `.app` to Apple and staples the accepted ticket. It 
 
 Use a disposable Azure Database for PostgreSQL Flexible Server with Entra authentication enabled. Provision a test database with a readable fixture, a mapped non-admin PostgreSQL role, and a tenant-specific public client registration that can request the Azure PostgreSQL delegated scope using device-code sign-in. Use an authorized test account and network path. The signing identity is provisioned separately from this PostgreSQL client.
 
-1. In an isolated Rowquill workspace, start sign-in, cancel with Esc, and retry. Complete the second sign-in directly in Microsoft's browser page.
+1. In an isolated RowQuill workspace, start sign-in, cancel with Esc, and retry. Complete the second sign-in directly in Microsoft's browser page.
 2. Save the verified connection, then run `SELECT current_user, current_database();` and a read against the fixture. Confirm an attempted write is denied by the test role. If permissions were configured incorrectly, roll back the attempted write in the disposable fixture.
-3. On Windows and macOS, opt in to remembered sign-in. Relaunch Rowquill and verify the first query succeeds. Clear the saved sign-in, relaunch, and verify a new sign-in is required. On Ubuntu, verify the session ends when the app closes.
+3. On Windows and macOS, opt in to remembered sign-in. Relaunch RowQuill and verify the first query succeeds. Clear the saved sign-in, relaunch, and verify a new sign-in is required. On Ubuntu, verify the session ends when the app closes.
 4. Record the tested commit, OS, server major version, and outcomes. Keep OAuth codes, tokens and private keys out of the test record.
 
-[Configure Entra for Azure PostgreSQL](https://learn.microsoft.com/en-us/azure/postgresql/flexible-server/security-entra-configure) · [Rowquill Entra spec](../superpowers/specs/rowquill-m5-enterprise-auth-spec.md)
+[Configure Entra for Azure PostgreSQL](https://learn.microsoft.com/en-us/azure/postgresql/flexible-server/security-entra-configure) · [RowQuill Entra spec](../superpowers/specs/rowquill-m5-enterprise-auth-spec.md)

@@ -10,7 +10,7 @@ fn git(dir: &Path, args: &[&str]) {
         .current_dir(dir)
         .args([
             "-c",
-            "user.name=Rowquill fixture",
+            "user.name=RowQuill fixture",
             "-c",
             "user.email=fixture@example.invalid",
             "-c",

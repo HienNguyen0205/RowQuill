@@ -1,4 +1,4 @@
-name: Rowquill signed packages
+name: RowQuill signed packages
 
 on:
   workflow_dispatch:
@@ -55,14 +55,14 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           allow-no-subscriptions: true
-      - name: Sign the Rowquill executable
+      - name: Sign the RowQuill executable
         uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
           signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
           files: ${{ github.workspace }}\src-tauri\target\release\rowquill.exe
-          description: Rowquill
+          description: RowQuill
           timestamp-rfc3161: https://timestamp.acs.microsoft.com
       - name: Build the MSI with the signed executable
         run: npm run tauri bundle -- --bundles msi --no-sign --no-binary-patching
@@ -80,7 +80,7 @@ jobs:
           signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
           files: ${{ steps.msi.outputs.path }}
-          description: Rowquill
+          description: RowQuill
           timestamp-rfc3161: https://timestamp.acs.microsoft.com
       - name: Verify both signatures and the MSI payload
         shell: pwsh
@@ -152,10 +152,10 @@ jobs:
           umask 077
           work="$(mktemp -d "$RUNNER_TEMP/rowquill-notary.XXXXXX")"
           trap 'rm -rf -- "$work"' EXIT
-          app="src-tauri/target/release/bundle/macos/Rowquill.app"
+          app="src-tauri/target/release/bundle/macos/RowQuill.app"
           printf '%s\n' "$NOTARY_KEY" > "$work/AuthKey.p8"
-          ditto -c -k --keepParent "$app" "$work/Rowquill.zip"
-          xcrun notarytool submit "$work/Rowquill.zip" --key "$work/AuthKey.p8" \
+          ditto -c -k --keepParent "$app" "$work/RowQuill.zip"
+          xcrun notarytool submit "$work/RowQuill.zip" --key "$work/AuthKey.p8" \
             --key-id "$KEY_ID" --issuer "$ISSUER" --wait --timeout 25m --output-format json > "$work/result.json"
           python3 - "$work/result.json" <<'PYTHON'
           import json
@@ -174,10 +174,10 @@ jobs:
         run: |
           output="$RUNNER_TEMP/rowquill-signed"
           mkdir -p "$output"
-          tar -czf "$output/Rowquill.app.tar.gz" -C src-tauri/target/release/bundle/macos Rowquill.app
-          bash tests/fixtures/desktop/smoke-installed.sh "$output/Rowquill.app.tar.gz"
+          tar -czf "$output/RowQuill.app.tar.gz" -C src-tauri/target/release/bundle/macos RowQuill.app
+          bash tests/fixtures/desktop/smoke-installed.sh "$output/RowQuill.app.tar.gz"
           cd "$output"
-          shasum -a 256 Rowquill.app.tar.gz > Rowquill.app.tar.gz.sha256
+          shasum -a 256 RowQuill.app.tar.gz > RowQuill.app.tar.gz.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rowquill-notarized-macos-${{ matrix.arch }}

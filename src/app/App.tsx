@@ -136,9 +136,9 @@ export function App() {
       if (tableWrites.current.size) { event.preventDefault(); setNotice('Wait for the table transaction to finish.'); return; }
       // This effect runs once, so the locale comes from the settings ref rather than the captured t().
       const stopDataTool = dataToolBusy.current;
-      if (stopDataTool && !window.confirm(localizeMessage('A data tool is still running. Stop it and close Rowquill?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
-      if (openTabs.current.some(item => consoles.holdsWork(item) || consoles.isToolRunning(item.id)) && !window.confirm(localizeMessage('Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
-      if (tableEdits.current.size && !window.confirm('Close Rowquill and discard unapplied table changes?')) { event.preventDefault(); return; }
+      if (stopDataTool && !window.confirm(localizeMessage('A data tool is still running. Stop it and close RowQuill?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
+      if (openTabs.current.some(item => consoles.holdsWork(item) || consoles.isToolRunning(item.id)) && !window.confirm(localizeMessage('Some consoles have a running query or an open transaction. Close RowQuill and lose uncommitted work?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
+      if (tableEdits.current.size && !window.confirm('Close RowQuill and discard unapplied table changes?')) { event.preventDefault(); return; }
       window.clearTimeout(workspaceTimer.current);
       try {
         // Only after every prompt is accepted, so declining a later one keeps the export running.
@@ -462,7 +462,7 @@ export function App() {
   }
 
   const busy = tab.result.status === 'running' || tab.result.status === 'cancelling' || !!tab.runningTool;
-  const runReason = tab.table ? 'Open a SQL console to run a statement.' : !ipc.desktopAvailable ? 'Available in the Rowquill desktop app.' : !profile ? strings.connectFirst
+  const runReason = tab.table ? 'Open a SQL console to run a statement.' : !ipc.desktopAvailable ? 'Available in the RowQuill desktop app.' : !profile ? strings.connectFirst
     : busy ? strings.runInProgress : !tab.text.trim() ? strings.statementFirst : '';
   const postgresOnly = t('This SQL tool is available for PostgreSQL connections.');
   const canInspect = ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim();
@@ -537,7 +537,7 @@ export function App() {
     return matches;
   }) : [];
 
-  if (!ready) return <div className="workspace-loading" role="status">{t('Opening Rowquill workspace…')}</div>;
+  if (!ready) return <div className="workspace-loading" role="status">{t('Opening RowQuill workspace…')}</div>;
   return <LocaleContext.Provider value={locale}>
     <WorkspaceShell activeTabId={tab.id} environment={profile?.environment} ink={inkState(tab)} actions={actions} explorerHidden={layout.explorerHidden} layout={layout} onLayout={dimensions => setLayout(current => ({ ...current, ...dimensions }))}
       onPalette={() => { if (ipc.desktopAvailable) void ipc.listHistory(undefined, undefined).then(page => setPaletteHistory(page.items)).catch(() => {}); }}
@@ -602,7 +602,7 @@ export function App() {
     {removing && <TableDialog title="Removing connection" busy onClose={() => {}}
       // Chromium closes a dialog on a repeated Escape even when cancel is prevented.
       onKeyDown={event => { if (event.key === 'Escape') event.preventDefault(); }}>
-      <div className="table-dialog-content"><p role="status" tabIndex={-1} data-autofocus>{t('Rowquill accepts input again when this finishes.')}</p></div>
+      <div className="table-dialog-content"><p role="status" tabIndex={-1} data-autofocus>{t('RowQuill accepts input again when this finishes.')}</p></div>
     </TableDialog>}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
     {details && <ObjectDetails object={details} engine={engineOf(profiles.find(item => item.id === details.connectionId))} close={() => setDetails(undefined)} follow={setDetails} onDebug={ipc.desktopAvailable ? openDebugger : undefined} />}

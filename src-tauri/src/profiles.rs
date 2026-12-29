@@ -376,7 +376,7 @@ impl Profiles {
         }
         let renewed = entra::refresh(config, &refresh).await;
         let mut database = self.connection.lock().map_err(|_| local_error())?;
-        // Coordinate with profile updates in other Rowquill instances before rotating a credential.
+        // Coordinate with profile updates in other RowQuill instances before rotating a credential.
         let transaction = database
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage::sqlite_error)?;

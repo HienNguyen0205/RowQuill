@@ -21,7 +21,7 @@ case "$(uname -s)" in
   Darwin)
     mkdir "$root/Applications"
     tar -xzf "$bundle" -C "$root/Applications"
-    app="$root/Applications/Rowquill.app"
+    app="$root/Applications/RowQuill.app"
     identity="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")"
     [[ "$identity" == "com.rowquill.desktop" ]]
     executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
@@ -54,13 +54,13 @@ PYTHON
     ;;
   Linux)
     sudo apt-get install -y "$bundle"
-    dpkg-query -W -f='${Status}\n' rowquill | grep -Fx 'install ok installed'
+    dpkg-query -W -f='${Status}\n' row-quill | grep -Fx 'install ok installed'
     binary=/usr/bin/rowquill
     key_new=ctrl+t
     key_explorer=ctrl+b
     send_key() {
       local windows
-      windows="$(timeout 15s xdotool search --sync --onlyvisible --pid "$pid" --name '^Rowquill$')"
+      windows="$(timeout 15s xdotool search --sync --onlyvisible --pid "$pid" --name '^RowQuill$')"
       xdotool windowfocus --sync "${windows%%$'\n'*}" key --clearmodifiers "$1"
     }
     ;;
@@ -105,4 +105,4 @@ start_app
 sleep 2
 send_key "$key_new"
 expect_workspace '3:1'
-echo 'Installed Rowquill opened, processed native shortcuts and restored its workspace after restart.'
+echo 'Installed RowQuill opened, processed native shortcuts and restored its workspace after restart.'

@@ -4,7 +4,7 @@ import { viErrors, viMessages, viPatterns, viStrings } from './locales/vi-VN';
 export const strings = {
   findObject: 'Find database object',
   history: 'Open query history',
-  brand: 'Rowquill', connections: 'Connections', editor: 'SQL editor',
+  brand: 'RowQuill', connections: 'Connections', editor: 'SQL editor',
   results: 'Query results', palette: 'Command palette', search: 'Search commands',
   noCommands: 'No matching commands', run: 'Run statement', stop: 'Cancel query',
   newConsole: 'New console', newConnection: 'New connection', openFile: 'Open SQL file',
@@ -23,7 +23,7 @@ export const strings = {
   gitWorkspace: 'Git workspace',
   serverActivity: 'Sessions and locks',
   crossSource: 'Cross-source query',
-  help: 'Rowquill help', changeLanguage: 'Change interface language',
+  help: 'RowQuill help', changeLanguage: 'Change interface language',
 } as const;
 
 export type StringKey = keyof typeof strings;

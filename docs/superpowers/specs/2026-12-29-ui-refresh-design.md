@@ -1,4 +1,4 @@
-# Rowquill: đặc tả làm mới giao diện "Dòng mực"
+# RowQuill: đặc tả làm mới giao diện "Dòng mực"
 
 Trạng thái: hướng A "Dòng mực" và logo "Lông hàng" đã duyệt ngày 2026-12-29; đã triển khai trên nhánh `ui-refresh`. Kết quả xác minh nằm trong [checklist release](../../release/v1-checklist.md). Mốc code nền: `95d651f`. Plan: `docs/superpowers/plans/2026-12-29-ui-refresh.md`.
 
@@ -10,7 +10,7 @@ Nhãn chứng cứ:
 
 ## 1. Mục đích
 
-Rowquill cần hiện đại, mượt, đẹp và có nét riêng. Hiện trạng thiếu cả bốn điểm này:
+RowQuill cần hiện đại, mượt, đẹp và có nét riêng. Hiện trạng thiếu cả bốn điểm này:
 
 - Logo là icon `Feather` có sẵn của Lucide. `icon.ico` chỉ chứa một ảnh 64 px.
 - Chuyển động duy nhất là vòng xoay chờ.
