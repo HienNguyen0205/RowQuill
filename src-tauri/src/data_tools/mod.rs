@@ -272,7 +272,7 @@ async fn scan<T: Sink>(
                                 match row.get_ref(index).map_err(sqlite::query_error)? {
                                     ValueRef::Null => return Ok(Cell::from(None)),
                                     ValueRef::Integer(value) => (value.to_string(), "integer"),
-                                    ValueRef::Real(value) => (value.to_string(), "real"),
+                                    ValueRef::Real(value) => (format!("{value:?}"), "real"),
                                     ValueRef::Text(bytes) => match std::str::from_utf8(bytes) {
                                         Ok(value) => (value.to_owned(), "text"),
                                         Err(_) => (hex(bytes), "invalid UTF-8"),

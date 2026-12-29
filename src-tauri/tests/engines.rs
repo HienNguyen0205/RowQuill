@@ -1047,3 +1047,25 @@ async fn sqlite_uses_existing_files_and_supports_catalog_query_preview_and_inter
         "{write:?}; persisted rows {count}"
     );
 }
+
+#[tokio::test]
+async fn sqlite_real_values_keep_their_type() {
+    let local = tempfile::tempdir().unwrap();
+    let file = local.path().join("real.sqlite");
+    rusqlite::Connection::open(&file).unwrap();
+    let sqlite: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "SQLite", "database": "real.sqlite",
+        "sqlitePath": file, "environment": "local", "saveHistory": false
+    }))
+    .unwrap();
+    let sessions = Arc::new(Sessions::default());
+    let console = sessions.open("test", &sqlite, None).await.unwrap();
+    assert_eq!(
+        query(&sessions, &console, "SELECT 1.0, 1e300, 0.1").await,
+        vec![vec![
+            Some("1.0".into()),
+            Some("1e300".into()),
+            Some("0.1".into())
+        ]]
+    );
+}

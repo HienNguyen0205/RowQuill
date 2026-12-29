@@ -324,7 +324,7 @@ fn cells(row: &Row<'_>, count: usize) -> Vec<Option<String>> {
             Some(match row.get_ref(index).ok()? {
                 ValueRef::Null => return None,
                 ValueRef::Integer(value) => value.to_string(),
-                ValueRef::Real(value) => value.to_string(),
+                ValueRef::Real(value) => format!("{value:?}"),
                 ValueRef::Text(bytes) => std::str::from_utf8(bytes)
                     .map(str::to_owned)
                     .unwrap_or_else(|_| hex_bytes(bytes)),
