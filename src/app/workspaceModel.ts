@@ -1,4 +1,17 @@
-import type { SessionStatus, WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/contracts';
+import type { ResultState } from '../features/results/results';
+import type { ExplainPlan, SessionStatus, WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/contracts';
+
+export interface ConsoleTab extends WorkspaceDraft {
+  result: ResultState;
+  resultId?: string;
+  resultSource?: string;
+  issue?: { offset: number; message: string };
+  preview?: boolean;
+  restored?: boolean;
+  status?: SessionStatus;
+  plan?: ExplainPlan;
+  runningTool?: boolean;
+}
 
 export const defaultLayout: WorkspaceLayout = { explorerWidth: 260, resultsHeight: 265, explorerHidden: false, theme: 'dark', density: 'normal' };
 

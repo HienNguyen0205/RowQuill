@@ -21,35 +21,22 @@ import { DataTools, type DataMode } from '../features/schema/DataTools';
 import { SchemaTools, type SchemaMode } from '../features/schema/SchemaTools';
 import { TableTab } from '../features/table/TableTab';
 import { TableDialog } from '../features/table/EditDiff';
-import { emptyResult, updateResult, type ResultState } from '../features/results/results';
+import { emptyResult } from '../features/results/results';
 import * as ipc from '../ipc/client';
-import { errorMessage, type AppError, type Bookmark, type ConnectionProfile, type CredentialStorage, type ExplainMode, type ExplainPlan, type GitSelection, type HistoryItem, type ObjectRef, type ProductivitySettings, type QueryEvent, type QueryMode, type SessionStatus, type SqlDiagnostic, type SqlEdit, type SqlFile, type StatementSpan, type TextSelection, type TransactionAction, type WorkspaceDraft, type WorkspaceSnapshot } from '../ipc/contracts';
+import { errorMessage, type Bookmark, type ConnectionProfile, type CredentialStorage, type ExplainMode, type GitSelection, type HistoryItem, type ObjectRef, type ProductivitySettings, type SqlDiagnostic, type SqlEdit, type SqlFile, type StatementSpan, type TextSelection, type WorkspaceSnapshot } from '../ipc/contracts';
 import { ActionRegistry, isMac, shortcutLabel } from './actions';
 import { HelpPanel } from './HelpPanel';
 import { KeymapSettings } from './KeymapSettings';
 import { SplitWorkspace } from './SplitWorkspace';
 import { WorkspaceShell } from './Shell';
 import { LocaleContext, localizeMessage, localizedStrings, type Locale } from './strings';
-import { defaultLayout, draftOf, holdsWork, normalizeLayout, sameWorkspace, workspaceWriter } from './workspaceModel';
+import { useConsoleSessions } from './useConsoleSessions';
+import { defaultLayout, draftOf, normalizeLayout, sameWorkspace, workspaceWriter, type ConsoleTab } from './workspaceModel';
 
 const SqlEditor = lazy(() => import('../features/editor/SqlEditor'));
 const example = 'SELECT 1 AS ready;';
 const origin: TextSelection = { anchorUtf16: 0, focusUtf16: 0 };
 const emptySettings: ProductivitySettings = { snippets: [], bookmarks: [], keymap: {} };
-
-interface ConsoleTab extends WorkspaceDraft {
-  result: ResultState;
-  resultId?: string;
-  resultSource?: string;
-  issue?: { offset: number; message: string };
-  preview?: boolean;
-  restored?: boolean;
-  status?: SessionStatus;
-  plan?: ExplainPlan;
-  runningTool?: boolean;
-}
-
-interface ActiveRun { id: string; started: boolean; cancelled: boolean; closed?: boolean }
 
 function newTab(title: string, connectionId = '', text = ''): ConsoleTab {
   const imported = importSqlText(text);
@@ -91,15 +78,11 @@ export function App() {
   const [paletteHistory, setPaletteHistory] = useState<HistoryItem[]>([]);
   const [highlight, setHighlight] = useState<{ tabId: string; span: StatementSpan }>();
   const tabCounter = useRef(1);
-  const sessions = useRef(new Map<string, string>());
-  const runs = useRef(new Map<string, ActiveRun>());
-  const acknowledgements = useRef(new Map<string, number>());
   const latestSnapshot = useRef<WorkspaceSnapshot | undefined>(undefined);
   const workspaceTimer = useRef<number | undefined>(undefined);
   const canPersist = useRef(true);
   const tableEdits = useRef(new Set<string>());
   const tableWrites = useRef(new Set<string>());
-  const sessionTools = useRef(new Set<string>());
   const writeWorkspace = useRef(workspaceWriter(ipc.saveWorkspace));
   const currentSettings = useRef(emptySettings);
   const writeSettings = useRef(workspaceWriter(ipc.saveProductivitySettings));
@@ -113,6 +96,7 @@ export function App() {
   const locale = settings.locale ?? 'en-US';
   const strings = localizedStrings(locale);
   const t = (message: string) => localizeMessage(message, locale);
+  const consoles = useConsoleSessions({ profiles, changeTab, notify: setNotice, t });
   const setExplorerHidden = (update: (current: boolean) => boolean) => setLayout(current => ({ ...current, explorerHidden: update(current.explorerHidden) }));
   const toggleTheme = () => setLayout(current => ({ ...current, theme: current.theme === 'dark' ? 'light' : 'dark' }));
 
@@ -135,11 +119,11 @@ export function App() {
     }).catch(error => { if (active) { canPersist.current = false; setNotice(errorMessage(error)); } })
       .finally(() => { if (active) setReady(true); });
     const listener = ipc.onWindowClose(async event => {
-      if (tableWrites.current.size || sessionTools.current.size) { event.preventDefault(); setNotice('Wait for active transactions or SQL tools to finish before closing.'); return; }
+      if (tableWrites.current.size || consoles.toolsRunning()) { event.preventDefault(); setNotice('Wait for active transactions or SQL tools to finish before closing.'); return; }
       // This effect runs once, so the locale comes from the settings ref rather than the captured t().
       const stopDataTool = dataToolBusy.current;
       if (stopDataTool && !window.confirm(localizeMessage('A data tool is still running. Stop it and close Rowquill?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
-      if (openTabs.current.some(tabHoldsWork) && !window.confirm(localizeMessage('Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
+      if (openTabs.current.some(consoles.holdsWork) && !window.confirm(localizeMessage('Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
       if (tableEdits.current.size && !window.confirm('Close Rowquill and discard unapplied table changes?')) { event.preventDefault(); return; }
       window.clearTimeout(workspaceTimer.current);
       try {
@@ -176,16 +160,7 @@ export function App() {
     workspaceTimer.current = window.setTimeout(() => void writeWorkspace.current(snapshot).catch(error => setNotice(errorMessage(error))), 350);
   }, [ready, tab.id, tabs, layout]);
 
-  useLayoutEffect(() => {
-    for (const item of tabs) {
-      if (!item.resultId || item.result.batchSeq === undefined) continue;
-      const last = acknowledgements.current.get(item.resultId) ?? -1;
-      for (let batch = last + 1; batch <= item.result.batchSeq; batch++) {
-        void ipc.ackRows(item.resultId, batch).catch(error => setNotice(errorMessage(error)));
-      }
-      acknowledgements.current.set(item.resultId, item.result.batchSeq);
-    }
-  }, [tabs]);
+  useLayoutEffect(() => { consoles.acknowledge(tabs); }, [tabs]);
 
   useEffect(() => {
     if (!ipc.desktopAvailable) return;
@@ -207,22 +182,6 @@ export function App() {
   function changeTab(id: string, update: (current: ConsoleTab) => ConsoleTab) {
     setTabs(list => list.map(current => current.id === id ? update(current) : current));
   }
-
-  useEffect(() => {
-    if (!ipc.desktopAvailable) return;
-    let active = true;
-    const timer = window.setInterval(() => {
-      for (const [tabId, sessionId] of sessions.current) {
-        if (runs.current.has(tabId) || sessionTools.current.has(tabId)) continue;
-        void ipc.sessionAlive(sessionId).then(alive => {
-          if (!active || alive || sessions.current.get(tabId) !== sessionId || runs.current.has(tabId) || sessionTools.current.has(tabId)) return;
-          sessions.current.delete(tabId);
-          changeTab(tabId, item => ({ ...item, status: 'disconnected' }));
-        }).catch(() => {});
-      }
-    }, 4000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, []);
 
   function updateSettings(update: (previous: ProductivitySettings) => ProductivitySettings) {
     const next = update(currentSettings.current);
@@ -255,33 +214,18 @@ export function App() {
     document.querySelector<HTMLElement>('.sql-workspace:not([hidden]) .editor-panel')?.focus();
   }, [debuggerPanel]);
 
-  function forgetSession(id: string) {
-    const current = sessions.current.get(id);
-    sessions.current.delete(id);
-    if (current) void ipc.closeSession(current).catch(error => setNotice(errorMessage(error)));
-    changeTab(id, item => ({ ...item, status: undefined }));
-  }
-
-  function tabHoldsWork(item: ConsoleTab) {
-    return holdsWork(item.status, sessions.current.has(item.id), runs.current.has(item.id));
-  }
-
   function closeTab(closing: ConsoleTab) {
-    if (sessionTools.current.has(closing.id)) { setNotice('Wait for the console tool to finish.'); return; }
+    if (consoles.isToolRunning(closing.id)) { setNotice('Wait for the console tool to finish.'); return; }
     if (tableWrites.current.has(closing.id)) { setNotice('Wait for the table transaction to finish.'); return; }
-    if (tabHoldsWork(closing) && !window.confirm(t('This console has a running query or an open transaction. Close it and lose uncommitted work?'))) return;
+    if (consoles.holdsWork(closing) && !window.confirm(t('This console has a running query or an open transaction. Close it and lose uncommitted work?'))) return;
     if (tableEdits.current.has(closing.id) && !window.confirm(`Close ${closing.title} and discard unapplied table changes?`)) return;
     if (closing.text !== closing.savedText && !window.confirm(`Close ${closing.title} and discard unsaved changes?`)) return;
     markTableDirty(closing.id, false);
     if (settings.splitTabId === closing.id || settings.bookmarks.some(mark => mark.tabId === closing.id)) {
       updateSettings(current => ({ ...current, splitTabId: current.splitTabId === closing.id ? null : current.splitTabId, bookmarks: current.bookmarks.filter(mark => mark.tabId !== closing.id) }));
     }
-    const run = runs.current.get(closing.id);
-    if (run) run.closed = true;
-    runs.current.delete(closing.id);
-    if (closing.resultId) acknowledgements.current.delete(closing.resultId);
     if (ipc.desktopAvailable) void ipc.releaseResult(closing.id).catch(error => setNotice(errorMessage(error)));
-    forgetSession(closing.id);
+    consoles.close(closing.id);
     const next = tabs.filter(item => item.id !== closing.id);
     if (!next.length) next.push(newTab(`Console ${++tabCounter.current}`, closing.connectionId));
     if (tab.id === closing.id) setActiveId(next[Math.min(tabs.indexOf(closing), next.length - 1)].id);
@@ -289,126 +233,10 @@ export function App() {
   }
 
   function assignConnection(connectionId: string) {
-    if (connectionId === tab.connectionId || tab.preview || tab.table || runs.current.has(tab.id) || sessionTools.current.has(tab.id)) return;
-    if (tabHoldsWork(tab) && !window.confirm(t('Changing the connection closes this session. Lose uncommitted work?'))) return;
-    forgetSession(tab.id);
-    if (tab.resultId) acknowledgements.current.delete(tab.resultId);
+    if (connectionId === tab.connectionId || tab.preview || tab.table || consoles.isBusy(tab.id)) return;
+    if (consoles.holdsWork(tab) && !window.confirm(t('Changing the connection closes this session. Lose uncommitted work?'))) return;
+    consoles.close(tab.id);
     changeTab(tab.id, item => ({ ...item, connectionId, result: emptyResult, resultId: undefined, resultSource: undefined, issue: undefined, plan: undefined }));
-  }
-
-  async function runStatement(requested = tab, mode: QueryMode = 'statement') {
-    const profile = profiles.find(item => item.id === requested.connectionId);
-    if (!ipc.desktopAvailable || !profile || requested.table || !requested.text.trim() || runs.current.has(requested.id) || sessionTools.current.has(requested.id)) return;
-    const context: ActiveRun = { id: crypto.randomUUID(), started: false, cancelled: false };
-    const snapshot = { ...requested };
-    const source = `${profile.label} / ${profile.database}`;
-    if (snapshot.resultId) acknowledgements.current.delete(snapshot.resultId);
-    runs.current.set(snapshot.id, context);
-    changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, resultId: context.id, resultSource: source, issue: undefined, plan: undefined }));
-
-    function handle(event: QueryEvent, span: StatementSpan) {
-      if (event.runId !== context.id || runs.current.get(snapshot.id) !== context) return;
-      if (event.type === 'finished') {
-        runs.current.delete(snapshot.id);
-        if (event.sessionClosed) sessions.current.delete(snapshot.id);
-      }
-      changeTab(snapshot.id, item => {
-        if (item.resultId !== event.runId) return item;
-        const result = updateResult(item.result, event);
-        const offset = event.type === 'finished' ? event.error?.sqlPosition : undefined;
-        return { ...item, result, status: event.type === 'finished' ? event.sessionStatus ?? (event.sessionClosed ? 'disconnected' : 'idle') : item.status, issue: offset !== undefined && snapshot.text === item.text
-          ? { offset: span.startUtf16 + offset, message: result.error!.message } : item.issue };
-      });
-    }
-
-    function abandoned() { return runs.current.get(snapshot.id) !== context || context.cancelled; }
-    try {
-      const span = mode === 'script' ? { startUtf16: 0, endUtf16: snapshot.text.length } : await ipc.resolveStatement(snapshot.text, snapshot.selection, engineOf(profile));
-      if (abandoned()) return;
-      let session = sessions.current.get(snapshot.id);
-      if (!session) {
-        session = await ipc.openSession(profile.id, snapshot.preview);
-        if (abandoned()) { await ipc.closeSession(session); return; }
-        sessions.current.set(snapshot.id, session);
-      }
-      context.started = true;
-      await ipc.startQuery(session, context.id, snapshot.id, snapshot.text.slice(span.startUtf16, span.endUtf16), event => handle(event, span), mode);
-      if (context.closed) { await ipc.releaseResult(snapshot.id); return; }
-      if (context.cancelled && runs.current.get(snapshot.id) === context) await ipc.cancelQuery(context.id);
-    } catch (error) {
-      if (runs.current.get(snapshot.id) !== context) return;
-      runs.current.delete(snapshot.id);
-      const issue: AppError = error && typeof error === 'object' && 'code' in error ? error as AppError : { code: 'query', message: errorMessage(error), retryable: true };
-      if (issue.code === 'session_closed') sessions.current.delete(snapshot.id);
-      changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'failed', error: issue } }));
-    } finally {
-      if (context.cancelled && !context.started && runs.current.get(snapshot.id) === context) {
-        runs.current.delete(snapshot.id);
-        changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'cancelled' } }));
-      }
-    }
-  }
-
-  async function consoleTool(requested: ConsoleTab, useSession: (sessionId: string) => Promise<void>, openIfMissing = true) {
-    if (!requested.connectionId || runs.current.has(requested.id) || sessionTools.current.has(requested.id)) return;
-    sessionTools.current.add(requested.id);
-    changeTab(requested.id, item => ({ ...item, runningTool: true }));
-    setNotice('');
-    try {
-      let sessionId = sessions.current.get(requested.id);
-      if (!sessionId) {
-        if (!openIfMissing) { setNotice(t('This transaction session is no longer available.')); return; }
-        sessionId = await ipc.openSession(requested.connectionId, requested.preview);
-        sessions.current.set(requested.id, sessionId);
-      }
-      await useSession(sessionId);
-    } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && ['session_closed', 'explain_timeout', 'explain_connection'].includes(String(error.code))) {
-        forgetSession(requested.id);
-        changeTab(requested.id, item => ({ ...item, status: 'disconnected' }));
-      }
-      setNotice(errorMessage(error));
-    } finally {
-      sessionTools.current.delete(requested.id);
-      changeTab(requested.id, item => ({ ...item, runningTool: false }));
-    }
-  }
-
-  async function transaction(action: TransactionAction) {
-    const requested = tab;
-    if (action !== 'begin' && !sessions.current.has(requested.id)) { setNotice(t('This transaction session is no longer available.')); return; }
-    let confirmed = false;
-    if (action === 'commit' && requested.status === 'unknown') {
-      if (!window.confirm(t('The transaction state could not be verified. Send COMMIT to PostgreSQL?'))) return;
-      confirmed = true;
-    }
-    await consoleTool(requested, async sessionId => {
-      let outcome;
-      try { outcome = await ipc.transactionAction(sessionId, action, confirmed); }
-      catch (error) {
-        if (action !== 'commit' || !(error && typeof error === 'object' && 'code' in error && error.code === 'transaction_unknown')) throw error;
-        changeTab(requested.id, item => ({ ...item, status: 'unknown' }));
-        if (!window.confirm(t('The transaction state could not be verified. Send COMMIT to PostgreSQL?'))) return;
-        outcome = await ipc.transactionAction(sessionId, action, true);
-      }
-      if (outcome.sessionClosed) sessions.current.delete(requested.id);
-      changeTab(requested.id, item => ({ ...item, status: outcome.status }));
-      if (outcome.error) setNotice(errorMessage(outcome.error));
-    }, action === 'begin');
-  }
-
-  function executeExplain(requested: ConsoleTab, sql: string, mode: ExplainMode, confirmed = false) {
-    void consoleTool(requested, async sessionId => {
-      try {
-        const plan = await ipc.explainQuery(sessionId, sql, mode, confirmed);
-        changeTab(requested.id, item => ({ ...item, plan, status: plan.sessionStatus }));
-      } catch (error) {
-        const status = await ipc.transactionStatus(sessionId).catch(() => 'unknown' as const);
-        if (status === 'disconnected') sessions.current.delete(requested.id);
-        changeTab(requested.id, item => ({ ...item, status }));
-        throw error;
-      }
-    });
   }
 
   async function prepareExplain(mode: ExplainMode) {
@@ -417,7 +245,7 @@ export function App() {
       const span = await ipc.resolveStatement(requested.text, requested.selection);
       const sql = requested.text.slice(span.startUtf16, span.endUtf16);
       if (mode === 'analyze') setExplainConfirm({ tab: requested, sql });
-      else executeExplain(requested, sql, mode);
+      else consoles.explain(requested, sql, mode);
     } catch (error) { setNotice(errorMessage(error)); }
   }
 
@@ -427,7 +255,7 @@ export function App() {
       const next = { ...newTab(object.name, object.connectionId, sql), preview: true };
       setTabs(items => [...items, next]);
       setActiveId(next.id);
-      await runStatement(next);
+      await consoles.run(next);
     } catch (error) { setNotice(errorMessage(error)); }
   }
 
@@ -511,14 +339,6 @@ export function App() {
     setDirtyTables([...tableEdits.current]);
   }
 
-  function cancelStatement() {
-    const context = runs.current.get(tab.id);
-    if (!context || context.cancelled) return;
-    context.cancelled = true;
-    changeTab(tab.id, item => ({ ...item, result: { ...item.result, status: 'cancelling' } }));
-    if (context.started) void ipc.cancelQuery(context.id).catch(error => setNotice(errorMessage(error)));
-  }
-
   async function openFile() {
     try { const file = await ipc.openSqlFile(); if (file) createConsole(tab.connectionId, file.name, file.text, file.path); }
     catch (error) { setNotice(errorMessage(error)); }
@@ -545,7 +365,7 @@ export function App() {
   async function saveConnection(connection: ConnectionProfile, credential: Parameters<typeof ipc.saveProfile>[1], sshCredential?: Parameters<typeof ipc.saveProfile>[2], entraReceipt?: string) {
     const previous = form?.profile;
     const reconnect = previous && (connectionRequiresReconnect(previous, connection) || credential.kind !== 'keep' || (sshCredential && sshCredential.kind !== 'keep') || !!entraReceipt);
-    if (reconnect && tabs.some(item => item.connectionId === connection.id && (runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id)))) {
+    if (reconnect && tabs.some(item => item.connectionId === connection.id && (consoles.isBusy(item.id) || tableWrites.current.has(item.id)))) {
       throw new Error('Wait for queries on this connection to finish before changing its connection settings.');
     }
     if (reconnect && tabs.some(item => item.connectionId === connection.id && tableEdits.current.has(item.id))) {
@@ -555,24 +375,20 @@ export function App() {
     const saved = await ipc.saveProfile(connection, credential, sshCredential, entraReceipt);
     if (previous) setCatalogEpoch(epoch => epoch + 1);
     if (reconnect) {
-      tabs.filter(item => item.connectionId === saved.id).forEach(item => forgetSession(item.id));
+      tabs.filter(item => item.connectionId === saved.id).forEach(item => consoles.forgetSession(item.id));
       setTableRevisions(current => ({ ...current, [saved.id]: (current[saved.id] ?? 0) + 1 }));
     }
     setProfiles(current => [...current.filter(item => item.id !== saved.id), saved].sort((a, b) => a.label.localeCompare(b.label)));
     setForm(null);
     if (!form?.profile) {
-      if (runs.current.has(tab.id)) createConsole(saved.id);
+      if (consoles.isQuerying(tab.id)) createConsole(saved.id);
       else if (tab.preview || tab.table) createConsole(saved.id);
       else assignConnection(saved.id);
     }
   }
 
   async function requireClosedTransactions(connectionId: string) {
-    const active = tabs.filter(item => item.connectionId === connectionId).flatMap(item => {
-      const session = sessions.current.get(item.id);
-      return session ? [session] : [];
-    });
-    const statuses = await Promise.all(active.map(ipc.transactionStatus));
+    const statuses = await consoles.liveStatuses(tabs.filter(item => item.connectionId === connectionId).map(item => item.id));
     const open = statuses.some(status => status === 'inTransaction' || status === 'failedTransaction');
     if (open || statuses.includes('unknown') && !window.confirm(t('The transaction state could not be verified. Continue and lose uncommitted work?'))) {
       throw new Error(t('Commit or roll back open transactions before changing this connection.'));
@@ -580,12 +396,12 @@ export function App() {
   }
 
   async function forgetEnterpriseSignIn(connectionId: string) {
-    if (tabs.some(item => item.connectionId === connectionId && (runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id)))) {
+    if (tabs.some(item => item.connectionId === connectionId && (consoles.isBusy(item.id) || tableWrites.current.has(item.id)))) {
       throw new Error('Wait for queries on this connection to finish before clearing its sign-in.');
     }
     await requireClosedTransactions(connectionId);
     await ipc.forgetEntraSignIn(connectionId);
-    tabs.filter(item => item.connectionId === connectionId).forEach(item => forgetSession(item.id));
+    tabs.filter(item => item.connectionId === connectionId).forEach(item => consoles.forgetSession(item.id));
     setCatalogEpoch(epoch => epoch + 1);
   }
 
@@ -597,7 +413,7 @@ export function App() {
 
   async function removeIdleConnection(connectionId: string) {
     const affected = tabs.filter(item => item.connectionId === connectionId);
-    if (affected.some(item => runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id))) {
+    if (affected.some(item => consoles.isBusy(item.id) || tableWrites.current.has(item.id))) {
       throw new Error(t('Wait for queries on this connection to finish before removing it.'));
     }
     if (affected.some(item => tableEdits.current.has(item.id))) {
@@ -609,7 +425,7 @@ export function App() {
     const latest = openTabs.current;
     const connected = latest.filter(item => item.connectionId === connectionId);
     const closed = new Set(connected.filter(item => item.table || item.preview).map(item => item.id));
-    connected.forEach(item => forgetSession(item.id));
+    connected.forEach(item => consoles.forgetSession(item.id));
     for (const id of closed) void ipc.releaseResult(id).catch(error => setNotice(errorMessage(error)));
     const next = latest.filter(item => !closed.has(item.id)).map(item =>
       item.connectionId === connectionId ? { ...item, connectionId: '', status: undefined } : item);
@@ -634,11 +450,11 @@ export function App() {
   const diagnostics = inspected?.request.tabId === tab.id && inspected.request.text === tab.text
     && inspected.request.connectionId === profile?.id && inspected.request.engine === engine ? inspected.issues : undefined;
   const actions = new ActionRegistry(settings.keymap);
-  actions.register({ id: 'run', labelKey: 'run', shortcut: 'Mod+Enter', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void runStatement() });
-  actions.register({ id: 'run-script', labelKey: 'runScript', shortcut: 'Mod+Shift+Enter', isEnabled: () => postgresTools && !runReason && !tab.preview, disabledReason: () => !postgresTools ? postgresOnly : runReason || 'Open a regular SQL console to run a script.', run: () => void runStatement(tab, 'script') });
+  actions.register({ id: 'run', labelKey: 'run', shortcut: 'Mod+Enter', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void consoles.run(tab) });
+  actions.register({ id: 'run-script', labelKey: 'runScript', shortcut: 'Mod+Shift+Enter', isEnabled: () => postgresTools && !runReason && !tab.preview, disabledReason: () => !postgresTools ? postgresOnly : runReason || 'Open a regular SQL console to run a script.', run: () => void consoles.run(tab, 'script') });
   actions.register({ id: 'explain', labelKey: 'explain', isEnabled: () => postgresTools && !runReason, disabledReason: () => !postgresTools ? postgresOnly : runReason, run: () => void prepareExplain('plan') });
   actions.register({ id: 'analyze', labelKey: 'analyze', isEnabled: () => postgresTools && !runReason && !tab.preview, disabledReason: () => !postgresTools ? postgresOnly : runReason, run: () => void prepareExplain('analyze') });
-  actions.register({ id: 'stop', labelKey: 'stop', shortcut: 'Mod+Shift+F2', isEnabled: () => tab.result.status === 'running', disabledReason: () => strings.noRun, run: cancelStatement });
+  actions.register({ id: 'stop', labelKey: 'stop', shortcut: 'Mod+Shift+F2', isEnabled: () => tab.result.status === 'running', disabledReason: () => strings.noRun, run: () => consoles.cancel(tab.id) });
   actions.register({ id: 'console', labelKey: 'newConsole', shortcut: 'Mod+T', isEnabled: () => true, run: () => createConsole() });
   actions.register({ id: 'connection', labelKey: 'newConnection', shortcut: 'Mod+Shift+N', isEnabled: () => ipc.desktopAvailable, run: () => setForm({ profile: null }) });
   actions.register({ id: 'open', labelKey: 'openFile', shortcut: 'Mod+O', isEnabled: () => ipc.desktopAvailable, run: () => void openFile() });
@@ -717,11 +533,11 @@ export function App() {
         <button type="button" role="tab" tabIndex={item.id === tab.id ? 0 : -1} aria-selected={item.id === tab.id} id={`tab-${item.id}`} onClick={() => setActiveId(item.id)} title={item.path || item.title}>{item.table ? <Table2 size={15} /> : <FileCode2 size={15} />}<span>{item.title}</span>{(item.text !== item.savedText || dirtyTables.includes(item.id)) && <span className="dirty-dot" aria-label="Unsaved changes" />}{item.restored && <Clock3 className="restored-tab" size={12} aria-label="Restored tab" />}</button>
         <button className="icon-button close-tab" aria-label={`Close ${item.title}`} title={`Close ${item.title}`} onClick={() => closeTab(item)}><X size={13} /></button>
       </div>)}</div><button className="icon-button add-tab" aria-label={strings.newConsole} title={`${strings.newConsole} (${shortcut('console')})`} onClick={() => createConsole()}><Plus size={16} /></button></div>}
-      toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (${shortcut('run')})`} disabled={!!runReason} onClick={() => void runStatement()}><Play size={14} fill="currentColor" />{t('Run')} <kbd>{shortcut('run')}</kbd></button><button className="icon-button stop-button" aria-label={strings.stop} title={`${strings.stop} (${shortcut('stop')})`} disabled={tab.result.status !== 'running'} onClick={cancelStatement}><Square size={14} /></button>
+      toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (${shortcut('run')})`} disabled={!!runReason} onClick={() => void consoles.run(tab)}><Play size={14} fill="currentColor" />{t('Run')} <kbd>{shortcut('run')}</kbd></button><button className="icon-button stop-button" aria-label={strings.stop} title={`${strings.stop} (${shortcut('stop')})`} disabled={tab.result.status !== 'running'} onClick={() => consoles.cancel(tab.id)}><Square size={14} /></button>
         <div className="run-divider" /><Database size={15} className="toolbar-db" /><select className="profile-select" aria-label={t('Console connection')} value={tab.connectionId} disabled={busy || !profiles.length || tab.preview} onChange={event => assignConnection(event.target.value)}><option value="">{t('Select connection')}</option>{profiles.map(item => <option key={item.id} value={item.id}>{item.label} / {item.database}</option>)}</select>{tab.preview && <span className="preview-label">{t('Read-only preview')}</span>}
-        {postgresTools && !tab.preview && <TransactionControls status={tab.status ?? 'disconnected'} hasSession={sessions.current.has(tab.id)} disabled={!profile || busy} onAction={action => void transaction(action)} />}
+        {postgresTools && !tab.preview && <TransactionControls status={tab.status ?? 'disconnected'} hasSession={consoles.hasSession(tab.id)} disabled={!profile || busy} onAction={action => void consoles.transaction(tab, action)} />}
         <details className="sql-tools-menu"><summary>{t('SQL tools')}</summary><div className="sql-tools-popover">
-          {postgresTools && <><button disabled={!!runReason || tab.preview} onClick={() => void runStatement(tab, 'script')}>{t('Run entire script')} <kbd>{shortcut('run-script')}</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>{t('Explain')}</button><button disabled={!!runReason || tab.preview} onClick={() => void prepareExplain('analyze')}>{t('Explain analyze…')}</button></>}
+          {postgresTools && <><button disabled={!!runReason || tab.preview} onClick={() => void consoles.run(tab, 'script')}>{t('Run entire script')} <kbd>{shortcut('run-script')}</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>{t('Explain')}</button><button disabled={!!runReason || tab.preview} onClick={() => void prepareExplain('analyze')}>{t('Explain analyze…')}</button></>}
           <button disabled={!canInspect} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); openIde('inspect'); }}>{strings.inspectSql} <kbd>{(settings.keymap['inspect-sql'] ?? 'Alt+Enter').replaceAll('+', ' ')}</kbd></button>
           {postgresTools && <button disabled={!canInspect} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); openIde('rename'); }}>{strings.renameSql} <kbd>{shortcut('rename-sql')}</kbd></button>}
         </div></details><div className="run-spacer" />
@@ -740,7 +556,7 @@ export function App() {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
       }}><TableTab object={item.table!} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} locked={profiles.find(value => value.id === item.connectionId)?.gridReadOnly}
         onDirty={dirty => markTableDirty(item.id, dirty)} onApplying={pending => { if (pending) tableWrites.current.add(item.id); else tableWrites.current.delete(item.id); }} /></div>)}
-      status={<><span><span className={`connection-dot ${sessions.current.has(tab.id) ? 'local' : 'unassigned'}`} />{t((tab.status === 'unknown' || tab.status === 'idle') && engine === 'mysql' && sessions.current.has(tab.id) ? 'Console session open' : tab.status ? sessionLabels[tab.status] : sessions.current.has(tab.id) ? sessionLabels.idle : 'No active session')}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>{profile ? engineNames[engine] : 'SQL'} <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> {t('Switch panel')}</span></>}
+      status={<><span><span className={`connection-dot ${consoles.hasSession(tab.id) ? 'local' : 'unassigned'}`} />{t((tab.status === 'unknown' || tab.status === 'idle') && engine === 'mysql' && consoles.hasSession(tab.id) ? 'Console session open' : tab.status ? sessionLabels[tab.status] : consoles.hasSession(tab.id) ? sessionLabels.idle : 'No active session')}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>{profile ? engineNames[engine] : 'SQL'} <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> {t('Switch panel')}</span></>}
     />
     {form && <ConnectionDialog profile={form.profile} credentialStorage={credentialStorage} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} onForgetEntra={forgetEnterpriseSignIn} onRemove={removeConnection} />}
     {removing && <TableDialog title="Removing connection" busy onClose={() => {}}
@@ -777,7 +593,7 @@ export function App() {
       </div>
     </TableDialog>}
     {explainConfirm && <ExplainConfirmation sql={explainConfirm.sql} onCancel={() => setExplainConfirm(undefined)} onConfirm={() => {
-      executeExplain(explainConfirm.tab, explainConfirm.sql, 'analyze', true); setExplainConfirm(undefined);
+      consoles.explain(explainConfirm.tab, explainConfirm.sql, 'analyze', true); setExplainConfirm(undefined);
     }} />}
   </LocaleContext.Provider>;
 }
