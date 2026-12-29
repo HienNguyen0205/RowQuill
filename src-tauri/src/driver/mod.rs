@@ -48,10 +48,10 @@ pub(crate) async fn children(
 ) -> Result<Vec<ObjectRef>, AppError> {
     match profile.engine {
         Engine::Postgres => {
-            let connection =
-                postgres::connection::connect_with_credentials(profile, credentials).await?;
-            postgres::connection::begin_read(&connection.client, 8).await?;
-            postgres::catalog::children(&connection.client, parent).await
+            postgres::connection::read(profile, credentials, 8, async |client| {
+                postgres::catalog::children(client, parent).await
+            })
+            .await
         }
         Engine::Mysql => mysql::children(profile, credentials.database, parent).await,
         Engine::Sqlite => sqlite::children(profile, parent).await,
@@ -65,10 +65,10 @@ pub async fn browse(
 ) -> Result<TablePage, AppError> {
     match profile.engine {
         Engine::Postgres => {
-            let connection =
-                postgres::connection::connect_with_credentials(profile, credentials).await?;
-            postgres::connection::begin_read(&connection.client, 15).await?;
-            postgres::table::browse(&connection.client, profile, request).await
+            postgres::connection::read(profile, credentials, 15, async |client| {
+                postgres::table::browse(client, profile, request).await
+            })
+            .await
         }
         Engine::Mysql => mysql::browse(profile, credentials.database, request).await,
         Engine::Sqlite => sqlite::browse(profile, request).await,
@@ -82,10 +82,10 @@ pub async fn details(
 ) -> Result<ObjectDetails, AppError> {
     match profile.engine {
         Engine::Postgres => {
-            let connection =
-                postgres::connection::connect_with_credentials(profile, credentials).await?;
-            postgres::connection::begin_read(&connection.client, 8).await?;
-            postgres::details::details(&connection.client, profile, object).await
+            postgres::connection::read(profile, credentials, 8, async |client| {
+                postgres::details::details(client, profile, object).await
+            })
+            .await
         }
         Engine::Mysql => mysql::details(profile, credentials.database, object).await,
         Engine::Sqlite => sqlite::details(profile, object).await,
@@ -367,6 +367,7 @@ mod tests {
         .unwrap();
         for (table, names, expected) in [
             ("plain", &["a"][..], Some("rowid")),
+            ("PLAIN", &["a"], Some("rowid")),
             ("one", &["RowId"], Some("_rowid_")),
             ("all3", &["rowid", "_rowid_", "OID"], None),
             ("bare", &["a"], None),

@@ -73,7 +73,14 @@ const HISTORY_LIMIT: i64 = 5_000;
 fn mentions_password(sql: &str) -> bool {
     sql.split(|c: char| !c.is_alphanumeric() && c != '_')
         .any(|word| {
-            word.eq_ignore_ascii_case("password") || word.eq_ignore_ascii_case("identified")
+            [
+                "password",
+                "identified",
+                "source_password",
+                "master_password",
+            ]
+            .iter()
+            .any(|secret| word.eq_ignore_ascii_case(secret))
         })
 }
 

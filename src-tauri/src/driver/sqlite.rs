@@ -403,7 +403,7 @@ pub(super) fn row_id(
 ) -> Result<Option<&'static str>, AppError> {
     let present: bool = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND name = ? AND type = 'table' AND wr = 0)",
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND name = ? COLLATE NOCASE AND type = 'table' AND wr = 0)",
             [table],
             |row| row.get(0),
         )

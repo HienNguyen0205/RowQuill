@@ -147,6 +147,8 @@ fn history_skips_statements_that_contain_a_password() {
         "create user a identified by 'x'",
         "CREATE USER a IDENTIFIED WITH caching_sha2_password BY 'x'",
         "SELECT dblink('host=h password=x')",
+        "CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD='x'",
+        "change master to master_password='x'",
     ] {
         workspace.record(&profile, sql).unwrap();
     }

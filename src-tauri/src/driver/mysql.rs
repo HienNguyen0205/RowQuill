@@ -230,6 +230,8 @@ impl Session {
         })
     }
 
+    // shortcut: a connection the server dropped while idle keeps its last transaction flag until the next statement;
+    // ping on every call if users see an open transaction that is already gone.
     pub(crate) async fn status(&self) -> SessionStatus {
         let mut conn = self.conn.lock().await;
         // A server error discards the last OK packet, so ping to get fresh status flags.

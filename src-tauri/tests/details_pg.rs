@@ -1,5 +1,5 @@
 use rowquill::{
-    catalog::{ObjectKind, ObjectRef},
+    catalog::{Catalog, ObjectKind, ObjectRef},
     driver,
     postgres::{
         connection::{ConnectCredentials, connect, profile_from_url},
@@ -133,4 +133,76 @@ async fn browse_stops_on_the_server() {
     let error = result.expect("server timeout").err().unwrap();
     assert_eq!(error.code, "query_timeout");
     assert_eq!(active, 0);
+}
+
+#[tokio::test]
+async fn finished_reads_commit_before_they_disconnect() {
+    let (mut profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))
+            .unwrap();
+    let password = password.as_deref().map(String::as_str);
+    let server = connect(&profile, password).await.unwrap();
+    // The server counts rollbacks per database, so other tests must not share this one.
+    let database = format!("rq_read_{}", uuid::Uuid::new_v4().simple());
+    server
+        .client
+        .batch_execute(&format!("CREATE DATABASE {database}"))
+        .await
+        .unwrap();
+    profile.database = database.clone();
+    let credentials = ConnectCredentials {
+        database: password,
+        ..Default::default()
+    };
+    let root = ObjectRef::database(&profile);
+    let object = ObjectRef {
+        schema: Some("information_schema".into()),
+        kind: ObjectKind::Table,
+        name: "sql_features".into(),
+        ..root.clone()
+    };
+    let request = TableBrowseRequest {
+        object: object.clone(),
+        cursor: None,
+        page_size: 1,
+        filters: Vec::new(),
+        sort: Vec::new(),
+    };
+    let children = Catalog::default()
+        .list_children(&profile, password, root, false)
+        .await
+        .map(|_| ());
+    let details = driver::details(&profile, credentials, &object)
+        .await
+        .map(|_| ());
+    let page = driver::browse(&profile, credentials, &request)
+        .await
+        .map(|_| ());
+
+    let mut rollbacks = None;
+    for _ in 0..50 {
+        let row = server
+            .client
+            .query_one(
+                "SELECT numbackends, xact_rollback FROM pg_catalog.pg_stat_database WHERE datname = $1",
+                &[&database],
+            )
+            .await
+            .unwrap();
+        if row.get::<_, i32>(0) == 0 {
+            rollbacks = Some(row.get::<_, i64>(1));
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    server
+        .client
+        .batch_execute(&format!("DROP DATABASE {database} WITH (FORCE)"))
+        .await
+        .unwrap();
+
+    for result in [children, details, page] {
+        result.unwrap();
+    }
+    assert_eq!(rollbacks, Some(0));
 }
