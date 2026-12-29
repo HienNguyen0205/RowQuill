@@ -16,20 +16,31 @@ use mysql_async::{
     consts::{ColumnType, StatusFlags},
     prelude::Queryable,
 };
+use rustls::{RootCertStore, pki_types::CertificateDer};
 use std::time::{Duration, Instant};
 use tokio::{
     sync::Mutex,
     time::{sleep, timeout},
 };
 
+// mysql_async fails the whole connection on the first root it cannot read.
+fn usable_roots(certificates: Vec<CertificateDer<'static>>) -> Vec<Vec<u8>> {
+    certificates
+        .into_iter()
+        .filter(|certificate| RootCertStore::empty().add(certificate.clone()).is_ok())
+        .map(|certificate| certificate.to_vec())
+        .collect()
+}
+
 fn options(profile: &ConnectionProfile, password: Option<&str>) -> Opts {
     let ssl = match &profile.tls {
         TlsOptions::Disabled => None,
         TlsOptions::VerifyFull { ca_pem } => Some(
             SslOpts::default().with_root_certs(
-                ca_pem
-                    .iter()
-                    .map(|pem| pem.as_bytes().to_vec().into())
+                usable_roots(rustls_native_certs::load_native_certs().certs)
+                    .into_iter()
+                    .chain(ca_pem.iter().map(|pem| pem.as_bytes().to_vec()))
+                    .map(Into::into)
                     .collect(),
             ),
         ),
@@ -680,4 +691,16 @@ pub(super) async fn details(
         reconstructed: false,
         foreign_keys,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_system_certificates_are_skipped() {
+        assert!(usable_roots(vec![CertificateDer::from(vec![1, 2, 3])]).is_empty());
+        let system = rustls_native_certs::load_native_certs().certs;
+        assert!(!usable_roots(system).is_empty());
+    }
 }
