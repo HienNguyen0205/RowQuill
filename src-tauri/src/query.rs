@@ -15,7 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    sync::{
+        OwnedSemaphorePermit, Semaphore,
+        broadcast::{self, error::RecvError, error::TryRecvError},
+        watch,
+    },
     time::{sleep, timeout},
 };
 use tokio_postgres::{
@@ -276,6 +280,31 @@ impl<'a> ResultBatch<'a> {
     }
 }
 
+fn notice(run: &Run, message: String) {
+    run.emit(QueryEvent::Message {
+        run_id: run.id.clone(),
+        message,
+    });
+}
+
+fn skipped_notices(run: &Run, count: u64) {
+    notice(
+        run,
+        format!("{count} earlier server messages were skipped."),
+    );
+}
+
+// The result stream can end while its last notices are still queued.
+fn drain_notices(run: &Run, notices: &mut broadcast::Receiver<String>) {
+    loop {
+        match notices.try_recv() {
+            Ok(message) => notice(run, message),
+            Err(TryRecvError::Lagged(count)) => skipped_notices(run, count),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return,
+        }
+    }
+}
+
 async fn receive_query(
     connection: &PgConnection,
     run: &Run,
@@ -290,14 +319,21 @@ async fn receive_query(
     let mut described = false;
     loop {
         tokio::select! {
-            message = notices.recv() => {
-                if let Ok(message) = message { run.emit(QueryEvent::Message { run_id: run.id.clone(), message }); }
-            }
+            message = notices.recv() => match message {
+                Ok(message) => notice(run, message),
+                Err(RecvError::Lagged(count)) => skipped_notices(run, count),
+                // Unreachable: `connection` holds a sender for as long as we borrow it.
+                Err(RecvError::Closed) => (),
+            },
             item = stream.next() => {
                 let Some(item) = item else { break };
                 let item = match item {
                     Ok(item) => item,
-                    Err(error) => { batch.flush().await; return Err(error); }
+                    Err(error) => {
+                        batch.flush().await;
+                        drain_notices(run, &mut notices);
+                        return Err(error);
+                    }
                 };
                 match item {
                     SimpleQueryMessage::RowDescription(columns) => {
@@ -320,6 +356,7 @@ async fn receive_query(
         }
     }
     batch.flush().await;
+    drain_notices(run, &mut notices);
     Ok(())
 }
 
@@ -545,5 +582,35 @@ pub(crate) fn finished(
         error,
         session_closed,
         session_status: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drained_notices_report_what_the_buffer_dropped() {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let sink = received.clone();
+        let run = Run::new(
+            "run".into(),
+            "owner".into(),
+            Box::new(move |event| {
+                if let QueryEvent::Message { message, .. } = event {
+                    sink.lock().unwrap().push(message);
+                }
+                true
+            }),
+        );
+        let (send, mut notices) = broadcast::channel(2);
+        for message in ["a", "b", "c", "d", "e"] {
+            send.send(message.to_owned()).unwrap();
+        }
+        drain_notices(&run, &mut notices);
+        assert_eq!(
+            *received.lock().unwrap(),
+            ["3 earlier server messages were skipped.", "d", "e"]
+        );
     }
 }

@@ -189,3 +189,69 @@ async fn large_result_reports_the_preview_limit() {
     .await
     .unwrap();
 }
+
+async fn messages(sessions: &Arc<Sessions>, session: &str, sql: &str) -> Vec<String> {
+    let (_, mut receive) = start(sessions, session, sql);
+    let mut output = Vec::new();
+    timeout(Duration::from_secs(12), async {
+        while let Some(event) = receive.recv().await {
+            match event {
+                QueryEvent::Message { message, .. } => output.push(message),
+                QueryEvent::Finished { .. } => return,
+                _ => (),
+            }
+        }
+        panic!("run channel closed without a finished event");
+    })
+    .await
+    .expect("run completes promptly");
+    output
+}
+
+#[tokio::test]
+async fn notices_survive_fast_and_failed_statements() {
+    let sessions = Arc::new(Sessions::default());
+    let session = connect(&sessions).await;
+    for _ in 0..200 {
+        let kept = messages(
+            &sessions,
+            &session,
+            "DO $$ BEGIN RAISE NOTICE 'kept'; END $$",
+        )
+        .await;
+        assert_eq!(kept, ["kept"]);
+    }
+    let failed = messages(
+        &sessions,
+        &session,
+        "DO $$ BEGIN RAISE NOTICE 'before error'; RAISE EXCEPTION 'stop'; END $$",
+    )
+    .await;
+    assert!(
+        failed
+            .iter()
+            .any(|message| message.contains("before error"))
+    );
+}
+
+#[tokio::test]
+async fn notices_beyond_the_buffer_are_delivered_or_counted() {
+    let sessions = Arc::new(Sessions::default());
+    let session = connect(&sessions).await;
+    let received = messages(
+        &sessions,
+        &session,
+        "DO $$ BEGIN FOR i IN 1..1000 LOOP RAISE NOTICE 'n'; END LOOP; END $$",
+    )
+    .await;
+    let accounted: u64 = received
+        .iter()
+        .map(|message| {
+            message
+                .strip_suffix(" earlier server messages were skipped.")
+                .map_or(1, |count| count.parse().unwrap())
+        })
+        .sum();
+    assert_eq!(accounted, 1000);
+    assert!(messages(&sessions, &session, "SELECT 1").await.is_empty());
+}
