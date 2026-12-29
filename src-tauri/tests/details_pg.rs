@@ -206,3 +206,51 @@ async fn finished_reads_commit_before_they_disconnect() {
     }
     assert_eq!(rollbacks, Some(0));
 }
+
+#[tokio::test]
+async fn view_details_show_the_definition() {
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))
+            .unwrap();
+    let db = connect(&profile, password.as_deref().map(String::as_str))
+        .await
+        .unwrap();
+    let schema = format!("rq_view_{}", uuid::Uuid::new_v4().simple());
+    db.client
+        .batch_execute(&format!(
+            "CREATE SCHEMA {schema}; CREATE VIEW {schema}.plain AS SELECT 41 AS answer; CREATE MATERIALIZED VIEW {schema}.stored AS SELECT 42 AS answer"
+        ))
+        .await
+        .unwrap();
+    let mut found = Vec::new();
+    for name in ["plain", "stored"] {
+        let node = ObjectRef {
+            connection_id: profile.id.clone(),
+            database: profile.database.clone(),
+            schema: Some(schema.clone()),
+            kind: ObjectKind::View,
+            name: name.into(),
+            relation: None,
+            data_type: None,
+        };
+        found.push(details(&db.client, &profile, &node).await);
+    }
+    db.client
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
+    let ddl = found
+        .into_iter()
+        .map(|result| result.unwrap().ddl)
+        .collect::<Vec<_>>();
+    assert!(
+        ddl[0].starts_with("CREATE VIEW ") && ddl[0].contains("41 AS answer"),
+        "{}",
+        ddl[0]
+    );
+    assert!(
+        ddl[1].starts_with("CREATE MATERIALIZED VIEW ") && ddl[1].contains("42 AS answer"),
+        "{}",
+        ddl[1]
+    );
+}
