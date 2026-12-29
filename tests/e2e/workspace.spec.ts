@@ -145,6 +145,54 @@ test('removes a connection from the explorer and keeps its SQL', async ({ page }
   expect(messages).toEqual([removeQuestion, removeQuestion]);
 });
 
+test('keeps the end of a query on another connection while a connection is removed', async ({ page }) => {
+  await mountFixture(page, { crossSource: true, holdRemoval: true, holdQuery: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local SQLite / main' });
+  await page.getByRole('button', { name: /^Run/ }).click();
+  await expect.poll(() => invocations(page)).toContain('start_query');
+  answerPrompts(page, true);
+  await chooseRemove(page);
+  await expect.poll(() => invocations(page)).toContain('remove_connection');
+  // Both in one task, so the end of the query is still queued when the removal goes on.
+  await page.evaluate(() => {
+    const fixture = (window as unknown as { __rowquillFixture: { releaseRemoval(): void; finishQuery(status: string): void } }).__rowquillFixture;
+    fixture.finishQuery('succeeded');
+    fixture.releaseRemoval();
+  });
+  await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Run/ })).toBeEnabled();
+});
+
+test('opens one new console when the removed connection had the only tab', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'orders' }).press('Enter');
+  await expect(page.getByRole('tab')).toHaveText(['Console 1', 'orders']);
+  await page.getByRole('button', { name: 'Close Console 1' }).click();
+  answerPrompts(page, true);
+  await chooseRemove(page);
+  await expect(page.getByRole('tab')).toHaveText(['Console 2']);
+  await expect(page.getByRole('tab', { selected: true })).toHaveCount(1);
+  await expect(page.getByRole('textbox', { name: 'SQL editor input' })).toBeVisible();
+});
+
+test('keeps the end of a query while another tab is closed', async ({ page }) => {
+  await startQuery(page, { holdQuery: true });
+  await page.getByRole('button', { name: 'New console' }).click();
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  await page.evaluate(() => {
+    (window as unknown as { __rowquillFixture: { finishQuery(status: string): void } }).__rowquillFixture.finishQuery('succeeded');
+    document.querySelector<HTMLElement>('[aria-label="Close Console 2"]')!.click();
+  });
+  await expect(page.getByRole('tab', { name: 'Console 1', selected: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Run/ })).toBeEnabled();
+  answerPrompts(page, true);
+  await page.getByRole('button', { name: 'Close Console 1' }).click();
+  await expect(page.getByRole('tab')).toHaveText(['Console 3']);
+  await expect(page.getByRole('tab', { selected: true })).toHaveCount(1);
+});
+
 test('keeps a connection with an open transaction and says why', async ({ page }) => {
   await openTransaction(page);
   const messages = answerPrompts(page, true);

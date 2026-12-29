@@ -216,6 +216,15 @@ export function App() {
     document.querySelector<HTMLElement>('.sql-workspace:not([hidden]) .editor-panel')?.focus();
   }, [debuggerPanel]);
 
+  // Filters inside the updater: updates of other tabs can still be queued, and an absolute list would drop them.
+  function dropTabs(ids: ReadonlySet<string>, connectionId: string) {
+    const kept = openTabs.current.filter(item => !ids.has(item.id));
+    const spare = newTab(`Console ${tabCounter.current + 1}`, connectionId);
+    if (!kept.length) { tabCounter.current++; kept.push(spare); }
+    setTabs(current => { const next = current.filter(item => !ids.has(item.id)); return next.length ? next : [spare]; });
+    return kept;
+  }
+
   function closeTab(closing: ConsoleTab) {
     if (consoles.isToolRunning(closing.id)) { setNotice('Wait for the console tool to finish.'); return; }
     if (tableWrites.current.has(closing.id)) { setNotice('Wait for the table transaction to finish.'); return; }
@@ -228,10 +237,8 @@ export function App() {
     }
     if (ipc.desktopAvailable) void ipc.releaseResult(closing.id).catch(error => setNotice(errorMessage(error)));
     consoles.close(closing.id);
-    const next = tabs.filter(item => item.id !== closing.id);
-    if (!next.length) next.push(newTab(`Console ${++tabCounter.current}`, closing.connectionId));
+    const next = dropTabs(new Set([closing.id]), closing.connectionId);
     if (tab.id === closing.id) setActiveId(next[Math.min(tabs.indexOf(closing), next.length - 1)].id);
-    setTabs(next);
   }
 
   function assignConnection(connectionId: string) {
@@ -424,16 +431,13 @@ export function App() {
     await requireClosedTransactions(connectionId);
     await ipc.removeConnection(connectionId);
     // Queries on other connections keep updating tabs while we wait.
-    const latest = openTabs.current;
-    const connected = latest.filter(item => item.connectionId === connectionId);
+    const connected = openTabs.current.filter(item => item.connectionId === connectionId);
     const closed = new Set(connected.filter(item => item.table || item.preview).map(item => item.id));
     connected.forEach(item => consoles.forgetSession(item.id));
     for (const id of closed) void ipc.releaseResult(id).catch(error => setNotice(errorMessage(error)));
-    const next = latest.filter(item => !closed.has(item.id)).map(item =>
-      item.connectionId === connectionId ? { ...item, connectionId: '', status: undefined } : item);
-    if (!next.length) next.push(newTab(`Console ${++tabCounter.current}`, ''));
-    if (closed.has(tab.id)) setActiveId(next[0].id);
-    setTabs(next);
+    const next = dropTabs(closed, '');
+    setTabs(current => current.map(item => item.connectionId === connectionId ? { ...item, connectionId: '', status: undefined } : item));
+    setActiveId(current => closed.has(current) ? next[0].id : current);
     if (closed.size) updateSettings(current => ({ ...current, splitTabId: closed.has(current.splitTabId ?? '') ? null : current.splitTabId,
       bookmarks: current.bookmarks.filter(bookmark => !closed.has(bookmark.tabId)) }));
     setProfiles(current => current.filter(item => item.id !== connectionId));

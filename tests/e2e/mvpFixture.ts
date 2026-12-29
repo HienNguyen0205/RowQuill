@@ -50,7 +50,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : crossSource ? [example, sqlite] : entraTransaction ? [azure] : [example]));
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
-    host.__rowquillFixture = { exports, invocations, releaseRemoval: () => releaseRemoval?.(), failSaves: () => { saveUnavailable = true; }, stageGitFile: () => { externallyStaged = true; },
+    host.__rowquillFixture = { exports, invocations, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string) => finishQuery?.(status), failSaves: () => { saveUnavailable = true; }, stageGitFile: () => { externallyStaged = true; },
       retargetJoin: () => { joinTarget = '/fixtures/replacement.sqlite'; },
       failActivity: () => { activityUnavailable = true; }, failDebuggerClose: () => { debuggerCloseUnavailable = true; }, close: () => {
       const id = events.get('tauri://close-requested');
