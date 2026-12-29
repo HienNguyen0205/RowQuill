@@ -1,6 +1,6 @@
 # Rowquill M5 · Signed release candidates
 
-Run **Rowquill signed packages** manually from `main`. Select Windows, macOS, or both. The workflow uploads candidates and SHA-256 checksums to the run after verification. It does not publish a GitHub Release. The regular CI workflow still produces preview artifacts and checks that previews fail the production signature gates.
+Run **Rowquill signed packages** manually from `main`. Select Windows, macOS, or both. The workflow attaches verified candidates and SHA-256 checksums to the run for release review. Regular CI uploads previews and checks that they fail the production signature gates.
 
 ## Windows
 
