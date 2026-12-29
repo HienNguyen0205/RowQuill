@@ -51,7 +51,7 @@ impl SessionDriver {
                 connection,
                 observer,
             } => observer.status(connection).await,
-            Self::Mysql(_) => SessionStatus::Unknown,
+            Self::Mysql(connection) => connection.status().await,
             Self::Sqlite(connection) => connection.status(),
         }
     }

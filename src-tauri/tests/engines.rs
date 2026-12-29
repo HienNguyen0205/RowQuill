@@ -8,7 +8,7 @@ use rowquill::{
     },
     profiles::Engine,
     profiles::{ConnectionProfile, CredentialChange, Profiles},
-    query::{QueryEvent, RunStatus},
+    query::{QueryEvent, RunStatus, SessionStatus},
     secrets::MemorySecrets,
     session::Sessions,
     sql_assist::{
@@ -524,6 +524,59 @@ async fn mysql_connection_metadata_browse_decode_and_cancel() {
     assert_eq!(mysql[0][0].as_deref(), Some("31"));
     assert_eq!(sqlite[0][0].as_deref(), Some("32"));
     query(&sessions, &other, "DROP TABLE `m2``records`").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_session_reports_transaction_state() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let table = format!("tx_state_{}", Uuid::new_v4().simple());
+    let create = format!("CREATE TABLE {table}(id INT PRIMARY KEY) ENGINE=InnoDB");
+    query(&sessions, &session, &create).await;
+
+    query(&sessions, &session, "SELECT 1").await;
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::Idle
+    );
+    query(&sessions, &session, "SET autocommit = 0").await;
+    query(
+        &sessions,
+        &session,
+        &format!("INSERT INTO {table} VALUES (1)"),
+    )
+    .await;
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::InTransaction
+    );
+    query(&sessions, &session, &format!("SELECT id FROM {table}")).await;
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::InTransaction
+    );
+    finish(
+        &sessions,
+        start(&sessions, &session, "SELECT missing_column"),
+    )
+    .await;
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::InTransaction
+    );
+    query(&sessions, &session, "COMMIT").await;
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::Idle
+    );
+    let (begin, _) = finish(&sessions, start(&sessions, &session, "START TRANSACTION")).await;
+    eprintln!("MySQL START TRANSACTION: {begin:?}"); // Spec mục 7: ghi nhận, không assert.
+    query(&sessions, &session, &format!("DROP TABLE {table}")).await;
 }
 
 #[tokio::test]

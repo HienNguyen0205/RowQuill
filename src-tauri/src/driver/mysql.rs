@@ -8,11 +8,12 @@ use crate::{
         table::{Column, TableBrowseRequest, TablePage, TableRow},
     },
     profiles::{ConnectionProfile, TlsOptions},
-    query::{self, Progress, ResultBatch, Run, RunStatus, Stop},
+    query::{self, Progress, ResultBatch, Run, RunStatus, SessionStatus, Stop},
     sql_span::starts_commit,
 };
 use mysql_async::{
-    Conn, Error, Opts, OptsBuilder, Params, Row, SslOpts, Value, consts::ColumnType,
+    Conn, Error, Opts, OptsBuilder, Params, Row, SslOpts, Value,
+    consts::{ColumnType, StatusFlags},
     prelude::Queryable,
 };
 use std::time::{Duration, Instant};
@@ -168,6 +169,28 @@ impl Session {
             cancel_opts: opts,
             id,
         })
+    }
+
+    pub(crate) async fn status(&self) -> SessionStatus {
+        let mut conn = self.conn.lock().await;
+        // A server error discards the last OK packet, so ping to get fresh status flags.
+        if conn.last_ok_packet().is_none()
+            && !matches!(
+                timeout(Duration::from_secs(4), conn.ping()).await,
+                Ok(Ok(()))
+            )
+        {
+            return SessionStatus::Disconnected;
+        }
+        if conn.last_ok_packet().is_some_and(|packet| {
+            packet
+                .status_flags()
+                .contains(StatusFlags::SERVER_STATUS_IN_TRANS)
+        }) {
+            SessionStatus::InTransaction
+        } else {
+            SessionStatus::Idle
+        }
     }
 
     async fn cancel(&self) -> Result<(), Error> {
