@@ -31,6 +31,8 @@ export function ResultsPreview({ result, source, runId, plan, runShortcut, densi
     {result.error && <div role="alert" className="result-alert"><CircleAlert size={15} /><span>{errorMessage(result.error)}</span>{result.error.details && <small>{result.error.details}</small>}</div>}
     {view === 'rows' && current.columns.length > 0 && result.status === 'cancelled' &&
       <div role="status" className="result-warning"><CircleAlert size={15} /> {t('Query cancelled')}</div>}
+    {result.truncated && result.status === 'running' &&
+      <div role="status" className="result-warning"><CircleAlert size={15} /> {t('The preview limit is reached. The query is still running; cancel it if you do not need the remaining rows.')}</div>}
     {result.sessionClosed && <div className="result-warning"><CircleAlert size={15} /> {t('Session closed. The next run will open a new session.')}</div>}
     {view === 'plan' && plan ? <ExplainPanel plan={plan} /> : view === 'messages' ? <div className="messages-view" tabIndex={0}>
       {result.error && <p className="notice-error">{errorMessage(result.error)}</p>}

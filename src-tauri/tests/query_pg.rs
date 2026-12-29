@@ -159,6 +159,7 @@ async fn large_result_reports_the_preview_limit() {
         "SELECT generate_series(1, 100000) AS n",
     );
     let mut row_count = 0;
+    let mut notices = 0;
     timeout(Duration::from_secs(12), async {
         while let Some(event) = receive.recv().await {
             match event {
@@ -168,6 +169,11 @@ async fn large_result_reports_the_preview_limit() {
                     assert!(rows.len() <= 256);
                     row_count += rows.len();
                     sessions.ack(OWNER, &id, batch_seq);
+                }
+                QueryEvent::Truncated { .. } => {
+                    // Every retained row is already on screen when the notice arrives.
+                    assert_eq!(row_count, 10_000);
+                    notices += 1;
                 }
                 QueryEvent::Finished {
                     status,
@@ -179,6 +185,7 @@ async fn large_result_reports_the_preview_limit() {
                     assert!(truncated);
                     assert_eq!(displayed_rows, 10_000);
                     assert_eq!(row_count, 10_000);
+                    assert_eq!(notices, 1);
                     return;
                 }
                 _ => (),

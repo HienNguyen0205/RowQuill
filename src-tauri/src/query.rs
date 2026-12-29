@@ -88,6 +88,9 @@ pub enum QueryEvent {
         result_index: u32,
         affected_rows: String,
     },
+    Truncated {
+        run_id: String,
+    },
     Finished {
         run_id: String,
         status: RunStatus,
@@ -247,7 +250,7 @@ impl<'a> ResultBatch<'a> {
             return;
         }
         if self.progress.displayed as usize + self.rows.len() == ROW_LIMIT {
-            self.progress.truncated = true;
+            self.truncate().await;
             return;
         }
         let values = values();
@@ -255,7 +258,7 @@ impl<'a> ResultBatch<'a> {
         let row_bytes = serde_json::to_vec(&values).map_or(BYTE_LIMIT, |encoded| encoded.len() + 1);
         let envelope = if self.rows.is_empty() { 160 } else { 0 };
         if self.progress.bytes.saturating_add(row_bytes + envelope) > BYTE_LIMIT {
-            self.progress.truncated = true;
+            self.truncate().await;
             return;
         }
         self.progress.bytes += row_bytes + envelope;
@@ -264,6 +267,16 @@ impl<'a> ResultBatch<'a> {
             self.flush().await;
             self.first = false;
         }
+    }
+
+    // Reached once per run: `row` returns early afterwards, across all result sets.
+    async fn truncate(&mut self) {
+        self.progress.truncated = true;
+        // Draining the rest can take long, so send the retained rows before saying so.
+        self.flush().await;
+        self.run.emit(QueryEvent::Truncated {
+            run_id: self.run.id.clone(),
+        });
     }
 
     pub(crate) async fn flush(&mut self) {

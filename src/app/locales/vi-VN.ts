@@ -221,7 +221,7 @@ export const viMessages: Record<string, string> = {
   'Session closed. The next run will open a new session.': 'Phiên đã đóng. Lần chạy tiếp theo sẽ mở phiên mới.',
   'No database messages.': 'Cơ sở dữ liệu chưa có thông báo.', 'Cancelling query': 'Đang hủy truy vấn', 'Running query': 'Đang chạy truy vấn',
   'Waiting for the database': 'Đang chờ cơ sở dữ liệu', 'Statement completed': 'Đã chạy xong câu SQL',
-  'Query cancelled': 'Đã hủy truy vấn', 'Session disconnected': 'Phiên đã ngắt kết nối', 'Query failed': 'Truy vấn thất bại',
+  'Query cancelled': 'Đã hủy truy vấn', 'The preview limit is reached. The query is still running; cancel it if you do not need the remaining rows.': 'Đã đạt giới hạn xem trước. Truy vấn vẫn đang chạy; hãy hủy nếu bạn không cần các hàng còn lại.', 'Session disconnected': 'Phiên đã ngắt kết nối', 'Query failed': 'Truy vấn thất bại',
   'SQL is still available in the editor.': 'Nội dung SQL vẫn còn trong trình soạn.',
   'Query results appear here': 'Kết quả truy vấn sẽ hiển thị tại đây', 'Run the current statement with': 'Chạy câu SQL hiện tại bằng',
   'affected rows': 'hàng bị tác động', 'Statement result': 'Kết quả từng câu SQL', 'Statement {number}': 'Câu SQL {number}',

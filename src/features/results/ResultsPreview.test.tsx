@@ -18,3 +18,14 @@ it('renders duplicate columns, exact large integers, nulls and server messages',
     expect(screen.getByText('fixture notice')).toBeTruthy();
   } finally { width.mockRestore(); height.mockRestore(); }
 });
+
+it('says the query is still running once the preview limit is reached', () => {
+  const notice = 'The preview limit is reached. The query is still running; cancel it if you do not need the remaining rows.';
+  const running = updateResult({ ...emptyResult, status: 'running' }, { type: 'truncated', runId: 'fixture' });
+  const view = render(<ResultsPreview result={running} />);
+  expect(screen.getByText(notice).closest('[role="status"]')).toBeTruthy();
+  for (const status of ['cancelling', 'cancelled', 'failed', 'succeeded'] as const) {
+    view.rerender(<ResultsPreview result={{ ...running, status }} />);
+    expect(screen.queryByText(notice)).toBeNull();
+  }
+});

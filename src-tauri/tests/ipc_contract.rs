@@ -19,6 +19,9 @@ fn rust_events_match_the_frontend_fixture() {
             run_id: "fixture".into(),
             message: "fixture notice".into(),
         },
+        QueryEvent::Truncated {
+            run_id: "fixture".into(),
+        },
         QueryEvent::Finished {
             run_id: "fixture".into(),
             status: RunStatus::Succeeded,
