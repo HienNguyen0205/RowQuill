@@ -169,7 +169,7 @@ jobs:
         run: npm run test:pg 2>&1 | tee postgres-tests.log
       - name: Test PostgreSQL schema and data tools
         shell: bash
-        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test schema_tools -- --ignored postgres_schema_metadata_migration_and_transfers 2>&1 | tee -a postgres-tests.log
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test schema_tools -- --ignored postgres_ 2>&1 | tee -a postgres-tests.log
       - name: Test PostgreSQL session and lock monitoring
         shell: bash
         run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test operations -- --ignored postgres_activity_links_a_waiter_to_its_blocker 2>&1 | tee -a postgres-tests.log
@@ -209,7 +209,7 @@ jobs:
         run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test engines -- --include-ignored 2>&1 | tee engines-tests.log
       - name: Test MySQL and SQLite schema and data tools
         shell: bash
-        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test schema_tools -- --include-ignored --skip postgres_schema_metadata_migration_and_transfers 2>&1 | tee -a engines-tests.log
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test schema_tools -- --include-ignored --skip postgres_ 2>&1 | tee -a engines-tests.log
       - name: Test MySQL InnoDB blocker inspection
         shell: bash
         env:

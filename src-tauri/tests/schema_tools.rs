@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use rowquill::{
     catalog::{ObjectKind, ObjectRef},
@@ -10,6 +10,7 @@ use rowquill::{
     session::Sessions,
 };
 use serde_json::json;
+use tokio::time::timeout;
 
 fn relation(schema: &str, name: &str, columns: &[&str]) -> RelationShape {
     RelationShape {
@@ -390,15 +391,20 @@ async fn postgres_schema_metadata_migration_and_transfers() {
         .unwrap();
 }
 
-#[tokio::test]
-#[ignore = "requires a disposable MySQL server with TLS on loopback"]
-async fn mysql_schema_metadata_migration_and_transfers() {
-    let profile: ConnectionProfile = serde_json::from_value(json!({
+fn mysql_profile() -> ConnectionProfile {
+    serde_json::from_value(json!({
         "id": uuid::Uuid::new_v4().to_string(), "label": "MySQL fixture", "engine": "mysql", "host": "localhost",
         "port": std::env::var("ROWQUILL_TEST_MYSQL_PORT").unwrap().parse::<u16>().unwrap(),
         "database": "rowquill", "user": "rowquill", "environment": "local", "saveHistory": false,
         "tls": { "mode": "verifyFull", "caPem": std::fs::read_to_string(std::env::var_os("ROWQUILL_TEST_MYSQL_CA").unwrap()).unwrap() }
-    })).unwrap();
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_schema_metadata_migration_and_transfers() {
+    let profile = mysql_profile();
     let password = std::env::var("ROWQUILL_TEST_MYSQL_PASSWORD").unwrap();
     let credentials = ConnectCredentials {
         database: Some(&password),
@@ -483,4 +489,100 @@ async fn mysql_statement(sessions: &std::sync::Arc<Sessions>, session: &str, sql
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL server"]
+async fn postgres_import_stops_waiting_for_a_lock() {
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))
+            .unwrap();
+    let password = password.as_deref().map(String::as_str);
+    let credentials = ConnectCredentials {
+        database: password,
+        ..Default::default()
+    };
+    let db = connect(&profile, password).await.unwrap();
+    let schema = format!("rq_lock_{}", uuid::Uuid::new_v4().simple());
+    db.client
+        .batch_execute(&format!(
+            "CREATE SCHEMA {schema}; CREATE TABLE {schema}.orders(id BIGINT PRIMARY KEY,note TEXT)"
+        ))
+        .await
+        .unwrap();
+    db.client
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE {schema}.orders IN ACCESS EXCLUSIVE MODE"
+        ))
+        .await
+        .unwrap();
+    let table = object(&profile, &schema, "orders", ObjectKind::Table);
+    let file = parse_import(b"id,note\r\n1,ok\r\n", "csv").unwrap();
+    let result = timeout(
+        Duration::from_secs(10),
+        apply_import(&profile, credentials, &table, file, mapping()),
+    )
+    .await;
+    db.client
+        .batch_execute(&format!("ROLLBACK; DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
+    let error = result.expect("import must not wait forever").unwrap_err();
+    assert_eq!(error.details.as_deref(), Some("55P03"), "{error:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_import_stops_waiting_for_a_lock() {
+    use mysql_async::{Conn, OptsBuilder, SslOpts, prelude::Queryable};
+    let profile = mysql_profile();
+    let password = std::env::var("ROWQUILL_TEST_MYSQL_PASSWORD").unwrap();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let ca = std::fs::read(std::env::var_os("ROWQUILL_TEST_MYSQL_CA").unwrap()).unwrap();
+    let mut blocker = Conn::new(
+        OptsBuilder::default()
+            .ip_or_hostname("localhost")
+            .tcp_port(profile.port)
+            .user(Some("rowquill"))
+            .pass(Some(&password))
+            .db_name(Some("rowquill"))
+            .prefer_socket(false)
+            .ssl_opts(SslOpts::default().with_root_certs(vec![ca.into()])),
+    )
+    .await
+    .unwrap();
+    let name = format!("rq_lock_{}", uuid::Uuid::new_v4().simple());
+    blocker
+        .query_drop(format!(
+            "CREATE TABLE {name}(id BIGINT PRIMARY KEY,note VARCHAR(80)) ENGINE=InnoDB"
+        ))
+        .await
+        .unwrap();
+    blocker
+        .query_drop(format!("LOCK TABLES {name} WRITE"))
+        .await
+        .unwrap();
+    let table = object(&profile, "rowquill", &name, ObjectKind::Table);
+    let file = parse_import(b"id,note\r\n1,ok\r\n", "csv").unwrap();
+    let result = timeout(
+        Duration::from_secs(10),
+        apply_import(&profile, credentials, &table, file, mapping()),
+    )
+    .await;
+    blocker.query_drop("UNLOCK TABLES").await.unwrap();
+    blocker
+        .query_drop(format!("DROP TABLE {name}"))
+        .await
+        .unwrap();
+    let error = result.expect("import must not wait forever").unwrap_err();
+    assert!(
+        error
+            .details
+            .as_deref()
+            .is_some_and(|details| details.starts_with("MySQL 1205 ")),
+        "{error:?}"
+    );
 }

@@ -146,31 +146,38 @@ impl Drop for CancelPgRead {
     }
 }
 
+#[derive(Default)]
+struct ReadOptions {
+    stop: Option<Arc<AtomicBool>>,
+    bounded: bool,
+}
+
+fn read_setup(engine: Engine, options: &ReadOptions) -> &'static str {
+    match (engine, options.bounded) {
+        (Engine::Postgres, false) => "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'",
+        (Engine::Postgres, true) => {
+            "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'; SET LOCAL statement_timeout = '24s'"
+        }
+        (Engine::Mysql, false) => "SET SESSION lock_wait_timeout = 4",
+        (Engine::Mysql, true) => {
+            "SET SESSION lock_wait_timeout = 4, SESSION max_execution_time = 24000"
+        }
+        (Engine::Sqlite, _) => "",
+    }
+}
+
 async fn scan<T: Sink>(
     profile: &ConnectionProfile,
     credentials: ConnectCredentials<'_>,
     sql: String,
-    sink: T,
-) -> Result<T, AppError> {
-    scan_controlled(profile, credentials, sql, sink, None).await
-}
-
-async fn scan_controlled<T: Sink>(
-    profile: &ConnectionProfile,
-    credentials: ConnectCredentials<'_>,
-    sql: String,
     mut sink: T,
-    stop: Option<Arc<AtomicBool>>,
+    options: ReadOptions,
 ) -> Result<T, AppError> {
+    let setup = read_setup(profile.engine, &options);
     match profile.engine {
         Engine::Postgres => {
             let connection = Arc::new(connect_with_credentials(profile, credentials).await?);
-            let mut cancellation = CancelPgRead(stop.as_ref().map(|_| connection.clone()));
-            let setup = if stop.is_some() {
-                "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'; SET LOCAL statement_timeout = '24s'"
-            } else {
-                "BEGIN READ ONLY"
-            };
+            let mut cancellation = CancelPgRead(Some(connection.clone()));
             connection
                 .client
                 .batch_execute(setup)
@@ -198,13 +205,9 @@ async fn scan_controlled<T: Sink>(
         }
         Engine::Mysql => {
             let mut conn = mysql::connect_profile(profile, credentials.database).await?;
-            if stop.is_some() {
-                conn.query_drop(
-                    "SET SESSION max_execution_time = 24000, SESSION lock_wait_timeout = 4",
-                )
+            conn.query_drop(setup)
                 .await
                 .map_err(|error| mysql::query_error(&error))?;
-            }
             conn.query_drop("START TRANSACTION READ ONLY")
                 .await
                 .map_err(|error| mysql::query_error(&error))?;
@@ -237,7 +240,7 @@ async fn scan_controlled<T: Sink>(
             return tokio::task::spawn_blocking(move || {
                 use rusqlite::types::ValueRef;
                 let mut conn = sqlite::open_file(&profile, true)?;
-                if let Some(stop) = stop {
+                if let Some(stop) = options.stop {
                     conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DQS_DML, false)
                         .map_err(sqlite::query_error)?;
                     conn.progress_handler(1_000, Some(move || stop.load(Ordering::Relaxed)))
@@ -368,13 +371,15 @@ pub async fn compare_data(
                 source.0,
                 source.1,
                 select(source.0.engine, &left, &columns, limit),
-                Sample::default()
+                Sample::default(),
+                ReadOptions::default()
             ),
             scan(
                 target.0,
                 target.1,
                 select(target.0.engine, &right, &columns, limit),
-                Sample::default()
+                Sample::default(),
+                ReadOptions::default()
             ),
         )
     })
@@ -557,6 +562,7 @@ pub async fn export_table(
         credentials,
         select(profile.engine, &relation, &columns, None),
         sink,
+        ReadOptions::default(),
     )
     .await?;
     sink.output.flush().map_err(file_error)?;
@@ -568,4 +574,33 @@ pub async fn export_table(
     file.persist(path)
         .map_err(|error| file_error(error.error))?;
     Ok(ExportReport { rows: sink.rows })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_setup_bounds_lock_waits_and_optionally_the_statement() {
+        let bounded = ReadOptions {
+            bounded: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            read_setup(Engine::Postgres, &ReadOptions::default()),
+            "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'"
+        );
+        assert_eq!(
+            read_setup(Engine::Postgres, &bounded),
+            "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'; SET LOCAL statement_timeout = '24s'"
+        );
+        assert_eq!(
+            read_setup(Engine::Mysql, &ReadOptions::default()),
+            "SET SESSION lock_wait_timeout = 4"
+        );
+        assert_eq!(
+            read_setup(Engine::Mysql, &bounded),
+            "SET SESSION lock_wait_timeout = 4, SESSION max_execution_time = 24000"
+        );
+    }
 }

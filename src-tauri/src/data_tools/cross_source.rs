@@ -1,4 +1,4 @@
-use super::{Cell, Sink, issue, qualified, scan_controlled, table};
+use super::{Cell, ReadOptions, Sink, issue, qualified, scan, table};
 use crate::{
     catalog::ObjectRef,
     driver::identifier,
@@ -263,12 +263,15 @@ impl InputPlan<'_> {
     ) -> Result<S, AppError> {
         let result = tokio::time::timeout(
             Duration::from_secs(25),
-            scan_controlled(
+            scan(
                 self.source.profile,
                 self.source.credentials,
                 sql,
                 sink,
-                Some(stop),
+                ReadOptions {
+                    stop: Some(stop),
+                    bounded: true,
+                },
             ),
         )
         .await
