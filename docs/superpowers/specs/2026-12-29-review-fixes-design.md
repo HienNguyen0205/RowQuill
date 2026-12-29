@@ -143,7 +143,7 @@ Mức độ: M = Must, S = Should, N = Nice. Mã `F` dùng để đối chiếu 
 - Phạm vi rộng hơn báo cáo review: bảng không có khóa chính mà người dùng đã sắp xếp thì không có tiêu chí phụ nào.
 - SQLite: thêm row id khi bảng có row id và tên đó không bị cột che. Áp dụng cả khi có khóa chính, vì khóa chính không phải INTEGER trong SQLite có thể chứa NULL lặp.
 - Các trường hợp còn lại không có khóa chính (bảng MySQL, view, bảng SQLite không dùng được row id): thêm mọi cột làm tiêu chí phụ. MySQL so sánh theo byte để collation không gộp các giá trị khác nhau.
-- Giới hạn đã biết: MySQL chỉ so sánh `max_sort_length` byte đầu (mặc định 1.024). Ghi bằng comment `shortcut:`.
+- Giới hạn cần theo dõi: tài liệu MySQL cho phép chỉ so sánh `max_sort_length` byte đầu (mặc định 1.024). Khi thử trên MySQL 8.4, các khóa nhị phân này được so sánh đầy đủ. Ghi bằng comment `shortcut:`.
 - Hành vi sắp xếp của JSON và geometry: [Unverified], kiểm tra trên CI MySQL.
 
 **F15 (N). Số REAL của SQLite hiển thị sai dạng**
