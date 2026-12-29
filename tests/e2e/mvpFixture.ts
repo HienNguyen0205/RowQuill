@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean } = {}) {
-  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport }) => {
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean } = {}) {
+  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport, holdRemoval }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
     const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
@@ -25,6 +25,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const exports: unknown[] = [];
     let cancelExport: (() => void) | undefined;
     const history: unknown[] = [];
+    let releaseRemoval: (() => void) | undefined;
     const invocations: string[] = [];
     const debugRuns = new Map<string, (message: unknown) => void>();
     const debugVariables = [{ name: 'total', dataType: 'integer', declarationLine: 2, value: '8', truncated: false }];
@@ -47,7 +48,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : crossSource ? [example, sqlite] : entraTransaction ? [azure] : [example]));
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
-    host.__rowquillFixture = { exports, invocations, stageGitFile: () => { externallyStaged = true; },
+    host.__rowquillFixture = { exports, invocations, releaseRemoval: () => releaseRemoval?.(), stageGitFile: () => { externallyStaged = true; },
       retargetJoin: () => { joinTarget = '/fixtures/replacement.sqlite'; },
       failActivity: () => { activityUnavailable = true; }, failDebuggerClose: () => { debuggerCloseUnavailable = true; }, close: () => {
       const id = events.get('tauri://close-requested');
@@ -105,6 +106,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           }
           case 'forget_entra_sign_in': return;
           case 'remove_connection': {
+            if (holdRemoval) await new Promise<void>(release => { releaseRemoval = release; });
             profiles = profiles.filter((profile: typeof example) => profile.id !== args.connectionId);
             localStorage.setItem('rowquill.fixture.profiles', JSON.stringify(profiles));
             return;

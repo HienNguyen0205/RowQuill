@@ -45,6 +45,7 @@ export function ConnectionDialog({ profile, credentialStorage = 'windows', onClo
   const [result, setResult] = useState<ConnectionTest | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const save = useRef<HTMLButtonElement>(null);
+  const remove = useRef<HTMLButtonElement>(null);
   const working = !!pending || !!login.flow;
   const needsSignIn = !!entra && !sameEntraTarget(profile, draft) && !login.verified;
   const connected = login.verified?.result.connection ?? result;
@@ -146,7 +147,7 @@ export function ConnectionDialog({ profile, credentialStorage = 'windows', onClo
     setPending('remove'); setError('');
     try { await onRemove(profile.id); }
     catch (issue) { setError(errorMessage(issue)); }
-    finally { setPending(null); }
+    finally { setPending(null); window.requestAnimationFrame(() => remove.current?.focus()); }
   }
 
   async function submit(kind: 'test' | 'save') {
@@ -228,7 +229,7 @@ export function ConnectionDialog({ profile, credentialStorage = 'windows', onClo
         {connected && <p className="notice-success"><CheckCircle2 size={15} /> {copy.testSuccess} {connected.database} · {engineNames[engine]} {connected.serverVersion}</p>}
       </div>
       <footer className="dialog-footer"><div><button type="button" className="quiet-button" disabled={working || needsSignIn || !!login.verified} onClick={() => void submit('test')}>{pending === 'test' && <LoaderCircle size={15} className="spin" />}{pending === 'test' ? copy.testing : copy.test}</button>
-        {profile && onRemove && <button type="button" className="quiet-button notice-error" disabled={working} onClick={() => void removeCurrent()}>{t('Remove connection…')}</button>}</div><div><button type="button" className="quiet-button" disabled={working} onClick={onClose}>{copy.cancel}</button><button ref={save} className="primary-button" disabled={working || needsSignIn}>{pending === 'save' ? copy.saving : copy.save}</button></div></footer>
+        {profile && onRemove && <button ref={remove} type="button" className="quiet-button notice-error" disabled={working} onClick={() => void removeCurrent()}>{t('Remove connection…')}</button>}</div><div><button type="button" className="quiet-button" disabled={working} onClick={onClose}>{copy.cancel}</button><button ref={save} className="primary-button" disabled={working || needsSignIn}>{pending === 'save' ? copy.saving : copy.save}</button></div></footer>
     </form>
   </dialog>;
 }

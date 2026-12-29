@@ -61,6 +61,7 @@ export function App() {
   const [activeId, setActiveId] = useState(() => tabs[0].id);
   const [profiles, setProfiles] = useState<ConnectionProfile[]>([]);
   const [form, setForm] = useState<{ profile: ConnectionProfile | null } | null>(null);
+  const [removing, setRemoving] = useState(false);
   const [layout, setLayout] = useState(() => ({ ...defaultLayout, theme: localStorage.getItem('rowquill.theme') === 'light' ? 'light' as const : 'dark' as const }));
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchSeed, setSearchSeed] = useState('');
@@ -588,7 +589,13 @@ export function App() {
     setCatalogEpoch(epoch => epoch + 1);
   }
 
+  // The Explorer menu is not modal: without this, work started during the awaits would be closed unasked.
   async function removeConnection(connectionId: string) {
+    setRemoving(true);
+    try { await removeIdleConnection(connectionId); } finally { setRemoving(false); }
+  }
+
+  async function removeIdleConnection(connectionId: string) {
     const affected = tabs.filter(item => item.connectionId === connectionId);
     if (affected.some(item => runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id))) {
       throw new Error(t('Wait for queries on this connection to finish before removing it.'));
@@ -598,7 +605,7 @@ export function App() {
     }
     await requireClosedTransactions(connectionId);
     await ipc.removeConnection(connectionId);
-    // The Explorer menu is not modal, so tabs may have changed while we waited.
+    // Queries on other connections keep updating tabs while we wait.
     const latest = openTabs.current;
     const connected = latest.filter(item => item.connectionId === connectionId);
     const closed = new Set(connected.filter(item => item.table || item.preview).map(item => item.id));
@@ -736,6 +743,11 @@ export function App() {
       status={<><span><span className={`connection-dot ${sessions.current.has(tab.id) ? 'local' : 'unassigned'}`} />{t((tab.status === 'unknown' || tab.status === 'idle') && engine === 'mysql' && sessions.current.has(tab.id) ? 'Console session open' : tab.status ? sessionLabels[tab.status] : sessions.current.has(tab.id) ? sessionLabels.idle : 'No active session')}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>{profile ? engineNames[engine] : 'SQL'} <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> {t('Switch panel')}</span></>}
     />
     {form && <ConnectionDialog profile={form.profile} credentialStorage={credentialStorage} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} onForgetEntra={forgetEnterpriseSignIn} onRemove={removeConnection} />}
+    {removing && <TableDialog title="Removing connection" busy onClose={() => {}}
+      // Chromium closes a dialog on a repeated Escape even when cancel is prevented.
+      onKeyDown={event => { if (event.key === 'Escape') event.preventDefault(); }}>
+      <div className="table-dialog-content"><p role="status" tabIndex={-1} data-autofocus>{t('Rowquill accepts input again when this finishes.')}</p></div>
+    </TableDialog>}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
     {details && <ObjectDetails object={details} engine={engineOf(profiles.find(item => item.id === details.connectionId))} close={() => setDetails(undefined)} follow={setDetails} onDebug={ipc.desktopAvailable ? openDebugger : undefined} />}
     {debuggerPanel && <PlpgsqlDebugger key={debuggerPanel.id} object={debuggerPanel.object} workspaceId={debuggerPanel.id} onClose={closeDebugger} />}

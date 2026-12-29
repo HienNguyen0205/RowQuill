@@ -99,13 +99,37 @@ test('keeps a connection with an open transaction and says why', async ({ page }
   const reason = 'Commit or roll back open transactions before changing this connection.';
   await chooseRemove(page);
   await expect(page.locator('.workspace-notice')).toContainText(reason);
+  await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toBeFocused();
   await page.getByRole('button', { name: 'Dismiss notice' }).click();
   await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('Shift+F10');
   await page.getByRole('button', { name: 'Edit connection' }).press('Enter');
   const edit = page.getByRole('dialog', { name: 'Edit connection' });
   await edit.getByRole('button', { name: 'Remove connection…' }).press('Enter');
   await expect(edit.getByRole('alert')).toContainText(reason);
+  await expect(edit.getByRole('button', { name: 'Remove connection…' })).toBeFocused();
   expect(messages).toEqual([removeQuestion, removeQuestion]);
   expect(await invocations(page)).not.toContain('remove_connection');
   await expect(page.getByText('In transaction', { exact: true }).first()).toBeVisible();
+});
+
+test('takes no input while a connection is being removed', async ({ page }) => {
+  await mountFixture(page, { holdRemoval: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  const run = (await page.getByRole('button', { name: /^Run/ }).boundingBox())!;
+  answerPrompts(page, true);
+  await chooseRemove(page);
+  await expect.poll(() => invocations(page)).toContain('remove_connection');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.mouse.click(run.x + run.width / 2, run.y + run.height / 2);
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await page.keyboard.press('ControlOrMeta+t');
+  expect(await invocations(page)).not.toContain('open_session');
+  await expect(page.getByRole('tab')).toHaveCount(1);
+  await expect(page.getByRole('dialog', { name: 'Removing connection' })).toBeVisible();
+  await closeWindow(page);
+  await expect.poll(() => invocations(page)).toContain('plugin:window|destroy');
+  await page.evaluate(() => (window as unknown as { __rowquillFixture: { releaseRemoval(): void } }).__rowquillFixture.releaseRemoval());
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toHaveCount(0);
 });

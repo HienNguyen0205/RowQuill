@@ -86,6 +86,7 @@ export const viMessages: Record<string, string> = {
   'Remove connection…': 'Xóa kết nối…',
   'Remove this connection and its saved credentials? Query history is kept.': 'Xóa kết nối này và thông tin đăng nhập đã lưu? Lịch sử truy vấn được giữ lại.',
   'Wait for queries on this connection to finish before removing it.': 'Chờ các truy vấn của kết nối này kết thúc trước khi xóa.',
+  'Removing connection': 'Đang xóa kết nối', 'Rowquill accepts input again when this finishes.': 'Rowquill nhận thao tác trở lại khi xong.',
   'Apply or discard pending table edits before removing this connection.': 'Áp dụng hoặc hủy các chỉnh sửa dữ liệu đang chờ trước khi xóa kết nối này.',
   'Sign-in verified. Save the connection to use it in the workspace.': 'Đã xác minh đăng nhập. Lưu kết nối để dùng trong workspace.',
   'Microsoft did not issue a refresh token. This sign-in lasts for this app session.': 'Microsoft không cấp mã làm mới. Đăng nhập này có hiệu lực trong phiên ứng dụng.',
