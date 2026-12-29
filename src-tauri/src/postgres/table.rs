@@ -114,6 +114,7 @@ pub(crate) struct TableMetadata {
     pub can_insert: bool,
     pub can_update: bool,
     pub can_delete: bool,
+    unvalidated_not_null: bool,
 }
 
 pub(crate) fn table_error(error: tokio_postgres::Error) -> AppError {
@@ -158,7 +159,7 @@ pub(crate) async fn metadata(
     object: &ObjectRef,
 ) -> Result<TableMetadata, AppError> {
     let qualified = qualified(profile, object)?;
-    let header = client.query_opt("SELECT c.oid, c.relkind::text, has_table_privilege(c.oid, 'INSERT'), has_table_privilege(c.oid, 'UPDATE'), has_table_privilege(c.oid, 'DELETE') FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r','p','v','m','f')", &[&object.schema.as_deref().unwrap_or_default(), &object.name]).await.map_err(table_error)?
+    let header = client.query_opt("SELECT c.oid, c.relkind::text, has_table_privilege(c.oid, 'INSERT'), has_table_privilege(c.oid, 'UPDATE'), has_table_privilege(c.oid, 'DELETE'), EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'n' AND NOT k.convalidated) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r','p','v','m','f')", &[&object.schema.as_deref().unwrap_or_default(), &object.name]).await.map_err(table_error)?
         .ok_or_else(|| AppError::new("table_object", "This relation was removed or renamed. Refresh the explorer.", true))?;
     let oid = header.get::<_, u32>(0);
     let kind = header.get::<_, String>(1);
@@ -220,6 +221,7 @@ pub(crate) async fn metadata(
         can_insert: header.get(2),
         can_update: header.get(3),
         can_delete: header.get(4),
+        unvalidated_not_null: header.get(5),
     })
 }
 
@@ -351,12 +353,11 @@ pub async fn browse(
             } else {
                 format!("r.{}::pg_catalog.text COLLATE \"C\"", ident(&column.name))
             };
-            // Foreign tables do not enforce NOT NULL.
-            order.push(sort_term(
-                &expression,
-                sort.descending,
-                column.nullable || meta.kind == "f",
-            ));
+            // Foreign tables and NOT VALID constraints (PostgreSQL 18) can hold NULL despite NOT NULL.
+            // shortcut: nullable DESC keeps NULLS LAST, which a default index cannot serve, and a
+            // foreign partition may still place unenforced NULLs first; revisit if either is reported.
+            let nullable = column.nullable || meta.kind == "f" || meta.unvalidated_not_null;
+            order.push(sort_term(&expression, sort.descending, nullable));
         }
     }
     for key in &meta.table.primary_key {
