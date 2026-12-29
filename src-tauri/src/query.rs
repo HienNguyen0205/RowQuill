@@ -30,7 +30,6 @@ use tokio_postgres::{
 pub const ROW_LIMIT: usize = 10_000;
 pub const BATCH_ROWS: usize = 256;
 const BYTE_LIMIT: usize = 32 * 1024 * 1024;
-pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -116,6 +115,7 @@ pub(crate) type EventSink = Box<dyn Fn(QueryEvent) -> bool + Send + Sync>;
 pub(crate) struct Run {
     pub id: String,
     pub owner: String,
+    pub timeout: Duration,
     stop: watch::Sender<Stop>,
     permits: Arc<Semaphore>,
     outstanding: Mutex<HashMap<u32, OwnedSemaphorePermit>>,
@@ -123,10 +123,11 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    pub fn new(id: String, owner: String, send: EventSink) -> Self {
+    pub fn new(id: String, owner: String, timeout: Duration, send: EventSink) -> Self {
         Self {
             id,
             owner,
+            timeout,
             stop: watch::channel(Stop::None).0,
             permits: Arc::new(Semaphore::new(2)),
             outstanding: Mutex::default(),
@@ -441,7 +442,7 @@ pub(crate) async fn execute(
             biased;
             reason = signal.wait_for(|reason| *reason != Stop::None) => Err(reason.map_or(Stop::Close, |reason| *reason)),
             result = &mut query => Ok(result),
-            _ = sleep(QUERY_TIMEOUT) => { run.stop(Stop::Timeout); Err(Stop::Timeout) }
+            _ = sleep(run.timeout) => { run.stop(Stop::Timeout); Err(Stop::Timeout) }
         };
         match event {
             Ok(Err((error, _)))
@@ -456,7 +457,7 @@ pub(crate) async fn execute(
             Ok(Ok(true)) => (RunStatus::Succeeded, None, connection.client.is_closed()),
             Ok(Ok(false)) => match *run.stop.borrow() {
                 Stop::Close => (RunStatus::Disconnected, None, true),
-                Stop::Timeout => (RunStatus::Failed, Some(timeout_error()), true),
+                Stop::Timeout => (RunStatus::Failed, Some(timeout_error(run.timeout)), true),
                 _ => (
                     RunStatus::Cancelled,
                     None,
@@ -493,7 +494,7 @@ pub(crate) async fn execute(
                 } else if confirmed {
                     (
                         RunStatus::Cancelled,
-                        (stop == Stop::Timeout).then(timeout_error),
+                        (stop == Stop::Timeout).then(|| timeout_error(run.timeout)),
                         true,
                     )
                 } else if matches!(result, Ok(Ok(true))) {
@@ -501,7 +502,7 @@ pub(crate) async fn execute(
                 } else if matches!(result, Ok(Ok(false))) && stop == Stop::Cancel {
                     (RunStatus::Cancelled, None, true)
                 } else if stop == Stop::Timeout {
-                    (RunStatus::Failed, Some(timeout_error()), true)
+                    (RunStatus::Failed, Some(timeout_error(run.timeout)), true)
                 } else {
                     (
                         RunStatus::Disconnected,
@@ -534,12 +535,15 @@ fn commit_unknown() -> (RunStatus, Option<AppError>, bool) {
     )
 }
 
-fn timeout_error() -> AppError {
-    AppError::new(
-        "timeout",
-        "The query exceeded its 120-second time limit.",
-        true,
+pub(crate) fn timeout_message(limit: Duration) -> String {
+    format!(
+        "The query exceeded its {}-second time limit.",
+        limit.as_secs()
     )
+}
+
+fn timeout_error(limit: Duration) -> AppError {
+    AppError::new("timeout", timeout_message(limit), true)
 }
 
 fn outcome(
@@ -596,6 +600,7 @@ mod tests {
         let run = Run::new(
             "run".into(),
             "owner".into(),
+            Duration::from_secs(120),
             Box::new(move |event| {
                 if let QueryEvent::Message { message, .. } = event {
                     sink.lock().unwrap().push(message);

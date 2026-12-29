@@ -193,7 +193,7 @@ impl Session {
             biased;
             reason = run.stopped() => Err(reason),
             result = &mut task => Ok(result),
-            _ = sleep(query::QUERY_TIMEOUT) => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
+            _ = sleep(run.timeout) => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
         };
         let (result, stop) = match first {
             Ok(result) => (Some(result), Stop::None),
@@ -204,7 +204,8 @@ impl Session {
         };
         let (status, error, closed, progress) = match result {
             Some(Ok(Ok((progress, result)))) => {
-                let (status, error, closed) = sqlite_outcome(run.stop_reason(), stop, result);
+                let (status, error, closed) =
+                    sqlite_outcome(run.stop_reason(), stop, run.timeout, result);
                 (status, error, closed, progress)
             }
             None => (
@@ -234,6 +235,7 @@ impl Session {
 fn sqlite_outcome(
     current: Stop,
     stop: Stop,
+    limit: Duration,
     result: Result<Completion, AppError>,
 ) -> (RunStatus, Option<AppError>, bool) {
     if current == Stop::Close {
@@ -252,7 +254,7 @@ fn sqlite_outcome(
             RunStatus::Failed,
             Some(AppError::new(
                 "sqlite_timeout",
-                "The SQLite query timed out.",
+                query::timeout_message(limit),
                 false,
             )),
             false,

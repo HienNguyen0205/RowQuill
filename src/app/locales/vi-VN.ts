@@ -204,7 +204,7 @@ export const viMessages: Record<string, string> = {
   'Local': 'Cục bộ', 'Development': 'Phát triển', 'Staging': 'Tiền sản xuất', 'Production': 'Sản xuất',
   'Connected to': 'Đã kết nối đến', 'This connection sends traffic without TLS.': 'Kết nối này truyền dữ liệu mà không dùng TLS.',
   'Enter a name, host, port, database and user.': 'Nhập tên, máy chủ, cổng, cơ sở dữ liệu và người dùng.',
-  'Connection timeout (seconds)': 'Thời hạn kết nối (giây)', 'SSH tunnel': 'Đường hầm SSH', 'Configure SSH': 'Cấu hình SSH',
+  'Connection timeout (seconds)': 'Thời hạn kết nối (giây)', 'Query timeout (seconds)': 'Thời hạn truy vấn (giây)', 'Enter a query timeout between 10 and 86,400 seconds.': 'Nhập thời hạn truy vấn từ 10 đến 86.400 giây.', 'SSH tunnel': 'Đường hầm SSH', 'Configure SSH': 'Cấu hình SSH',
   'Use an SSH tunnel': 'Dùng đường hầm SSH', 'SSH host': 'Máy chủ SSH', 'SSH port': 'Cổng SSH', 'SSH user': 'Người dùng SSH',
   'SSH authentication': 'Xác thực SSH', 'Private key': 'Khóa riêng', 'Choose known_hosts': 'Chọn tệp known_hosts',
   'Choose private key': 'Chọn khóa riêng', 'SSH password': 'Mật khẩu SSH', 'Private key passphrase': 'Cụm mật khẩu của khóa riêng',
@@ -249,6 +249,12 @@ export const viMessages: Record<string, string> = {
   'PostgreSQL will run the statement. Writes and other side effects can take effect.': 'PostgreSQL sẽ thực thi câu lệnh. Thao tác ghi và các tác động khác có thể xảy ra.',
 };
 
+// Messages that carry a number.
+export const viPatterns: [RegExp, string][] = [
+  [/^The query exceeded its (\d+)-second time limit\.$/, 'Truy vấn đã vượt giới hạn $1 giây.'],
+  [/^The execution plan exceeded its (\d+)-second time limit\. The session was closed\.$/, 'Kế hoạch thực thi đã vượt giới hạn $1 giây. Phiên đã đóng.'],
+];
+
 export const viErrors: Record<string, string> = {
   debug_extension: 'Cần nạp plugin_debugger và cài pldbgapi phiên bản 1.1 hoặc 1.2 trên PostgreSQL.',
   debug_permission: 'Role hiện tại thiếu quyền gỡ lỗi hoặc thực thi thủ tục.',
@@ -281,6 +287,7 @@ export const viErrors: Record<string, string> = {
   ssh_private_key: 'Không mở được khóa riêng SSH. Kiểm tra tệp và cụm mật khẩu.',
   ssh_forward: 'SSH không mở được kênh đến máy chủ PostgreSQL.',
   connection_timeout_range: 'Nhập thời hạn kết nối từ 3 đến 120 giây.',
+  query_timeout_range: 'Nhập thời hạn truy vấn từ 10 đến 86.400 giây.',
   session_closed: 'Phiên đã đóng. Lần chạy tiếp theo sẽ mở phiên mới.',
   edit_conflict: 'Một hàng hoặc cấu trúc bảng đã thay đổi. Đã rollback cả đợt chỉnh sửa.',
   commit_unknown: 'Cơ sở dữ liệu chưa xác nhận commit. Kiểm tra dữ liệu trước khi thử lại.',

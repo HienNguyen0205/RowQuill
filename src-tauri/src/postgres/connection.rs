@@ -361,6 +361,7 @@ pub fn profile_from_url(
             grid_read_only: false,
             ssh: None,
             connect_timeout_seconds: 10,
+            query_timeout_seconds: 120,
         },
         password,
     ))

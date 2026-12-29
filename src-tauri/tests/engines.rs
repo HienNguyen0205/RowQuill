@@ -1096,3 +1096,51 @@ async fn sqlite_real_values_keep_their_type() {
         ]]
     );
 }
+
+async fn assert_time_limit(mut profile: ConnectionProfile, password: Option<&str>, sql: &str) {
+    profile.query_timeout_seconds = 10;
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions.open("test", &profile, password).await.unwrap();
+    let started = std::time::Instant::now();
+    let (event, _) = finish(&sessions, start(&sessions, &session, sql)).await;
+    let elapsed = started.elapsed().as_secs();
+    assert!((10..16).contains(&elapsed), "{elapsed}");
+    assert!(
+        matches!(&event, QueryEvent::Finished { error: Some(error), .. }
+            if error.message == "The query exceeded its 10-second time limit."),
+        "{event:?}"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_query_timeout_follows_the_connection() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("timeout.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE t (x)")
+        .unwrap();
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "Timeout", "database": "timeout.sqlite",
+        "sqlitePath": path.to_str().unwrap(), "environment": "local", "saveHistory": false
+    }))
+    .unwrap();
+    assert_time_limit(
+        profile,
+        None,
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT count(*) FROM n",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_query_timeout_follows_the_connection() {
+    let (profile, password) = mysql_fixture();
+    assert_time_limit(
+        profile,
+        Some(&password),
+        "SELECT count(*) FROM information_schema.columns a, information_schema.columns b, information_schema.columns c",
+    )
+    .await;
+}

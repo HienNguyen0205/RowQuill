@@ -80,6 +80,8 @@ pub struct ConnectionProfile {
     pub ssh: Option<crate::ssh::SshConfig>,
     #[serde(default = "default_timeout")]
     pub connect_timeout_seconds: u16,
+    #[serde(default = "default_query_timeout")]
+    pub query_timeout_seconds: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sqlite_path: Option<String>,
     #[serde(default)]
@@ -88,6 +90,10 @@ pub struct ConnectionProfile {
 
 fn default_timeout() -> u16 {
     10
+}
+
+fn default_query_timeout() -> u32 {
+    120
 }
 
 pub enum CredentialChange {
@@ -239,6 +245,13 @@ impl ConnectionProfile {
             return Err(AppError::new(
                 "connection_timeout_range",
                 "Enter a connection timeout between 3 and 120 seconds.",
+                false,
+            ));
+        }
+        if !(10..=86_400).contains(&self.query_timeout_seconds) {
+            return Err(AppError::new(
+                "query_timeout_range",
+                "Enter a query timeout between 10 and 86,400 seconds.",
                 false,
             ));
         }
@@ -855,5 +868,24 @@ mod entra_tests {
             first.database_secret_for(&current).await.unwrap_err().code,
             "entra_sign_in"
         );
+    }
+}
+
+#[cfg(test)]
+mod query_timeout_tests {
+    use super::*;
+
+    #[test]
+    fn query_timeout_defaults_to_120_and_stays_within_range() {
+        let mut profile: ConnectionProfile = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(), "label": "Saved earlier", "host": "localhost", "port": 5432,
+            "database": "postgres", "user": "postgres", "environment": "local", "saveHistory": true
+        }))
+        .unwrap();
+        assert_eq!(profile.query_timeout_seconds, 120);
+        for (seconds, valid) in [(9, false), (10, true), (86_400, true), (86_401, false)] {
+            profile.query_timeout_seconds = seconds;
+            assert_eq!(profile.validate().is_ok(), valid, "{seconds}");
+        }
     }
 }

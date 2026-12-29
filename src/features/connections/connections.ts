@@ -24,13 +24,14 @@ export function newConnection(engine: Engine = 'postgres'): ConnectionProfile {
   return { id: crypto.randomUUID(), engine, label: `Local ${engineNames[engine]}`, host: sqlite ? '' : 'localhost',
     port: sqlite ? 0 : engine === 'mysql' ? 3306 : 5432, database: engine === 'postgres' ? 'postgres' : '',
     user: engine === 'postgres' ? 'postgres' : '', tls: sqlite ? { mode: 'disabled' } : { mode: 'verifyFull' },
-    environment: 'local', saveHistory: true, connectTimeoutSeconds: 10 };
+    environment: 'local', saveHistory: true, connectTimeoutSeconds: 10, queryTimeoutSeconds: 120 };
 }
 
 export function connectionRequiresReconnect(previous: ConnectionProfile, next: ConnectionProfile) {
   return engineOf(previous) !== engineOf(next) || previous.sqlitePath !== next.sqlitePath || !!previous.sqliteReadOnly !== !!next.sqliteReadOnly ||
     previous.host !== next.host || previous.port !== next.port || previous.database !== next.database ||
     previous.user !== next.user || previous.tls.mode !== next.tls.mode || previous.connectTimeoutSeconds !== next.connectTimeoutSeconds ||
+    (previous.queryTimeoutSeconds ?? 120) !== (next.queryTimeoutSeconds ?? 120) ||
     previous.entra?.tenantId !== next.entra?.tenantId || previous.entra?.clientId !== next.entra?.clientId ||
     JSON.stringify(previous.ssh ?? null) !== JSON.stringify(next.ssh ?? null) ||
     (previous.tls.mode === 'verifyFull' && next.tls.mode === 'verifyFull' && previous.tls.caPem !== next.tls.caPem);

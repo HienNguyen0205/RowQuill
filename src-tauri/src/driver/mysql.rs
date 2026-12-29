@@ -257,7 +257,7 @@ impl Session {
                 biased;
                 reason = run.stopped() => Err(reason),
                 result = &mut stream => Ok(result),
-                _ = sleep(query::QUERY_TIMEOUT) => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
+                _ = sleep(run.timeout) => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
             };
             match result {
                 Ok((Ok(()), closed)) => (RunStatus::Succeeded, None, closed),
@@ -290,7 +290,7 @@ impl Session {
                                         RunStatus::Failed,
                                         Some(AppError::new(
                                             "mysql_timeout",
-                                            "MySQL interrupted the query after the time limit.",
+                                            query::timeout_message(run.timeout),
                                             false,
                                         )),
                                         true,

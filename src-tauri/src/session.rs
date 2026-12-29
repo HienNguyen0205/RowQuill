@@ -32,6 +32,7 @@ struct Session {
     profile_id: String,
     driver: SessionDriver,
     active: Option<String>,
+    query_timeout: Duration,
 }
 
 #[derive(Clone)]
@@ -208,6 +209,7 @@ impl Sessions {
                 profile_id: profile.id.clone(),
                 driver,
                 active: None,
+                query_timeout: Duration::from_secs(profile.query_timeout_seconds.into()),
             },
         );
         Ok(id)
@@ -326,7 +328,12 @@ impl Sessions {
             };
             session.active = Some(run_id.clone());
             let driver = session.driver.clone();
-            let run = Arc::new(Run::new(run_id.clone(), owner.to_owned(), send));
+            let run = Arc::new(Run::new(
+                run_id.clone(),
+                owner.to_owned(),
+                session.query_timeout,
+                send,
+            ));
             registry.runs.insert(run_id.clone(), run.clone());
             (driver, ranges, run)
         };
@@ -488,8 +495,9 @@ impl Sessions {
     ) -> Result<ExplainPlan, AppError> {
         let sql = explain::explain_sql(sql, mode, confirmed)?;
         let mut command = self.reserve(owner, id)?;
+        let limit = command.observer.profile.query_timeout_seconds;
         match tokio::time::timeout(
-            Duration::from_secs(120),
+            Duration::from_secs(limit.into()),
             explain::query_plan(&command.connection.client, &sql, mode),
         )
         .await
@@ -505,7 +513,9 @@ impl Sessions {
                     tokio::time::timeout(Duration::from_secs(5), command.connection.cancel()).await;
                 Err(AppError::new(
                     "explain_timeout",
-                    "The execution plan timed out. The session was closed.",
+                    format!(
+                        "The execution plan exceeded its {limit}-second time limit. The session was closed."
+                    ),
                     true,
                 ))
             }

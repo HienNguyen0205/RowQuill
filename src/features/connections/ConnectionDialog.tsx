@@ -108,6 +108,11 @@ export function ConnectionDialog({ profile, credentialStorage = 'windows', onClo
       setError(localFile ? t('Enter a name and choose an existing SQLite database file.') : copy.profileError);
       return;
     }
+    const limit = cleaned.queryTimeoutSeconds ?? 120;
+    if (!Number.isInteger(limit) || limit < 10 || limit > 86400) {
+      setError(t('Enter a query timeout between 10 and 86,400 seconds.'));
+      return;
+    }
     if (cleaned.entra) {
       const ids = { tenantId: cleaned.entra.tenantId.trim(), clientId: cleaned.entra.clientId.trim() };
       if (!guid.test(ids.tenantId) || !guid.test(ids.clientId)) {
@@ -217,6 +222,7 @@ export function ConnectionDialog({ profile, credentialStorage = 'windows', onClo
         </>}
         <label>{t('Connection timeout (seconds)')}<input type="number" min={3} max={120} value={draft.connectTimeoutSeconds ?? 10} onChange={event => update('connectTimeoutSeconds', Number(event.target.value))} /></label>
         </>}
+        <label>{t('Query timeout (seconds)')}<input type="number" min={10} max={86400} value={draft.queryTimeoutSeconds ?? 120} onChange={event => update('queryTimeoutSeconds', Number(event.target.value))} /></label>
         <label>{copy.environment}<select value={draft.environment} onChange={event => update('environment', event.target.value as Environment)}>{Object.entries(environmentLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
         <label className="check-field wide-field"><input type="checkbox" checked={draft.saveHistory} onChange={event => update('saveHistory', event.target.checked)} /> {t('Save query history for this connection')}</label>
         {engine === 'postgres' && <label className="check-field wide-field"><input type="checkbox" checked={draft.gridReadOnly ?? false} onChange={event => update('gridReadOnly', event.target.checked)} /> {t('Open table data read-only')}</label>}

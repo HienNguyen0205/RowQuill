@@ -25,6 +25,7 @@ export interface ConnectionProfile {
   gridReadOnly?: boolean;
   ssh?: SshConfig | null;
   connectTimeoutSeconds?: number;
+  queryTimeoutSeconds?: number;
   sqlitePath?: string;
   sqliteReadOnly?: boolean;
 }
