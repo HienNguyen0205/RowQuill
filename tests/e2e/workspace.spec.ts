@@ -33,6 +33,8 @@ async function openTransaction(page: Page) {
 const invocations = (page: Page) => page.evaluate(() => (window as unknown as { __rowquillFixture: { invocations: string[] } }).__rowquillFixture.invocations);
 const closeWindow = (page: Page) => page.evaluate(() => (window as unknown as { __rowquillFixture: { close(): unknown } }).__rowquillFixture.close());
 
+const closeQuestion = 'Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?';
+
 function answerPrompts(page: Page, accept: boolean) {
   const messages: string[] = [];
   page.on('dialog', prompt => { messages.push(prompt.message()); void (accept ? prompt.accept() : prompt.dismiss()); });
@@ -52,7 +54,7 @@ test('keeps the window open when discarding a transaction is declined', async ({
   await openTransaction(page);
   const messages = answerPrompts(page, false);
   await closeWindow(page);
-  expect(messages).toEqual(['Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?']);
+  expect(messages).toEqual([closeQuestion]);
   expect(await invocations(page)).not.toContain('plugin:window|destroy');
 });
 
@@ -62,6 +64,56 @@ test('closes the window after the transaction prompt is accepted', async ({ page
   await closeWindow(page);
   await expect.poll(() => invocations(page)).toContain('plugin:window|destroy');
   expect(messages).toHaveLength(1);
+});
+
+async function startQuery(page: Page, options: Parameters<typeof mountFixture>[1]) {
+  await mountFixture(page, options);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByRole('button', { name: /^Run/ }).click();
+  await expect.poll(() => invocations(page)).toContain('start_query');
+}
+
+test('asks before closing the window during a running explain', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByText('SQL tools', { exact: true }).click();
+  await page.getByRole('button', { name: 'Explain', exact: true }).click();
+  await expect.poll(() => invocations(page)).toContain('explain_query');
+  let accept = false;
+  const messages: string[] = [];
+  page.on('dialog', prompt => { messages.push(prompt.message()); void (accept ? prompt.accept() : prompt.dismiss()); });
+  await closeWindow(page);
+  expect(messages).toEqual([closeQuestion]);
+  expect(await invocations(page)).not.toContain('plugin:window|destroy');
+  accept = true;
+  await closeWindow(page);
+  expect(messages).toEqual([closeQuestion, closeQuestion]);
+  expect(await invocations(page)).toContain('plugin:window|destroy');
+});
+
+test('stops a running query before the window closes', async ({ page }) => {
+  await startQuery(page, { holdQuery: true });
+  const messages = answerPrompts(page, true);
+  await closeWindow(page);
+  expect(messages).toEqual([closeQuestion]);
+  expect((await invocations(page)).slice(-4)).toEqual(['save_productivity_settings', 'cancel_query', 'query cancelled', 'plugin:window|destroy']);
+});
+
+test('closes the window when a running query does not stop', async ({ page }) => {
+  await startQuery(page, { holdQuery: true, ignoreCancel: true });
+  answerPrompts(page, true);
+  await closeWindow(page);
+  expect((await invocations(page)).slice(-2)).toEqual(['cancel_query', 'plugin:window|destroy']);
+});
+
+test('keeps a query running when the workspace cannot be saved before closing', async ({ page }) => {
+  await startQuery(page, { holdQuery: true });
+  answerPrompts(page, true);
+  await page.evaluate(() => (window as unknown as { __rowquillFixture: { failSaves(): void } }).__rowquillFixture.failSaves());
+  await closeWindow(page);
+  await expect(page.locator('.workspace-notice')).toContainText('The workspace could not be saved.');
+  expect(await invocations(page)).not.toContain('cancel_query');
+  expect(await invocations(page)).not.toContain('plugin:window|destroy');
 });
 
 const removeQuestion = 'Remove this connection and its saved credentials? Query history is kept.';

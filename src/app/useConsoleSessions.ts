@@ -49,8 +49,8 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
 
   function hasSession(id: string) { return sessions.current.has(id); }
   function isQuerying(id: string) { return runs.current.has(id); }
+  // App's window-close handler keeps the first render's hook, so isToolRunning, holdsWork and stopAll may read only refs and arguments.
   function isToolRunning(id: string) { return sessionTools.current.has(id); }
-  function toolsRunning() { return sessionTools.current.size > 0; }
   function isBusy(id: string) { return isQuerying(id) || isToolRunning(id); }
   function holdsWork(tab: ConsoleTab) { return statusHoldsWork(tab.status, hasSession(tab.id), isQuerying(tab.id)); }
 
@@ -199,5 +199,13 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     if (context.started) void ipc.cancelQuery(context.id).catch(error => notify(errorMessage(error)));
   }
 
-  return { acknowledge, hasSession, isQuerying, isToolRunning, toolsRunning, isBusy, holdsWork, liveStatuses, run, cancel, transaction, explain, close, forgetSession };
+  async function stopAll() {
+    const deadline = Date.now() + 2000;
+    while (runs.current.size && Date.now() < deadline) {
+      for (const id of runs.current.keys()) cancel(id);
+      await new Promise(resolve => window.setTimeout(resolve, 20));
+    }
+  }
+
+  return { acknowledge, hasSession, isQuerying, isToolRunning, isBusy, holdsWork, liveStatuses, run, cancel, stopAll, transaction, explain, close, forgetSession };
 }

@@ -119,11 +119,11 @@ export function App() {
     }).catch(error => { if (active) { canPersist.current = false; setNotice(errorMessage(error)); } })
       .finally(() => { if (active) setReady(true); });
     const listener = ipc.onWindowClose(async event => {
-      if (tableWrites.current.size || consoles.toolsRunning()) { event.preventDefault(); setNotice('Wait for active transactions or SQL tools to finish before closing.'); return; }
+      if (tableWrites.current.size) { event.preventDefault(); setNotice('Wait for the table transaction to finish.'); return; }
       // This effect runs once, so the locale comes from the settings ref rather than the captured t().
       const stopDataTool = dataToolBusy.current;
       if (stopDataTool && !window.confirm(localizeMessage('A data tool is still running. Stop it and close Rowquill?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
-      if (openTabs.current.some(consoles.holdsWork) && !window.confirm(localizeMessage('Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
+      if (openTabs.current.some(item => consoles.holdsWork(item) || consoles.isToolRunning(item.id)) && !window.confirm(localizeMessage('Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
       if (tableEdits.current.size && !window.confirm('Close Rowquill and discard unapplied table changes?')) { event.preventDefault(); return; }
       window.clearTimeout(workspaceTimer.current);
       try {
@@ -135,6 +135,8 @@ export function App() {
         }
         if (canPersist.current && latestSnapshot.current) await writeWorkspace.current(latestSnapshot.current);
         if (currentSettings.current !== emptySettings) await writeSettings.current(currentSettings.current);
+        // Last, so a failed save keeps the queries running.
+        await consoles.stopAll();
       }
       catch (error) { event.preventDefault(); setNotice(errorMessage(error)); }
     });
