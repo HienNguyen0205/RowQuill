@@ -150,3 +150,65 @@ async fn rolls_back_batch_when_composite_pk_row_changes() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn filters_and_sorts_keep_null_rows_in_place() {
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))
+            .unwrap();
+    let server = connect(&profile, password.as_deref().map(String::as_str))
+        .await
+        .unwrap();
+    let name = format!("rq_filters_{}", uuid::Uuid::new_v4().simple());
+    server.client.batch_execute(&format!("CREATE TABLE public.{name} (id integer PRIMARY KEY, note text); INSERT INTO public.{name} VALUES (1, 'a'), (2, NULL), (3, 'b')")).await.unwrap();
+    let request = TableBrowseRequest {
+        object: ObjectRef {
+            connection_id: profile.id.clone(),
+            database: profile.database.clone(),
+            schema: Some("public".into()),
+            kind: ObjectKind::Table,
+            name: name.clone(),
+            relation: None,
+            data_type: None,
+        },
+        filters: vec![],
+        sort: vec![],
+        cursor: None,
+        page_size: 10,
+    };
+    let filter = |column: &str, value: Option<&str>| Filter {
+        column: column.into(),
+        value: value.map(Into::into),
+    };
+    let mut seen = Vec::new();
+    for (filters, descending) in [
+        (vec![filter("note", None)], false),
+        (vec![filter("note", Some("a"))], false),
+        (vec![filter("note", None), filter("id", Some("2"))], false),
+        (vec![], true),
+    ] {
+        let mut request = request.clone();
+        request.filters = filters;
+        if descending {
+            request.sort = vec![Sort {
+                column: "note".into(),
+                descending,
+            }];
+        }
+        let page = browse(&server.client, &profile, &request).await;
+        seen.push(page.map(|page| {
+            page.rows
+                .into_iter()
+                .map(|row| row.cells[0].clone().unwrap())
+                .collect::<Vec<_>>()
+                .join(",")
+        }));
+    }
+    server
+        .client
+        .batch_execute(&format!("DROP TABLE public.{name}"))
+        .await
+        .unwrap();
+    let seen: Vec<_> = seen.into_iter().map(Result::unwrap).collect();
+    assert_eq!(seen, ["2", "1", "2", "3,1,2"]);
+}

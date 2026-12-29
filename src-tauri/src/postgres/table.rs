@@ -270,6 +270,20 @@ pub(crate) fn parameter(position: usize, column: &Column) -> Result<String, AppE
     ))
 }
 
+// `=`, `IS NULL` and a bare ASC/DESC can use a btree index; `IS NOT DISTINCT FROM` cannot.
+fn filter_term(name: &str, parameter: Option<&str>) -> String {
+    match parameter {
+        Some(parameter) => format!("{name} = {parameter}"),
+        None => format!("{name} IS NULL"),
+    }
+}
+
+fn sort_term(expression: &str, descending: bool, nullable: bool) -> String {
+    let direction = if descending { "DESC" } else { "ASC" };
+    let nulls = if nullable { " NULLS LAST" } else { "" };
+    format!("{expression} {direction}{nulls}")
+}
+
 pub async fn browse(
     client: &impl GenericClient,
     profile: &ConnectionProfile,
@@ -319,12 +333,13 @@ pub async fn browse(
     let mut params: Vec<&(dyn ToSql + Sync)> = Vec::new();
     for filter in &request.filters {
         let column = meta.column(&filter.column)?;
-        params.push(&filter.value);
-        predicates.push(format!(
-            "r.{} IS NOT DISTINCT FROM {}",
-            ident(&column.name),
-            parameter(params.len(), column)?
-        ));
+        // Rendered for NULL too, so unsupported column types are still rejected.
+        let typed = parameter(params.len() + 1, column)?;
+        let typed = filter.value.as_ref().map(|_| {
+            params.push(&filter.value);
+            typed.as_str()
+        });
+        predicates.push(filter_term(&format!("r.{}", ident(&column.name)), typed));
     }
     let mut visited = HashSet::new();
     let mut order = Vec::new();
@@ -336,9 +351,11 @@ pub async fn browse(
             } else {
                 format!("r.{}::pg_catalog.text COLLATE \"C\"", ident(&column.name))
             };
-            order.push(format!(
-                "{expression} {} NULLS LAST",
-                if sort.descending { "DESC" } else { "ASC" }
+            // Foreign tables do not enforce NOT NULL.
+            order.push(sort_term(
+                &expression,
+                sort.descending,
+                column.nullable || meta.kind == "f",
             ));
         }
     }
@@ -416,4 +433,20 @@ pub async fn browse(
         can_update: editable && meta.can_update,
         can_delete: editable && meta.can_delete,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_and_sort_terms_stay_index_friendly() {
+        assert_eq!(filter_term("r.\"id\"", Some("$1")), "r.\"id\" = $1");
+        assert_eq!(filter_term("r.\"id\"", None), "r.\"id\" IS NULL");
+        assert_eq!(sort_term("r.\"id\"", true, false), "r.\"id\" DESC");
+        assert_eq!(
+            sort_term("r.\"id\"", true, true),
+            "r.\"id\" DESC NULLS LAST"
+        );
+    }
 }
