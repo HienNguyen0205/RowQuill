@@ -613,8 +613,14 @@ pub(super) async fn browse(
 ) -> Result<TablePage, AppError> {
     let name = qualified(profile, &request.object, &profile.database)?;
     let mut conn = connect_read(profile, password, 15).await?;
+    // A table without a key is sorted by every column, which overflows the 256 KiB default (error 1038).
+    // Memory is taken only as the sort needs it.
+    // shortcut: 16 MiB per sort; rows of around a megabyte across several columns can still overflow it.
+    conn.query_drop("SET SESSION sort_buffer_size = 16777216")
+        .await
+        .map_err(|error| query_error(&error))?;
     let (columns, keys) = columns(&mut conn, &request.object).await?;
-    let (sql, values) = page_query(profile.engine, request, &name, &columns, &keys)?;
+    let (sql, values) = page_query(profile.engine, request, &name, &columns, &keys, None)?;
     let mut result = conn
         .exec_iter(
             sql,

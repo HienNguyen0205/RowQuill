@@ -393,6 +393,27 @@ fn columns(conn: &Connection, object: &ObjectRef) -> Result<(Vec<Column>, Vec<St
     Ok((columns, keys.into_iter().map(|(_, name)| name).collect()))
 }
 
+// The name that reaches the row id of this table, if it has one and no column hides it.
+pub(super) fn row_id(
+    conn: &Connection,
+    table: &str,
+    columns: &[Column],
+) -> Result<Option<&'static str>, AppError> {
+    let present: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND name = ? AND type = 'table' AND wr = 0)",
+            [table],
+            |row| row.get(0),
+        )
+        .map_err(query_error)?;
+    Ok(["rowid", "_rowid_", "oid"].into_iter().find(|alias| {
+        present
+            && !columns
+                .iter()
+                .any(|column| column.name.eq_ignore_ascii_case(alias))
+    }))
+}
+
 pub(super) async fn browse(
     profile: &ConnectionProfile,
     request: &TableBrowseRequest,
@@ -402,7 +423,15 @@ pub(super) async fn browse(
     let request = request.clone();
     read(profile, move |conn| {
         let (columns, keys) = columns(conn, &request.object)?;
-        let (sql, values) = page_query(profile_copy.engine, &request, &name, &columns, &keys)?;
+        let row_id = row_id(conn, &request.object.name, &columns)?;
+        let (sql, values) = page_query(
+            profile_copy.engine,
+            &request,
+            &name,
+            &columns,
+            &keys,
+            row_id,
+        )?;
         let mut statement = conn.prepare(&sql).map_err(query_error)?;
         let mut raw = statement
             .query(params_from_iter(values))

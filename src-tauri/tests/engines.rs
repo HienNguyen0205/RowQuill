@@ -637,6 +637,181 @@ async fn mysql_session_reports_transaction_state() {
     query(&sessions, &session, &format!("DROP TABLE {table}")).await;
 }
 
+fn sqlite_or_mysql_object(profile: &ConnectionProfile, schema: &str, name: &str) -> ObjectRef {
+    ObjectRef {
+        connection_id: profile.id.clone(),
+        database: profile.database.clone(),
+        schema: Some(schema.into()),
+        kind: ObjectKind::Table,
+        name: name.into(),
+        relation: None,
+        data_type: None,
+    }
+}
+
+// Every page of a ten-row browse, in order.
+async fn all_rows(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    object: ObjectRef,
+    sort: &str,
+) -> Result<Vec<Vec<Option<String>>>, rowquill::error::AppError> {
+    let mut request = TableBrowseRequest {
+        object,
+        cursor: None,
+        page_size: 10,
+        filters: Vec::new(),
+        sort: vec![Sort {
+            column: sort.into(),
+            descending: false,
+        }],
+    };
+    let mut rows = Vec::new();
+    loop {
+        let page = driver::browse(profile, credentials, &request).await?;
+        rows.extend(page.rows.into_iter().map(|row| row.cells));
+        request.cursor = page.next_cursor;
+        if request.cursor.is_none() {
+            return Ok(rows);
+        }
+    }
+}
+
+#[tokio::test]
+async fn sqlite_row_id_avoids_shadowed_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("paging.sqlite");
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "SQLite", "database": "paging.sqlite",
+        "sqlitePath": file, "environment": "local", "saveHistory": false
+    })).unwrap();
+    let fixture = rusqlite::Connection::open(&file).unwrap();
+    fixture
+        .execute_batch(
+            "CREATE TABLE shadowed (rowid TEXT, note TEXT);
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 25)
+             INSERT INTO shadowed SELECT 'same', 'note ' || i FROM n;
+             CREATE TABLE keyed (id TEXT PRIMARY KEY, note TEXT) WITHOUT ROWID;
+             INSERT INTO keyed SELECT note, rowid FROM shadowed;
+             CREATE VIEW computed AS SELECT note || '!', 1 + 1 FROM shadowed;
+             CREATE VIRTUAL TABLE search USING fts5(body);
+             INSERT INTO search SELECT note FROM shadowed;",
+        )
+        .unwrap();
+    drop(fixture);
+    for (name, sort) in [
+        ("shadowed", "rowid"),
+        ("keyed", "note"),
+        ("computed", "1 + 1"),
+        ("search", "body"),
+    ] {
+        let mut object = sqlite_or_mysql_object(&profile, "main", name);
+        if name == "computed" {
+            object.kind = ObjectKind::View;
+        }
+        let rows = all_rows(&profile, Default::default(), object, sort)
+            .await
+            .unwrap();
+        let distinct: std::collections::HashSet<_> = rows.iter().collect();
+        assert_eq!((rows.len(), distinct.len()), (25, 25), "{name}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_paging_is_stable_without_a_key() {
+    let (profile, password) = mysql_fixture();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let sessions = Arc::new(Sessions::default());
+    let console = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let suffix = Uuid::new_v4().simple();
+    let table = format!("rq_paging_{suffix}");
+    let view = format!("rq_paging_view_{suffix}");
+    let shapes = format!("rq_paging_shapes_{suffix}");
+    query(
+        &sessions,
+        &console,
+        &format!("CREATE TABLE {table} (grp VARCHAR(10), note VARCHAR(20), doc JSON, place POINT)"),
+    )
+    .await;
+    // Notes differ only by case, which the column collation treats as equal.
+    query(
+        &sessions,
+        &console,
+        &format!("INSERT INTO {table} WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 24) SELECT 'same', IF(i % 2, 'a', 'A'), JSON_OBJECT('i', i DIV 2), POINT(i DIV 5, 0) FROM n"),
+    )
+    .await;
+    query(
+        &sessions,
+        &console,
+        &format!("CREATE VIEW {view} AS SELECT CONCAT(note, doc), JSON_EXTRACT(doc, '$.i'), place FROM {table}"),
+    )
+    .await;
+    // Nothing here has a text form, so every tie-breaker is a bare column.
+    query(
+        &sessions,
+        &console,
+        &format!("CREATE VIEW {shapes} AS SELECT place, ST_Buffer(place, 1) AS area FROM {table}"),
+    )
+    .await;
+    let object = |name: &str| sqlite_or_mysql_object(&profile, &profile.database, name);
+    let rows = all_rows(&profile, credentials, object(&table), "grp").await;
+    let mut view_object = object(&view);
+    view_object.kind = ObjectKind::View;
+    let viewed = all_rows(&profile, credentials, view_object, "place").await;
+    let mut shapes_object = object(&shapes);
+    shapes_object.kind = ObjectKind::View;
+    let shaped = all_rows(&profile, credentials, shapes_object, "place").await;
+    // Clean up before asserting.
+    query(&sessions, &console, &format!("DROP VIEW {view}, {shapes}")).await;
+    query(&sessions, &console, &format!("DROP TABLE {table}")).await;
+    for rows in [rows.unwrap(), viewed.unwrap()] {
+        let distinct: std::collections::HashSet<_> = rows.iter().collect();
+        assert_eq!((rows.len(), distinct.len()), (25, 25), "{rows:?}");
+    }
+    assert_eq!(shaped.unwrap().len(), 25);
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_pages_a_wide_table_without_a_key() {
+    let (profile, password) = mysql_fixture();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let sessions = Arc::new(Sessions::default());
+    let console = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let table = format!("rq_wide_{}", Uuid::new_v4().simple());
+    let columns: Vec<_> = (0..30).map(|index| format!("c{index}")).collect();
+    query(
+        &sessions,
+        &console,
+        &format!("CREATE TABLE {table} ({} TEXT)", columns.join(" TEXT, ")),
+    )
+    .await;
+    // Sorting every column of these rows needs more than MySQL's default sort buffer.
+    query(
+        &sessions,
+        &console,
+        &format!("INSERT INTO {table} WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 24) SELECT i{} FROM n", ", REPEAT('a', 2000)".repeat(29)),
+    )
+    .await;
+    let object = sqlite_or_mysql_object(&profile, &profile.database, &table);
+    let rows = all_rows(&profile, credentials, object, "c1").await;
+    query(&sessions, &console, &format!("DROP TABLE {table}")).await;
+    assert_eq!(rows.unwrap().len(), 25);
+}
+
 #[tokio::test]
 async fn sqlite_uses_existing_files_and_supports_catalog_query_preview_and_interrupt() {
     let directory = tempfile::tempdir().unwrap();

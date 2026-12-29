@@ -150,6 +150,7 @@ fn page_query(
     qualified: &str,
     columns: &[Column],
     primary_key: &[String],
+    row_id: Option<&str>,
 ) -> Result<(String, Vec<String>), AppError> {
     let invalid = || {
         AppError::new(
@@ -220,8 +221,22 @@ fn page_query(
     {
         order.push(identifier(engine, key));
     }
-    if order.is_empty() {
-        order.push("1".into());
+    if let Some(row_id) = row_id {
+        order.push(identifier(engine, row_id));
+    } else if primary_key.is_empty() {
+        // Nothing identifies a row, so compare all of it byte for byte: a collation can tie distinct values.
+        // shortcut: the MySQL manual lets a sort stop at max_sort_length (default 1,024) bytes. 8.4 compared
+        // these binary keys in full; if rows that differ later move between pages, raise it for the session.
+        order.extend(columns.iter().map(|column| {
+            let name = identifier(engine, &column.name);
+            match engine {
+                Engine::Mysql if column.input_type.is_some() => {
+                    format!("CAST(CAST({name} AS CHAR CHARACTER SET utf8mb4) AS BINARY)")
+                }
+                Engine::Sqlite => format!("{name} COLLATE BINARY"),
+                _ => name,
+            }
+        }));
     }
     write!(
         sql,
@@ -295,4 +310,97 @@ fn hex_bytes(bytes: &[u8]) -> String {
         write!(output, "… ({} bytes)", bytes.len()).unwrap();
     }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::postgres::table::Sort;
+
+    fn column(name: &str) -> Column {
+        Column {
+            name: name.into(),
+            data_type: "text".into(),
+            type_oid: 0,
+            input_type: Some("text".into()),
+            nullable: true,
+            editable: false,
+            has_default: false,
+        }
+    }
+
+    fn order_by(engine: Engine, primary_key: &[&str], row_id: Option<&str>) -> String {
+        let columns = ["grp", "note"].map(column);
+        let request = TableBrowseRequest {
+            object: ObjectRef {
+                connection_id: "c".into(),
+                database: "d".into(),
+                schema: Some("main".into()),
+                kind: ObjectKind::Table,
+                name: "t".into(),
+                relation: None,
+                data_type: None,
+            },
+            cursor: None,
+            page_size: 10,
+            filters: Vec::new(),
+            sort: vec![Sort {
+                column: "grp".into(),
+                descending: false,
+            }],
+        };
+        let keys: Vec<String> = primary_key.iter().map(|key| key.to_string()).collect();
+        let (sql, _) = page_query(engine, &request, "t", &columns, &keys, row_id).unwrap();
+        let start = sql.find("ORDER BY").unwrap();
+        sql[start..sql.find(" LIMIT").unwrap()].into()
+    }
+
+    #[test]
+    fn row_id_is_used_only_where_it_reaches_the_row() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE plain (a); CREATE TABLE one (RowId); CREATE TABLE all3 (rowid, _rowid_, OID);
+             CREATE TABLE bare (a PRIMARY KEY) WITHOUT ROWID; CREATE VIEW seen AS SELECT a FROM plain;",
+        )
+        .unwrap();
+        for (table, names, expected) in [
+            ("plain", &["a"][..], Some("rowid")),
+            ("one", &["RowId"], Some("_rowid_")),
+            ("all3", &["rowid", "_rowid_", "OID"], None),
+            ("bare", &["a"], None),
+            ("seen", &["a"], None),
+        ] {
+            let columns: Vec<_> = names.iter().map(|name| column(name)).collect();
+            assert_eq!(
+                sqlite::row_id(&conn, table, &columns).unwrap(),
+                expected,
+                "{table}"
+            );
+        }
+    }
+
+    #[test]
+    fn page_order_is_deterministic() {
+        use Engine::{Mysql, Sqlite};
+        assert_eq!(
+            order_by(Sqlite, &[], Some("rowid")),
+            r#"ORDER BY "grp" ASC, "rowid""#
+        );
+        assert_eq!(
+            order_by(Sqlite, &["note"], Some("rowid")),
+            r#"ORDER BY "grp" ASC, "note", "rowid""#
+        );
+        assert_eq!(
+            order_by(Sqlite, &[], None),
+            r#"ORDER BY "grp" ASC, "grp" COLLATE BINARY, "note" COLLATE BINARY"#
+        );
+        assert_eq!(
+            order_by(Mysql, &[], None),
+            "ORDER BY `grp` ASC, CAST(CAST(`grp` AS CHAR CHARACTER SET utf8mb4) AS BINARY), CAST(CAST(`note` AS CHAR CHARACTER SET utf8mb4) AS BINARY)"
+        );
+        assert_eq!(
+            order_by(Mysql, &["note"], None),
+            "ORDER BY `grp` ASC, `note`"
+        );
+    }
 }
