@@ -28,7 +28,7 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
         void ipc.sessionAlive(sessionId).then(alive => {
           if (!active || alive || sessions.current.get(tabId) !== sessionId || runs.current.has(tabId) || sessionTools.current.has(tabId)) return;
           sessions.current.delete(tabId);
-          changeTab(tabId, item => ({ ...item, status: 'disconnected' }));
+          changeTab(tabId, item => ({ ...item, status: 'disconnected', closedByCancel: false }));
         }).catch(() => {});
       }
     }, 4000);
@@ -66,7 +66,7 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     const current = sessions.current.get(id);
     sessions.current.delete(id);
     if (current) void ipc.closeSession(current).catch(error => notify(errorMessage(error)));
-    changeTab(id, item => ({ ...item, status: undefined }));
+    changeTab(id, item => ({ ...item, status: undefined, closedByCancel: false }));
   }
 
   function close(id: string) {
@@ -85,7 +85,7 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     const source = `${profile.label} / ${profile.database}`;
     acknowledgements.current.delete(snapshot.id);
     runs.current.set(snapshot.id, context);
-    changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, resultId: context.id, resultSource: source, issue: undefined, plan: undefined }));
+    changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, closedByCancel: false, resultId: context.id, resultSource: source, issue: undefined, plan: undefined }));
 
     function handle(event: QueryEvent, span: StatementSpan) {
       if (event.runId !== context.id || runs.current.get(snapshot.id) !== context) return;
@@ -97,7 +97,7 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
         if (item.resultId !== event.runId) return item;
         const result = updateResult(item.result, event);
         const offset = event.type === 'finished' ? event.error?.sqlPosition : undefined;
-        return { ...item, result, status: event.type === 'finished' ? event.sessionStatus ?? (event.sessionClosed ? 'disconnected' : 'idle') : item.status, issue: offset !== undefined && snapshot.text === item.text
+        return { ...item, result, closedByCancel: event.type === 'finished' && event.status === 'cancelled' && !event.error && event.sessionClosed, status: event.type === 'finished' ? event.sessionStatus ?? (event.sessionClosed ? 'disconnected' : 'idle') : item.status, issue: offset !== undefined && snapshot.text === item.text
           ? { offset: span.startUtf16 + offset, message: result.error!.message } : item.issue };
       });
     }
@@ -125,7 +125,7 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     } finally {
       if (context.cancelled && !context.started && runs.current.get(snapshot.id) === context) {
         runs.current.delete(snapshot.id);
-        changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'cancelled' } }));
+        changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'cancelled' }, closedByCancel: snapshot.closedByCancel }));
       }
     }
   }
@@ -141,12 +141,13 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
         if (!openIfMissing) { notify(t('This transaction session is no longer available.')); return; }
         sessionId = await ipc.openSession(requested.connectionId, requested.preview);
         sessions.current.set(requested.id, sessionId);
+        changeTab(requested.id, item => ({ ...item, closedByCancel: false }));
       }
       await useSession(sessionId);
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && ['session_closed', 'explain_timeout', 'explain_connection'].includes(String(error.code))) {
         forgetSession(requested.id);
-        changeTab(requested.id, item => ({ ...item, status: 'disconnected' }));
+        changeTab(requested.id, item => ({ ...item, status: 'disconnected', closedByCancel: false }));
       }
       notify(errorMessage(error));
     } finally {

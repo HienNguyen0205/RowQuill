@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
 test('opens table data and reviews a staged cell edit using the keyboard', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await mountFixture(page);
   await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
   await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
@@ -18,5 +19,12 @@ test('opens table data and reviews a staged cell edit using the keyboard', async
   await expect(diff.getByText('Hà Nội')).toBeVisible();
   await diff.getByRole('button', { name: 'Apply transaction' }).press('Enter');
   await expect(diff).toBeHidden();
-  await expect(grid.getByRole('gridcell', { name: 'Hà Nội' })).toBeVisible();
+  const saved = grid.getByRole('gridcell', { name: 'Hà Nội' });
+  await expect(saved).toBeVisible();
+  await expect(saved).toHaveAttribute('data-edit', 'saved');
+  await expect(saved.locator('.saved-tick')).toHaveText('✓');
+  await expect(saved.locator('.saved-tick')).toHaveCSS('animation-name', 'none');
+  await expect(page.getByRole('status').filter({ hasText: 'Saved 1 change' })).toBeVisible();
+  await expect(saved).not.toHaveAttribute('data-edit', 'saved');
+  await expect(page.getByRole('status').filter({ hasText: 'Saved 1 change' })).toBeVisible();
 });

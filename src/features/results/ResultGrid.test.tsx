@@ -20,3 +20,29 @@ it('filters and sorts by stable row IDs without rounding large integers', () => 
   expect(orderedRows(rows, 'live', { column: 0, ascending: false }, [0, 1])).toEqual([1, 0]);
   expect(toTsv(rows, ['value', 'value'], [1, 0], [0], true)).toBe('value\n9223372036854775807\n9223372036854775806');
 });
+
+it('does not animate rows that arrived while a previously viewed result was hidden', () => {
+  const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(800);
+  const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
+  const animate = vi.fn(() => ({ cancel() {}, finished: Promise.resolve() }));
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
+  Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate });
+  const entrances = new Map<string, number>();
+  const grid = (count: number) => <ResultGrid rows={Array.from({ length: count }, (_, index) => [String(index)])}
+    columns={['value']} runId="run" entrances={entrances} truncated={false} running
+    density="normal" onDensity={() => {}} />;
+  try {
+    const initial = render(grid(1));
+    expect(animate).toHaveBeenCalledTimes(1);
+    initial.unmount();
+    const resumed = render(grid(5));
+    expect(animate).toHaveBeenCalledTimes(1);
+    resumed.rerender(grid(13));
+    expect(animate).toHaveBeenCalledTimes(8);
+  } finally {
+    width.mockRestore();
+    height.mockRestore();
+    if (descriptor) Object.defineProperty(Element.prototype, 'animate', descriptor);
+    else Reflect.deleteProperty(Element.prototype, 'animate');
+  }
+});

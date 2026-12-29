@@ -89,10 +89,13 @@ async function runIteration(benchmarkRoot) {
     const editor = page.getByRole('textbox', { name: 'SQL editor input' });
     await editor.press('Control+a');
     await page.keyboard.insertText(sql);
-    await page.evaluate(() => performance.clearMarks('rowquill.firstRowPaint'));
+    await page.evaluate(() => {
+      performance.clearMarks('rowquill.firstRowPaint');
+      performance.clearMarks('rowquill.firstRowReadable');
+    });
     await editor.press('Control+Enter');
     await page.waitForFunction(() => performance.getEntriesByName('rowquill.firstRowPaint').length > 0);
-    const firstRow = await page.evaluate(() => performance.getEntriesByName('rowquill.firstRowPaint')[0].detail.elapsedMs);
+    const paint = await page.evaluate(() => performance.getEntriesByName('rowquill.firstRowPaint')[0].detail);
     await page.getByText('10,000 shown · 10,000 loaded · Truncated').waitFor();
     const frames = await page.getByRole('grid', { name: 'Query result grid' }).evaluate(async element => {
       const samples = [];
@@ -105,7 +108,10 @@ async function runIteration(benchmarkRoot) {
       }
       return samples;
     });
-    return { startup, startupTiming, firstRow, frames };
+    const firstRowReadable = await page.evaluate(runId => performance.getEntriesByName('rowquill.firstRowReadable')
+      .find(entry => entry.detail.runId === runId)?.detail.elapsedMs, paint.runId);
+    if (!Number.isFinite(firstRowReadable)) throw new Error('Missing firstRowReadable measurement for the benchmark query.');
+    return { startup, startupTiming, firstRow: paint.elapsedMs, firstRowReadable, frames };
   } finally {
     app.kill();
     await browser?.close().catch(() => {});
@@ -128,6 +134,7 @@ try {
 const metrics = {
   startup: p95(samples.map(sample => sample.startup)),
   firstRow: p95(samples.map(sample => sample.firstRow)),
+  firstRowReadable: p95(samples.map(sample => sample.firstRowReadable)),
   scrolling: p95(samples.flatMap(sample => sample.frames)),
 };
 const passed = samples.length >= 20 && Object.keys(thresholdsMs).every(metric => metrics[metric] <= thresholdsMs[metric]);

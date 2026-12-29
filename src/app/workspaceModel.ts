@@ -11,6 +11,7 @@ export interface ConsoleTab extends WorkspaceDraft {
   status?: SessionStatus;
   plan?: ExplainPlan;
   runningTool?: boolean;
+  closedByCancel?: boolean;
 }
 
 export const defaultLayout: WorkspaceLayout = { explorerWidth: 260, resultsHeight: 265, explorerHidden: false, theme: 'dark', density: 'normal' };

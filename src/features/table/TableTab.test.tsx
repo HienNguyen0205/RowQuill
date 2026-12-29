@@ -1,10 +1,11 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import * as ipc from '../../ipc/client';
 import type { TablePage } from '../../ipc/contracts';
 import { TableTab } from './TableTab';
 
 vi.mock('../../ipc/client', () => ({ browseTable: vi.fn(), applyTableEdits: vi.fn() }));
+afterEach(() => vi.restoreAllMocks());
 
 test('keeps both pending row changes visible after an edit conflict', async () => {
   const object = { name: 'orders', schema: 'sales', connectionId: 'local', database: 'postgres', kind: 'table' } as const;
@@ -28,4 +29,45 @@ test('keeps both pending row changes visible after an edit conflict', async () =
   expect(await within(diff).findByText(/The row changed/)).toBeTruthy();
   expect(within(diff).getByText('9223372036854775807')).toBeTruthy();
   expect(within(diff).getByText('Delete row')).toBeTruthy();
+});
+
+test.each(['reload fails', 'primary key changes', 'row moved'] as const)('marks a committed cell safely when %s', async situation => {
+  vi.clearAllMocks();
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(800);
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
+  const object = { name: 'orders', schema: 'sales', connectionId: 'local', database: 'postgres', kind: 'table' } as const;
+  const idColumn = { name: 'id', dataType: 'bigint', typeOid: 20, inputType: 'int8', editable: true, nullable: false, hasDefault: false };
+  const page: TablePage = {
+    table: { object, endpoint: { host: 'localhost', port: 5432, user: 'postgres', ssh: null }, oid: 42, primaryKey: ['id'],
+      columns: [idColumn, { ...idColumn, name: 'customer', dataType: 'text', typeOid: 25, inputType: 'text' }] },
+    rows: [{ cells: ['23', 'Old'], identity: { originalPk: ['23'], rowVersion: '1' } },
+      { cells: ['24', 'Other'], identity: { originalPk: ['24'], rowVersion: '2' } }],
+    nextCursor: null, editable: true, readOnlyReason: null, canInsert: true, canUpdate: true, canDelete: true,
+  };
+  const reload = vi.mocked(ipc.browseTable).mockResolvedValueOnce(page);
+  if (situation === 'reload fails') reload.mockRejectedValueOnce(new Error('Reload failed'));
+  else reload.mockResolvedValueOnce({ ...page, rows: [
+    page.rows[1], { cells: ['23', situation === 'row moved' ? 'New' : 'Different row with old key'], identity: { originalPk: ['23'], rowVersion: '3' } },
+  ] });
+  vi.mocked(ipc.applyTableEdits).mockResolvedValue({ status: 'committed', operationIndex: null, error: null });
+  const { container } = render(<TableTab object={object} density="normal" onDensity={() => {}} onDirty={() => {}} />);
+  const grid = await screen.findByRole('grid');
+  if (situation !== 'primary key changes') fireEvent.keyDown(grid, { key: 'ArrowRight' });
+  fireEvent.keyDown(grid, { key: 'F2' });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Value' }), { target: { value: situation === 'primary key changes' ? '25' : 'New' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Stage change' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review 1 change' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Apply transaction' }));
+  expect(await screen.findByText('Saved 1 change')).toBeTruthy();
+
+  if (situation === 'row moved') {
+    const cell = await screen.findByRole('gridcell', { name: 'New' });
+    expect(cell.getAttribute('data-edit')).toBe('saved');
+    expect(cell.closest('[role="row"]')?.getAttribute('aria-rowindex')).toBe('3');
+    expect(container.querySelectorAll('[data-edit="saved"]')).toHaveLength(1);
+  } else {
+    if (situation === 'reload fails') expect((await screen.findByRole('alert')).textContent).toContain('Reload failed');
+    else await screen.findByRole('gridcell', { name: 'Different row with old key' });
+    expect(container.querySelector('[data-edit="saved"]')).toBeNull();
+  }
 });

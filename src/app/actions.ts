@@ -1,6 +1,10 @@
 import type { StringKey } from './strings';
 
+export const actionGroups = ['query', 'workspace', 'sql', 'tools', 'settings', 'snippets', 'history'] as const;
+export type ActionGroup = typeof actionGroups[number];
+
 export interface Action {
+  group?: ActionGroup;
   id: string;
   labelKey: StringKey;
   label?: string;

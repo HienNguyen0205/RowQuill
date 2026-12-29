@@ -3,6 +3,7 @@ import { mountFixture } from './mvpFixture';
 
 test('follows a foreign key and opens an additive migration draft on the selected target', async ({ page }) => {
   await mountFixture(page, { dataTools: true });
+  await page.locator('summary[aria-label="Tools"]').click();
   await page.getByRole('button', { name: 'Schema tools' }).press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Schema tools' });
   const diagram = dialog.getByLabel('Entity relationship diagram');

@@ -32,7 +32,7 @@ Mức tương đồng được đo theo từng luồng và từng database. Mộ
 
 ### Bố cục chính
 
-Rowquill dùng thanh ngữ cảnh cao 48 px, explorer bên trái rộng mặc định 260 px và vùng workspace linh hoạt. Kết quả mở ngay dưới console. Inspector mở theo yêu cầu để xem chi tiết ô, DDL hoặc thông tin truy vấn. Người dùng có thể kéo đổi kích thước, thu gọn từng vùng và đặt lại bố cục bằng command palette. Dưới 1.120 px logic, inspector chuyển sang ngăn trượt và explorer có nút thu gọn. Bố cục gọn phải dùng được ở 1.024 × 700 px logic.
+Rowquill dùng thanh ngữ cảnh cao 46 px, explorer bên trái rộng mặc định 260 px và vùng workspace linh hoạt. Kết quả mở ngay dưới console. Inspector mở theo yêu cầu để xem chi tiết ô, DDL hoặc thông tin truy vấn. Người dùng có thể kéo đổi kích thước, thu gọn từng vùng và đặt lại bố cục bằng command palette. Dưới 1.120 px logic, inspector chuyển sang ngăn trượt và explorer có nút thu gọn. Bố cục gọn phải dùng được ở 1.024 × 700 px logic.
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -57,11 +57,13 @@ Tên connection và database hiện ở tab đang mở và trên thanh ngữ c�
 
 ### Hệ thiết kế
 
+Chi tiết nhận diện, màu môi trường và chuyển động nằm trong [đặc tả Dòng mực](2026-12-29-ui-refresh-design.md).
+
 | Thành phần | Quyết định |
 | --- | --- |
-| Phong cách | Bề mặt phẳng, đường phân cách mảnh, điểm nhấn xanh ngọc, nền xám trung tính. Bố cục và biểu tượng nhất quán giữa explorer, editor và grid. |
-| Theme tối | Nền `#101419`, bề mặt `#171D24`, chữ chính `#E8EDF2`, điểm nhấn `#5EE0CA`. |
-| Theme sáng | Nền `#F4F6F8`, bề mặt `#FFFFFF`, chữ chính `#19242E`, điểm nhấn `#066A60`. |
+| Phong cách | Bề mặt phẳng, đường phân cách mảnh, điểm nhấn xanh ngọc và màu theo môi trường. Bố cục và biểu tượng nhất quán giữa explorer, editor và grid. |
+| Theme tối | Nền `#0B1216`, bề mặt `#111B20`, chữ chính `#E6F0F0`, điểm nhấn `#5EE0CA`. |
+| Theme sáng | Nền `#EDF3F3`, bề mặt `#FFFFFF`, chữ chính `#132227`, điểm nhấn `#066A60`. |
 | Chữ | Segoe UI cho chrome ứng dụng. Cascadia Mono hoặc Consolas cho SQL và dữ liệu cố định độ rộng. Mặc định 13 px UI, 14 px editor. Cho phép tăng cỡ chữ. |
 | Mật độ | Hàng grid 28 px mặc định, 24 px gọn, 34 px thoáng. Số căn phải. `NULL`, chuỗi rỗng và dữ liệu binary có biểu diễn riêng. |
 | Tương phản và focus | Chữ thường đạt tối thiểu 4.5:1. Vòng focus rõ ở cả hai theme. Cảnh báo, lỗi và thay đổi dữ liệu có chữ hoặc biểu tượng kèm màu. |

@@ -1,6 +1,7 @@
-import { Activity, CircleAlert, CircleHelp, Clock3, Database, FileCode2, FolderOpen, Moon, PanelLeft, Play, Plus, Save, Square, Sun, Table2, Workflow, X } from 'lucide-react';
+import { CircleAlert, Clock3, Database, FileCode2, FolderOpen, PanelLeft, Play, Plus, Save, Square, Table2, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ConnectionDialog, removeConfirmation } from '../features/connections/ConnectionDialog';
+import { Welcome } from '../features/connections/Welcome';
 import { PlpgsqlDebugger } from '../features/debugger/PlpgsqlDebugger';
 import { connectionRequiresReconnect, engineNames, engineOf, environmentLabels } from '../features/connections/connections';
 import { exportSqlText, importSqlText } from '../features/editor/sqlText';
@@ -23,12 +24,15 @@ import { TableTab } from '../features/table/TableTab';
 import { TableDialog } from '../features/table/EditDiff';
 import { emptyResult } from '../features/results/results';
 import * as ipc from '../ipc/client';
-import { errorMessage, type Bookmark, type ConnectionProfile, type CredentialStorage, type ExplainMode, type GitSelection, type HistoryItem, type ObjectRef, type ProductivitySettings, type SqlDiagnostic, type SqlEdit, type SqlFile, type StatementSpan, type TextSelection, type WorkspaceSnapshot } from '../ipc/contracts';
+import { errorMessage, type Bookmark, type ConnectionProfile, type CredentialStorage, type Engine, type ExplainMode, type GitSelection, type HistoryItem, type ObjectRef, type ProductivitySettings, type SqlDiagnostic, type SqlEdit, type SqlFile, type StatementSpan, type TextSelection, type WorkspaceSnapshot } from '../ipc/contracts';
 import { ActionRegistry, isMac, shortcutLabel } from './actions';
 import { HelpPanel } from './HelpPanel';
 import { KeymapSettings } from './KeymapSettings';
 import { SplitWorkspace } from './SplitWorkspace';
 import { WorkspaceShell } from './Shell';
+import { Menu } from './Menu';
+import { inkState } from './InkLine';
+import { TabInk } from './TabInk';
 import { LocaleContext, localizeMessage, localizedStrings, type Locale } from './strings';
 import { useConsoleSessions } from './useConsoleSessions';
 import { defaultLayout, draftOf, normalizeLayout, sameWorkspace, workspaceWriter, type ConsoleTab } from './workspaceModel';
@@ -47,7 +51,10 @@ export function App() {
   const [tabs, setTabs] = useState<ConsoleTab[]>(() => [newTab('Console 1', '', example)]);
   const [activeId, setActiveId] = useState(() => tabs[0].id);
   const [profiles, setProfiles] = useState<ConnectionProfile[]>([]);
-  const [form, setForm] = useState<{ profile: ConnectionProfile | null } | null>(null);
+  const [profilesLoaded, setProfilesLoaded] = useState(false);
+  const [form, setForm] = useState<{ profile: ConnectionProfile | null; engine?: Engine } | null>(null);
+  const localePicker = useRef<HTMLSelectElement>(null);
+  const rowEntrances = useRef(new Map<string, number>());
   const [removing, setRemoving] = useState(false);
   const [layout, setLayout] = useState(() => ({ ...defaultLayout, theme: localStorage.getItem('rowquill.theme') === 'light' ? 'light' as const : 'dark' as const }));
   const [searchOpen, setSearchOpen] = useState(false);
@@ -88,6 +95,13 @@ export function App() {
   const writeSettings = useRef(workspaceWriter(ipc.saveProductivitySettings));
   const openTabs = useRef(tabs);
   openTabs.current = tabs;
+  useEffect(() => {
+    const runs = new Set(tabs.map(item => item.resultId));
+    for (const key of rowEntrances.current.keys()) {
+      if (!runs.has(key.split(':')[0])) rowEntrances.current.delete(key);
+    }
+  }, [tabs]);
+
   const tab = tabs.find(item => item.id === activeId) ?? tabs[0];
   const profile = profiles.find(item => item.id === tab.connectionId);
   const engine = engineOf(profile);
@@ -167,7 +181,7 @@ export function App() {
   useEffect(() => {
     if (!ipc.desktopAvailable) return;
     let valid = true;
-    void ipc.listProfiles().then(list => { if (valid) setProfiles(list); }).catch(error => { if (valid) setNotice(errorMessage(error)); });
+    void ipc.listProfiles().then(list => { if (valid) { setProfiles(list); setProfilesLoaded(true); } }).catch(error => { if (valid) setNotice(errorMessage(error)); });
     return () => { valid = false; };
   }, []);
 
@@ -456,38 +470,44 @@ export function App() {
   const diagnostics = inspected?.request.tabId === tab.id && inspected.request.text === tab.text
     && inspected.request.connectionId === profile?.id && inspected.request.engine === engine ? inspected.issues : undefined;
   const actions = new ActionRegistry(settings.keymap);
-  actions.register({ id: 'run', labelKey: 'run', shortcut: 'Mod+Enter', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void consoles.run(tab) });
-  actions.register({ id: 'run-script', labelKey: 'runScript', shortcut: 'Mod+Shift+Enter', isEnabled: () => postgresTools && !runReason && !tab.preview, disabledReason: () => !postgresTools ? postgresOnly : runReason || 'Open a regular SQL console to run a script.', run: () => void consoles.run(tab, 'script') });
-  actions.register({ id: 'explain', labelKey: 'explain', isEnabled: () => postgresTools && !runReason, disabledReason: () => !postgresTools ? postgresOnly : runReason, run: () => void prepareExplain('plan') });
-  actions.register({ id: 'analyze', labelKey: 'analyze', isEnabled: () => postgresTools && !runReason && !tab.preview, disabledReason: () => !postgresTools ? postgresOnly : runReason, run: () => void prepareExplain('analyze') });
-  actions.register({ id: 'stop', labelKey: 'stop', shortcut: 'Mod+Shift+F2', isEnabled: () => tab.result.status === 'running', disabledReason: () => strings.noRun, run: () => consoles.cancel(tab.id) });
+  actions.register({ id: 'run', group: 'query', labelKey: 'run', shortcut: 'Mod+Enter', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void consoles.run(tab) });
+  actions.register({ id: 'run-script', group: 'query', labelKey: 'runScript', shortcut: 'Mod+Shift+Enter', isEnabled: () => postgresTools && !runReason && !tab.preview, disabledReason: () => !postgresTools ? postgresOnly : runReason || 'Open a regular SQL console to run a script.', run: () => void consoles.run(tab, 'script') });
+  actions.register({ id: 'explain', group: 'query', labelKey: 'explain', isEnabled: () => postgresTools && !runReason, disabledReason: () => !postgresTools ? postgresOnly : runReason, run: () => void prepareExplain('plan') });
+  actions.register({ id: 'analyze', group: 'query', labelKey: 'analyze', isEnabled: () => postgresTools && !runReason && !tab.preview, disabledReason: () => !postgresTools ? postgresOnly : runReason, run: () => void prepareExplain('analyze') });
+  actions.register({ id: 'stop', group: 'query', labelKey: 'stop', shortcut: 'Mod+Shift+F2', isEnabled: () => tab.result.status === 'running', disabledReason: () => strings.noRun, run: () => consoles.cancel(tab.id) });
   actions.register({ id: 'console', labelKey: 'newConsole', shortcut: 'Mod+T', isEnabled: () => true, run: () => createConsole() });
   actions.register({ id: 'connection', labelKey: 'newConnection', shortcut: 'Mod+Shift+N', isEnabled: () => ipc.desktopAvailable, run: () => setForm({ profile: null }) });
   actions.register({ id: 'open', labelKey: 'openFile', shortcut: 'Mod+O', isEnabled: () => ipc.desktopAvailable, run: () => void openFile() });
   actions.register({ id: 'save', labelKey: 'saveFile', shortcut: 'Mod+S', isEnabled: () => ipc.desktopAvailable && !tab.table, run: () => void saveFile() });
-  actions.register({ id: 'theme', labelKey: 'toggleTheme', isEnabled: () => true, run: toggleTheme });
+  actions.register({ id: 'theme', group: 'settings', labelKey: 'toggleTheme', isEnabled: () => true, run: toggleTheme });
   actions.register({ id: 'explorer', labelKey: 'toggleExplorer', shortcut: 'Mod+B', isEnabled: () => true, run: () => setExplorerHidden(current => !current) });
   actions.register({ id: 'find-object', labelKey: 'findObject', shortcut: 'Mod+P', isEnabled: () => profiles.length > 0, run: () => { setExplorerHidden(() => false); setSearchSeed(''); setSearchOpen(true); } });
-  actions.register({ id: 'schema-tools', labelKey: 'schemaTools', isEnabled: () => profiles.length > 0, run: () => setSchemaTools({ mode: 'diagram' }) });
-  actions.register({ id: 'compare-schemas', labelKey: 'compareSchemas', isEnabled: () => profiles.length > 0, run: () => setSchemaTools({ mode: 'compare' }) });
-  actions.register({ id: 'git-workspace', labelKey: 'gitWorkspace', shortcut: 'Mod+Alt+G', isEnabled: () => ipc.desktopAvailable, run: () => setOperations('git') });
-  actions.register({ id: 'server-activity', labelKey: 'serverActivity', shortcut: 'Mod+Alt+A', isEnabled: () => canInspectActivity, disabledReason: () => 'Choose PostgreSQL or MySQL to inspect server sessions.', run: () => setOperations('activity') });
-  actions.register({ id: 'cross-source', labelKey: 'crossSource', shortcut: 'Mod+Alt+J', isEnabled: () => ipc.desktopAvailable && profiles.length >= 2, disabledReason: () => t('Add two connections to join data across sources.'), run: () => setOperations('cross-source') });
-  actions.register({ id: 'history', labelKey: 'history', shortcut: isMac() ? 'Mod+Shift+H' : 'Mod+Alt+H', isEnabled: () => ipc.desktopAvailable, run: () => setHistoryOpen(true) });
-  actions.register({ id: 'format', labelKey: 'format', shortcut: 'Mod+Alt+L', isEnabled: () => postgresTools && ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim(), disabledReason: () => !postgresTools ? postgresOnly : '', run: () => void formatDocument() });
-  actions.register({ id: 'inspect-sql', labelKey: 'inspectSql', shortcut: 'Alt+Enter', isEnabled: () => canInspect, run: () => openIde('inspect') });
-  actions.register({ id: 'rename-sql', labelKey: 'renameSql', shortcut: 'Mod+Alt+R', isEnabled: () => canInspect && postgresTools, disabledReason: () => !postgresTools ? postgresOnly : '', run: () => openIde('rename') });
-  actions.register({ id: 'snippets', labelKey: 'snippets', isEnabled: () => true, run: () => setSnippetsOpen(true) });
-  actions.register({ id: 'bookmark', labelKey: 'bookmark', shortcut: 'Mod+Alt+B', isEnabled: () => !tab.table, run: bookmark });
-  actions.register({ id: 'usages', labelKey: 'usages', shortcut: 'Mod+Shift+F', isEnabled: () => !tab.table, run: () => setUsages(tokenAtCaret()) });
-  actions.register({ id: 'jump-object', labelKey: 'jumpObject', shortcut: 'F12', isEnabled: () => !!profile && !tab.table, run: () => { setExplorerHidden(() => false); setSearchSeed(tokenAtCaret().replaceAll('"', '')); setSearchOpen(true); } });
-  actions.register({ id: 'keymap', labelKey: 'keymap', isEnabled: () => true, run: () => setKeymapOpen(true) });
-  actions.register({ id: 'help', labelKey: 'help', shortcut: 'F1', isEnabled: () => true, run: () => setHelpOpen(true) });
+  actions.register({ id: 'schema-tools', group: 'tools', labelKey: 'schemaTools', isEnabled: () => profiles.length > 0, run: () => setSchemaTools({ mode: 'diagram' }) });
+  actions.register({ id: 'compare-schemas', group: 'tools', labelKey: 'compareSchemas', isEnabled: () => profiles.length > 0, run: () => setSchemaTools({ mode: 'compare' }) });
+  actions.register({ id: 'git-workspace', group: 'tools', labelKey: 'gitWorkspace', shortcut: 'Mod+Alt+G', isEnabled: () => ipc.desktopAvailable, run: () => setOperations('git') });
+  actions.register({ id: 'server-activity', group: 'tools', labelKey: 'serverActivity', shortcut: 'Mod+Alt+A', isEnabled: () => canInspectActivity, disabledReason: () => 'Choose PostgreSQL or MySQL to inspect server sessions.', run: () => setOperations('activity') });
+  actions.register({ id: 'cross-source', group: 'tools', labelKey: 'crossSource', shortcut: 'Mod+Alt+J', isEnabled: () => ipc.desktopAvailable && profiles.length >= 2, disabledReason: () => t('Add two connections to join data across sources.'), run: () => setOperations('cross-source') });
+  actions.register({ id: 'history', group: 'history', labelKey: 'history', shortcut: isMac() ? 'Mod+Shift+H' : 'Mod+Alt+H', isEnabled: () => ipc.desktopAvailable, run: () => setHistoryOpen(true) });
+  actions.register({ id: 'format', group: 'sql', labelKey: 'format', shortcut: 'Mod+Alt+L', isEnabled: () => postgresTools && ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim(), disabledReason: () => !postgresTools ? postgresOnly : '', run: () => void formatDocument() });
+  actions.register({ id: 'inspect-sql', group: 'sql', labelKey: 'inspectSql', shortcut: 'Alt+Enter', isEnabled: () => canInspect, run: () => openIde('inspect') });
+  actions.register({ id: 'rename-sql', group: 'sql', labelKey: 'renameSql', shortcut: 'Mod+Alt+R', isEnabled: () => canInspect && postgresTools, disabledReason: () => !postgresTools ? postgresOnly : '', run: () => openIde('rename') });
+  actions.register({ id: 'snippets', group: 'sql', labelKey: 'snippets', isEnabled: () => true, run: () => setSnippetsOpen(true) });
+  actions.register({ id: 'bookmark', group: 'sql', labelKey: 'bookmark', shortcut: 'Mod+Alt+B', isEnabled: () => !tab.table, run: bookmark });
+  actions.register({ id: 'usages', group: 'sql', labelKey: 'usages', shortcut: 'Mod+Shift+F', isEnabled: () => !tab.table, run: () => setUsages(tokenAtCaret()) });
+  actions.register({ id: 'jump-object', group: 'sql', labelKey: 'jumpObject', shortcut: 'F12', isEnabled: () => !!profile && !tab.table, run: () => { setExplorerHidden(() => false); setSearchSeed(tokenAtCaret().replaceAll('"', '')); setSearchOpen(true); } });
+  actions.register({ id: 'keymap', group: 'settings', labelKey: 'keymap', isEnabled: () => true, run: () => setKeymapOpen(true) });
+  actions.register({ id: 'help', group: 'settings', labelKey: 'help', shortcut: 'F1', isEnabled: () => true, run: () => setHelpOpen(true) });
   actions.register({ id: 'split', labelKey: 'split', isEnabled: () => !tab.table, run: toggleSplit });
+  actions.register({ id: 'language', labelKey: 'changeLanguage', group: 'settings', isEnabled: () => true, run: () => {
+    const picker = localePicker.current;
+    const menu = picker?.closest('details');
+    if (menu) menu.open = true;
+    picker?.focus();
+  } });
   const keymapActions = actions.list().map(action => ({ ...action, shortcut: action.defaultShortcut }));
   const shortcut = (id: string) => shortcutLabel(actions.shortcutFor(id));
-  for (const item of settings.snippets) actions.register({ id: `snippet-${item.id}`, labelKey: 'snippets', label: `Snippet · ${item.title}`, keywords: item.sql, isEnabled: () => true, run: () => createConsole(tab.connectionId, item.title, item.sql) });
-  for (const item of paletteHistory) actions.register({ id: `history-${item.id}`, labelKey: 'history', label: `History · ${item.sql.trim().replace(/\s+/g, ' ').slice(0, 85)}`, keywords: `${item.connectionLabel} ${item.sql}`, isEnabled: () => true, run: () => openHistory(item) });
+  for (const item of settings.snippets) actions.register({ id: `snippet-${item.id}`, group: 'snippets', labelKey: 'snippets', label: `Snippet · ${item.title}`, keywords: item.sql, isEnabled: () => true, run: () => createConsole(tab.connectionId, item.title, item.sql) });
+  for (const item of paletteHistory) actions.register({ id: `history-${item.id}`, group: 'history', labelKey: 'history', label: `History · ${item.sql.trim().replace(/\s+/g, ' ').slice(0, 85)}`, keywords: `${item.connectionLabel} ${item.sql}`, isEnabled: () => true, run: () => openHistory(item) });
 
   function openHistory(item: HistoryItem) {
     const connectionId = profiles.some(profile => profile.id === item.connectionId) ? item.connectionId : '';
@@ -495,6 +515,15 @@ export function App() {
     setTabs(current => [...current, draft]);
     setActiveId(draft.id);
     setHistoryOpen(false);
+  }
+
+  function menuActions(ids: string[]) {
+    return ids.map(id => {
+      const action = actions.list().find(item => item.id === id);
+      return action && <button key={id} type="button" disabled={!action.isEnabled()} onClick={action.run}>
+        {strings[action.labelKey]} {action.shortcut && <kbd>{shortcutLabel(action.shortcut)}</kbd>}
+      </button>;
+    });
   }
 
   const split = settings.splitTabId && tabs.find(item => item.id === settings.splitTabId && item.id !== tab.id && !item.table);
@@ -510,20 +539,21 @@ export function App() {
 
   if (!ready) return <div className="workspace-loading" role="status">{t('Opening Rowquill workspace…')}</div>;
   return <LocaleContext.Provider value={locale}>
-    <WorkspaceShell activeTabId={tab.id} actions={actions} explorerHidden={layout.explorerHidden} layout={layout} onLayout={dimensions => setLayout(current => ({ ...current, ...dimensions }))}
+    <WorkspaceShell activeTabId={tab.id} environment={profile?.environment} ink={inkState(tab)} actions={actions} explorerHidden={layout.explorerHidden} layout={layout} onLayout={dimensions => setLayout(current => ({ ...current, ...dimensions }))}
       onPalette={() => { if (ipc.desktopAvailable) void ipc.listHistory(undefined, undefined).then(page => setPaletteHistory(page.items)).catch(() => {}); }}
       context={<span className="context-label" title={profile ? engine === 'sqlite' ? profile.sqlitePath : `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? t(environmentLabels[profile.environment]) : t('No connection')}{profile?.ssh && <small>SSH</small>}</span>}
       controls={<>
-        <details className="sql-tools-menu operations-menu"><summary aria-label={t('Operations')} title={t('Operations')}><Activity size={16} /></summary>
-          <div className="sql-tools-popover">{actions.list().filter(action => ['git-workspace', 'server-activity', 'cross-source'].includes(action.id)).map(action =>
-            <button key={action.id} disabled={!action.isEnabled()} onClick={event => {
-              const menu = event.currentTarget.closest('details');
-              menu?.querySelector('summary')?.focus();
-              menu?.removeAttribute('open');
-              action.run();
-            }}>{strings[action.labelKey]} {action.shortcut && <kbd>{shortcutLabel(action.shortcut)}</kbd>}</button>)}</div>
-        </details>
-        <button className="icon-button" disabled={!profiles.length} onClick={() => setSchemaTools({ mode: 'diagram' })} aria-label={strings.schemaTools} title={strings.schemaTools}><Workflow size={16} /></button><select className="locale-picker" aria-label={t('Interface language')} value={locale} onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}><option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option></select><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (${shortcut('history')})`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (${shortcut('explorer')})`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button><button className="icon-button" onClick={() => setHelpOpen(true)} aria-label={strings.help} title={`${strings.help} (${shortcut('help')})`}><CircleHelp size={16} /></button></>}
+        <Menu label={t('Tools')} title={t('Tools')}>{menuActions(['git-workspace', 'server-activity', 'cross-source', 'schema-tools', 'compare-schemas'])}</Menu>
+        <button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (${shortcut('history')})`}><Clock3 size={16} /></button>
+        <button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (${shortcut('explorer')})`}><PanelLeft size={16} /></button>
+        <Menu label={t('Settings')} title={t('Settings')}>
+          <select ref={localePicker} className="locale-picker" aria-label={t('Interface language')} value={locale}
+            onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}>
+            <option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option>
+          </select>
+          {menuActions(['theme', 'keymap', 'help'])}
+        </Menu>
+      </>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed} searchShortcut={shortcut('find-object')}
         onCloseSearch={() => setSearchOpen(false)} onOpenSearch={() => { setSearchSeed(''); setSearchOpen(true); }} onAdd={() => setForm({ profile: null })}
         onActivate={assignConnection} onEdit={item => setForm({ profile: item })}
@@ -538,18 +568,18 @@ export function App() {
       }}>{tabs.map(item => <div className={`tab-container${item.id === tab.id ? ' active' : ''}`} key={item.id}>
         <button type="button" role="tab" tabIndex={item.id === tab.id ? 0 : -1} aria-selected={item.id === tab.id} id={`tab-${item.id}`} onClick={() => setActiveId(item.id)} title={item.path || item.title}>{item.table ? <Table2 size={15} /> : <FileCode2 size={15} />}<span>{item.title}</span>{(item.text !== item.savedText || dirtyTables.includes(item.id)) && <span className="dirty-dot" aria-label="Unsaved changes" />}{item.restored && <Clock3 className="restored-tab" size={12} aria-label="Restored tab" />}</button>
         <button className="icon-button close-tab" aria-label={`Close ${item.title}`} title={`Close ${item.title}`} onClick={() => closeTab(item)}><X size={13} /></button>
-      </div>)}</div><button className="icon-button add-tab" aria-label={strings.newConsole} title={`${strings.newConsole} (${shortcut('console')})`} onClick={() => createConsole()}><Plus size={16} /></button></div>}
-      toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (${shortcut('run')})`} disabled={!!runReason} onClick={() => void consoles.run(tab)}><Play size={14} fill="currentColor" />{t('Run')} <kbd>{shortcut('run')}</kbd></button><button className="icon-button stop-button" aria-label={strings.stop} title={`${strings.stop} (${shortcut('stop')})`} disabled={tab.result.status !== 'running'} onClick={() => consoles.cancel(tab.id)}><Square size={14} /></button>
+      </div>)}<TabInk activeId={tab.id} /></div><button className="icon-button add-tab" aria-label={strings.newConsole} title={`${strings.newConsole} (${shortcut('console')})`} onClick={() => createConsole()}><Plus size={16} /></button></div>}
+      toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (${shortcut('run')})`} disabled={!!runReason} onClick={() => void consoles.run(tab)}><Play size={14} fill="currentColor" />{t('Run')} <kbd>{shortcut('run')}</kbd></button><button className="quiet-button stop-button" aria-label={strings.stop} title={`${strings.stop} (${shortcut('stop')})`} disabled={tab.result.status !== 'running'} onClick={() => consoles.cancel(tab.id)}><Square size={14} aria-hidden="true" />{t('Cancel')}</button>
         <div className="run-divider" /><Database size={15} className="toolbar-db" /><select className="profile-select" aria-label={t('Console connection')} value={tab.connectionId} disabled={busy || !profiles.length || tab.preview} onChange={event => assignConnection(event.target.value)}><option value="">{t('Select connection')}</option>{profiles.map(item => <option key={item.id} value={item.id}>{item.label} / {item.database}</option>)}</select>{tab.preview && <span className="preview-label">{t('Read-only preview')}</span>}
         {postgresTools && !tab.preview && <TransactionControls status={tab.status ?? 'disconnected'} hasSession={consoles.hasSession(tab.id)} disabled={!profile || busy} onAction={action => void consoles.transaction(tab, action)} />}
-        <details className="sql-tools-menu"><summary>{t('SQL tools')}</summary><div className="sql-tools-popover">
+        <Menu label={t('SQL tools')}>
           {postgresTools && <><button disabled={!!runReason || tab.preview} onClick={() => void consoles.run(tab, 'script')}>{t('Run entire script')} <kbd>{shortcut('run-script')}</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>{t('Explain')}</button><button disabled={!!runReason || tab.preview} onClick={() => void prepareExplain('analyze')}>{t('Explain analyze…')}</button></>}
-          <button disabled={!canInspect} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); openIde('inspect'); }}>{strings.inspectSql} <kbd>{(settings.keymap['inspect-sql'] ?? 'Alt+Enter').replaceAll('+', ' ')}</kbd></button>
-          {postgresTools && <button disabled={!canInspect} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); openIde('rename'); }}>{strings.renameSql} <kbd>{shortcut('rename-sql')}</kbd></button>}
-        </div></details><div className="run-spacer" />
+          <button disabled={!canInspect} onClick={() => openIde('inspect')}>{strings.inspectSql} <kbd>{(settings.keymap['inspect-sql'] ?? 'Alt+Enter').replaceAll('+', ' ')}</kbd></button>
+          {postgresTools && <button disabled={!canInspect} onClick={() => openIde('rename')}>{strings.renameSql} <kbd>{shortcut('rename-sql')}</kbd></button>}
+        </Menu><div className="run-spacer" />
         <button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.openFile} title={`${strings.openFile} (${shortcut('open')})`} onClick={() => void openFile()}><FolderOpen size={17} /></button><button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.saveFile} title={`${strings.saveFile} (${shortcut('save')})`} onClick={() => void saveFile()}><Save size={16} /></button></div>}
         {notice && <div className="workspace-notice" role="alert"><CircleAlert size={15} />{notice}<button className="icon-button" aria-label="Dismiss notice" onClick={() => setNotice('')}><X size={14} /></button></div>}</>}
-      editor={<Suspense fallback={<div className="editor-loading">Loading SQL editor…</div>}><SplitWorkspace primary={<SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} language={engine === 'mysql' ? 'mysql' : 'sql'} engine={engine} connectionId={profile?.id} readOnly={tab.preview} diagnostics={diagnostics}
+      editor={<Suspense fallback={<div className="editor-loading" role="status" aria-label={t('Loading SQL editor…')}><i aria-hidden="true" /><i aria-hidden="true" /><i aria-hidden="true" /></div>}><SplitWorkspace primary={<SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} language={engine === 'mysql' ? 'mysql' : 'sql'} engine={engine} connectionId={profile?.id} readOnly={tab.preview} diagnostics={diagnostics}
         span={highlight?.tabId === tab.id ? highlight.span : undefined} issue={tab.issue} selection={tab.selection}
         onEdit={(id, text) => changeTab(id, item => ({ ...item, text, issue: undefined, restored: false }))}
         onSelection={(id, selection) => changeTab(id, item => ({ ...item, selection }))} />} companion={split ? {
@@ -557,14 +587,18 @@ export function App() {
           close: () => updateSettings(current => ({ ...current, splitTabId: null })),
           editor: <SqlEditor tabId={split.id} tabIds={[split.id]} text={split.text} theme={theme} language={engineOf(profiles.find(item => item.id === split.connectionId)) === 'mysql' ? 'mysql' : 'sql'} selection={split.selection} readOnly onEdit={() => {}} onSelection={() => {}} />,
         } : undefined} /></Suspense>}
-      results={<ResultsPreview key={`${tab.id}:${tab.resultId ?? ''}`} result={tab.result} runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
+      results={<ResultsPreview key={`${tab.id}:${tab.resultId ?? ''}`} result={tab.result} entrances={rowEntrances.current}
+        welcome={profilesLoaded && !profiles.length ? <Welcome onPick={engine => setForm({ profile: null, engine })} /> : undefined}
+        runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
       dataActive={!!tab.table} dataTabs={tabs.filter(item => item.table).map(item => <div key={`${item.id}:${tableRevisions[item.connectionId] ?? 0}`} className="data-tab-panel" tabIndex={-1} hidden={item.id !== tab.id} onFocus={event => {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
       }}><TableTab object={item.table!} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} locked={profiles.find(value => value.id === item.connectionId)?.gridReadOnly}
         onDirty={dirty => markTableDirty(item.id, dirty)} onApplying={pending => { if (pending) tableWrites.current.add(item.id); else tableWrites.current.delete(item.id); }} /></div>)}
-      status={<><span><span className={`connection-dot ${consoles.hasSession(tab.id) ? 'local' : 'unassigned'}`} />{t((tab.status === 'unknown' || tab.status === 'idle') && engine === 'mysql' && consoles.hasSession(tab.id) ? 'Console session open' : tab.status ? sessionLabels[tab.status] : consoles.hasSession(tab.id) ? sessionLabels.idle : 'No active session')}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>{profile ? engineNames[engine] : 'SQL'} <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> {t('Switch panel')}</span></>}
+      status={<><span>{tab.status === 'disconnected' && !tab.closedByCancel
+        ? <CircleAlert className="session-warning" size={14} aria-hidden="true" />
+        : <span className={`connection-dot ${consoles.hasSession(tab.id) ? 'local' : 'unassigned'}`} />}{t((tab.status === 'unknown' || tab.status === 'idle') && engine === 'mysql' && consoles.hasSession(tab.id) ? 'Console session open' : tab.status ? sessionLabels[tab.status] : consoles.hasSession(tab.id) ? sessionLabels.idle : 'No active session')}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>{profile ? engineNames[engine] : 'SQL'} <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> {t('Switch panel')}</span></>}
     />
-    {form && <ConnectionDialog profile={form.profile} credentialStorage={credentialStorage} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} onForgetEntra={forgetEnterpriseSignIn} onRemove={removeConnection} />}
+    {form && <ConnectionDialog profile={form.profile} initialEngine={form.engine} credentialStorage={credentialStorage} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} onForgetEntra={forgetEnterpriseSignIn} onRemove={removeConnection} />}
     {removing && <TableDialog title="Removing connection" busy onClose={() => {}}
       // Chromium closes a dialog on a repeated Escape even when cancel is prevented.
       onKeyDown={event => { if (event.key === 'Escape') event.preventDefault(); }}>
