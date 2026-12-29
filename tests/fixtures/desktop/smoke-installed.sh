@@ -26,6 +26,20 @@ case "$(uname -s)" in
     [[ "$identity" == "com.rowquill.desktop" ]]
     executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
     [[ -x "$app/Contents/MacOS/$executable" ]]
+    if [[ -n "${ROWQUILL_EXPECT_MACOS_ARCH:-}" ]]; then
+      lipo -verify_arch "$ROWQUILL_EXPECT_MACOS_ARCH" "$app/Contents/MacOS/$executable"
+    fi
+    if [[ -n "${ROWQUILL_EXPECT_APPLE_TEAM_ID:-}" ]]; then
+      if ! signature="$(codesign -dv --verbose=4 "$app" 2>&1)" ||
+        ! grep -Fxq "TeamIdentifier=$ROWQUILL_EXPECT_APPLE_TEAM_ID" <<<"$signature" ||
+        ! grep -Fq 'Authority=Developer ID Application:' <<<"$signature"; then
+        echo 'Expected a Developer ID Application signature from the configured Apple team.' >&2
+        exit 1
+      fi
+      codesign --verify --deep --strict --verbose=2 "$app"
+      xcrun stapler validate "$app"
+      spctl --assess --type execute --verbose=4 "$app"
+    fi
     mkdir "$root/ui-tests"
     cp -R "$scripts"/macos/{RowquillInstalled.xcodeproj,InstalledAppTests.swift} "$root/ui-tests"
     python3 - "$root" > "$root/ui-tests/SmokePath.swift" <<'PYTHON'

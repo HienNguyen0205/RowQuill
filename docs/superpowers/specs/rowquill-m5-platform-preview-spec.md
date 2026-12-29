@@ -12,4 +12,4 @@ Trên macOS, các lệnh chung dùng `Cmd` và hiển thị đúng trong thanh c
 
 CI tạo gói bằng thiết lập mặc định của từng nền tảng. Bài smoke test mở bản đã cài với workspace tạm, kiểm tra phím tạo console và ẩn cây kết nối, rồi mở lại ứng dụng để xác nhận phục hồi workspace. Job macOS kiểm tra riêng việc tạo, đọc, cập nhật và xóa một mục mật khẩu trong Keychain tạm. CI đính kèm checksum SHA-256 với gói đã kiểm thử.
 
-PostgreSQL 16–18 và MySQL 8.4 tiếp tục có fixture riêng. Chọn artifact theo kiến trúc của máy Mac. Apple Developer ID và notarization thuộc bước phát hành riêng. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) · [Tauri distribution](https://v2.tauri.app/distribute/)
+PostgreSQL 16–18 và MySQL 8.4 tiếp tục có fixture riêng. Chọn artifact theo kiến trúc của máy Mac. Luồng phát hành thủ công ký Authenticode cho Windows và kiểm chứng Developer ID cùng notarization trên từng bản macOS. [Cấu hình ký và kiểm chứng M5](../../release/m5-signing.md) · [Tauri distribution](https://v2.tauri.app/distribute/)

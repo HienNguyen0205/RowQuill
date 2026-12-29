@@ -38,7 +38,23 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test sql_span --test ipc_contract --test export --test workspace --test sql_assist --test sql_ide --test engines --test schema_tools --test operations --test cross_source --test enterprise_auth
-      - run: npm run tauri build -- --bundles msi -- --locked
+      - run: npm run tauri build -- --no-bundle --locked
+      - run: npm run tauri bundle -- --bundles msi --no-sign --no-binary-patching
+      - name: Test Windows MSI release checks
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem src-tauri/target/release/bundle/msi -Filter '*.msi' -File
+          $binary = 'src-tauri/target/release/rowquill.exe'
+          ./scripts/release/verify-windows-msi.ps1 -Installer $msi.FullName -Executable $binary
+          try {
+            ./scripts/release/verify-windows-msi.ps1 -Installer $msi.FullName -Executable $binary -RequireSignature
+          } catch {
+            if ($_.Exception.Message.StartsWith('Expected a valid, timestamped Authenticode signature')) {
+              return
+            }
+            throw
+          }
+          throw 'The signed package check accepted an unsigned preview.'
       - name: Hash Windows installers
         shell: pwsh
         run: |
@@ -62,8 +78,10 @@ jobs:
             artifact: linux-x64
           - os: macos-15
             artifact: macos
+            arch: arm64
           - os: macos-15-intel
             artifact: macos-intel
+            arch: x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -110,7 +128,18 @@ jobs:
       - name: Open and exercise the macOS app bundle in WKWebView
         if: runner.os == 'macOS'
         timeout-minutes: 6
+        env:
+          ROWQUILL_EXPECT_MACOS_ARCH: ${{ matrix.arch }}
         run: bash tests/fixtures/desktop/smoke-installed.sh "$RUNNER_TEMP/rowquill-bundle/Rowquill.app.tar.gz"
+      - name: Reject the preview in the Developer ID release check
+        if: runner.os == 'macOS'
+        run: |
+          if ROWQUILL_EXPECT_APPLE_TEAM_ID=AAAAAAAAAA bash tests/fixtures/desktop/smoke-installed.sh \
+            "$RUNNER_TEMP/rowquill-bundle/Rowquill.app.tar.gz" > "$RUNNER_TEMP/release-check.log" 2>&1; then
+            echo 'The signed package check accepted a preview.' >&2
+            exit 1
+          fi
+          grep -F 'Expected a Developer ID Application signature' "$RUNNER_TEMP/release-check.log"
       - name: Hash the verified packages
         working-directory: ${{ runner.temp }}/rowquill-bundle
         run: |

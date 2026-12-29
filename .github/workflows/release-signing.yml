@@ -1,0 +1,185 @@
+name: Rowquill signed packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Packages to build and verify
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main' && inputs.platform != 'macos'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    environment: release-windows
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_CORE_OUTPUT: none
+    steps:
+      - name: Require the Windows signing configuration
+        shell: pwsh
+        env:
+          CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          if (!$env:CLIENT_ID -or !$env:TENANT_ID -or !$env:ENDPOINT -or !$env:ACCOUNT -or !$env:PROFILE) {
+            throw 'Configure the Azure Artifact Signing variables in the release-windows environment.'
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: npm ci
+      - run: npm run tauri build -- --no-bundle --locked
+      - name: Authenticate to Azure for signing
+        uses: Azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Sign the Rowquill executable
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\src-tauri\target\release\rowquill.exe
+          description: Rowquill
+          timestamp-rfc3161: https://timestamp.acs.microsoft.com
+      - name: Build the MSI with the signed executable
+        run: npm run tauri bundle -- --bundles msi --no-sign --no-binary-patching
+      - name: Locate the MSI
+        id: msi
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem src-tauri/target/release/bundle/msi -Filter '*.msi' -File)
+          if ($files.Count -ne 1) { throw 'Expected one Windows MSI.' }
+          "path=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+      - name: Sign the Windows installer
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: ${{ steps.msi.outputs.path }}
+          description: Rowquill
+          timestamp-rfc3161: https://timestamp.acs.microsoft.com
+      - name: Verify both signatures and the MSI payload
+        shell: pwsh
+        env:
+          MSI: ${{ steps.msi.outputs.path }}
+        run: |
+          ./scripts/release/verify-windows-msi.ps1 -Installer $env:MSI -Executable src-tauri/target/release/rowquill.exe -RequireSignature
+          $hash = (Get-FileHash -LiteralPath $env:MSI -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $([IO.Path]::GetFileName($env:MSI))" | Set-Content -LiteralPath "$env:MSI.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rowquill-signed-windows-x64
+          path: |
+            ${{ steps.msi.outputs.path }}
+            ${{ steps.msi.outputs.path }}.sha256
+          if-no-files-found: error
+
+  macos:
+    if: github.ref == 'refs/heads/main' && inputs.platform != 'windows'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    environment: release-macos
+    steps:
+      - name: Require the Apple signing and notary configuration
+        env:
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+          IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          ISSUER: ${{ vars.APPLE_API_ISSUER_ID }}
+          KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_PRIVATE_KEY }}
+        run: |
+          if [[ ! "$TEAM" =~ ^[A-Z0-9]{10}$ || "$IDENTITY" != 'Developer ID Application: '* ||
+                -z "$ISSUER" || -z "$KEY_ID" || -z "$CERTIFICATE" || -z "$CERTIFICATE_PASSWORD" || -z "$NOTARY_KEY" ]]; then
+            echo 'Configure Developer ID and the notary API key in the release-macos environment.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: npm ci
+      - name: Build and sign the macOS app
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: npm run tauri build -- --bundles app --locked
+      - name: Notarize and staple the app
+        env:
+          ISSUER: ${{ vars.APPLE_API_ISSUER_ID }}
+          KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_PRIVATE_KEY }}
+        run: |
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/rowquill-notary.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          app="src-tauri/target/release/bundle/macos/Rowquill.app"
+          printf '%s\n' "$NOTARY_KEY" > "$work/AuthKey.p8"
+          ditto -c -k --keepParent "$app" "$work/Rowquill.zip"
+          xcrun notarytool submit "$work/Rowquill.zip" --key "$work/AuthKey.p8" \
+            --key-id "$KEY_ID" --issuer "$ISSUER" --wait --timeout 25m --output-format json > "$work/result.json"
+          python3 - "$work/result.json" <<'PYTHON'
+          import json
+          import sys
+          with open(sys.argv[1], encoding="utf-8") as result:
+              submission = json.load(result)
+          print(f"Notary submission {submission['id']}: {submission['status']}")
+          sys.exit(submission["status"] != "Accepted")
+          PYTHON
+          xcrun stapler staple "$app"
+      - name: Archive the stapled app and exercise the distribution copy
+        timeout-minutes: 8
+        env:
+          ROWQUILL_EXPECT_APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          ROWQUILL_EXPECT_MACOS_ARCH: ${{ matrix.arch }}
+        run: |
+          output="$RUNNER_TEMP/rowquill-signed"
+          mkdir -p "$output"
+          tar -czf "$output/Rowquill.app.tar.gz" -C src-tauri/target/release/bundle/macos Rowquill.app
+          bash tests/fixtures/desktop/smoke-installed.sh "$output/Rowquill.app.tar.gz"
+          cd "$output"
+          shasum -a 256 Rowquill.app.tar.gz > Rowquill.app.tar.gz.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rowquill-notarized-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/rowquill-signed/*
+          if-no-files-found: error
