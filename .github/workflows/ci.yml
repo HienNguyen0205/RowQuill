@@ -38,7 +38,10 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test sql_span --test ipc_contract --test export --test workspace --test sql_assist --test sql_ide --test engines --test schema_tools --test operations --test cross_source --test enterprise_auth
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --test profiles_pg windows_credential_manager_roundtrip -- --exact
       - run: npm run tauri build -- --no-bundle -- --locked
+      - run: node scripts/smoke-windows.mjs src-tauri/target/release/rowquill.exe
+        timeout-minutes: 3
       - run: npm run tauri bundle -- --bundles msi --no-sign --no-binary-patching
       - name: Test Windows MSI release checks
         shell: pwsh
