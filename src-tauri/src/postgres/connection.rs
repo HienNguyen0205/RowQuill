@@ -158,6 +158,16 @@ fn connector(ca_pem: Option<&str>) -> Result<MakeRustlsConnect, AppError> {
     Ok(MakeRustlsConnect::new(config))
 }
 
+/// Starts a read-only transaction whose statements the server stops itself, even after the app gave up.
+pub(crate) async fn begin_read(client: &Client, statement_seconds: u16) -> Result<(), AppError> {
+    client
+        .batch_execute(&format!(
+            "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'; SET LOCAL statement_timeout = '{statement_seconds}s'"
+        ))
+        .await
+        .map_err(super::table::table_error)
+}
+
 pub async fn connect(
     profile: &ConnectionProfile,
     password: Option<&str>,

@@ -1,12 +1,16 @@
 use rowquill::{
     catalog::{ObjectKind, ObjectRef},
+    driver,
     postgres::{
         connection::{ConnectCredentials, connect, profile_from_url},
         details::details,
+        table::TableBrowseRequest,
     },
     sql_assist::load_catalog_columns,
     sql_ide::{inspect, relation_references},
 };
+use std::time::Duration;
+use tokio::time::{sleep, timeout};
 
 #[tokio::test]
 async fn ddl_details_follow_foreign_key() {
@@ -65,4 +69,68 @@ async fn ddl_details_follow_foreign_key() {
         .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn browse_stops_on_the_server() {
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))
+            .unwrap();
+    let password = password.as_deref().map(String::as_str);
+    let db = connect(&profile, password).await.unwrap();
+    let schema = format!("rq_slow_{}", uuid::Uuid::new_v4().simple());
+    db.client
+        .batch_execute(&format!(
+            "CREATE SCHEMA {schema}; CREATE VIEW {schema}.slow AS SELECT 1 AS id, pg_sleep(60)::text AS wait"
+        ))
+        .await
+        .unwrap();
+    let request = TableBrowseRequest {
+        object: ObjectRef {
+            connection_id: profile.id.clone(),
+            database: profile.database.clone(),
+            schema: Some(schema.clone()),
+            kind: ObjectKind::View,
+            name: "slow".into(),
+            relation: None,
+            data_type: None,
+        },
+        cursor: None,
+        page_size: 1,
+        filters: Vec::new(),
+        sort: Vec::new(),
+    };
+    let credentials = ConnectCredentials {
+        database: password,
+        ..Default::default()
+    };
+    let result = timeout(
+        Duration::from_secs(18),
+        driver::browse(&profile, credentials, &request),
+    )
+    .await;
+
+    let running = format!(
+        "FROM pg_catalog.pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%{schema}%'"
+    );
+    let count = format!("SELECT count(*) {running}");
+    let mut active: i64 = db.client.query_one(&count, &[]).await.unwrap().get(0);
+    for _ in 0..20 {
+        if active == 0 {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+        active = db.client.query_one(&count, &[]).await.unwrap().get(0);
+    }
+    // Clean up before asserting; a leftover query would hold the view's lock.
+    db.client
+        .batch_execute(&format!(
+            "SELECT pg_terminate_backend(pid) {running}; DROP SCHEMA {schema} CASCADE"
+        ))
+        .await
+        .unwrap();
+
+    let error = result.expect("server timeout").err().unwrap();
+    assert_eq!(error.code, "query_timeout");
+    assert_eq!(active, 0);
 }

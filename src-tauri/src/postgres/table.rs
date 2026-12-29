@@ -5,7 +5,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use tokio_postgres::{GenericClient, types::ToSql};
+use tokio_postgres::{GenericClient, error::SqlState, types::ToSql};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +119,13 @@ pub(crate) struct TableMetadata {
 
 pub(crate) fn table_error(error: tokio_postgres::Error) -> AppError {
     if let Some(error) = error.as_db_error() {
+        if *error.code() == SqlState::QUERY_CANCELED {
+            return AppError::new(
+                "query_timeout",
+                "PostgreSQL stopped this request because it ran too long or was cancelled.",
+                true,
+            );
+        }
         let mut problem = AppError::new("table_query", error.message(), false);
         problem.details = Some(error.code().code().to_owned());
         return problem;

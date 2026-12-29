@@ -267,6 +267,7 @@ export const viErrors: Record<string, string> = {
   authentication: 'PostgreSQL từ chối đăng nhập. Kiểm tra người dùng và mật khẩu.',
   network: 'Mất kết nối PostgreSQL. Kiểm tra máy chủ, cổng và mạng.',
   timeout: 'Đã hết thời hạn chờ PostgreSQL.',
+  query_timeout: 'PostgreSQL đã dừng yêu cầu này vì chạy quá lâu hoặc bị hủy.',
   credentials: 'Không truy cập được kho thông tin xác thực của hệ điều hành.',
   ssh_connect: 'Không kết nối được máy chủ SSH. Kiểm tra máy chủ và cổng.',
   ssh_timeout: 'Đã hết thời hạn kết nối SSH.',

@@ -50,6 +50,7 @@ pub(crate) async fn children(
         Engine::Postgres => {
             let connection =
                 postgres::connection::connect_with_credentials(profile, credentials).await?;
+            postgres::connection::begin_read(&connection.client, 8).await?;
             postgres::catalog::children(&connection.client, parent).await
         }
         Engine::Mysql => mysql::children(profile, credentials.database, parent).await,
@@ -66,6 +67,7 @@ pub async fn browse(
         Engine::Postgres => {
             let connection =
                 postgres::connection::connect_with_credentials(profile, credentials).await?;
+            postgres::connection::begin_read(&connection.client, 15).await?;
             postgres::table::browse(&connection.client, profile, request).await
         }
         Engine::Mysql => mysql::browse(profile, credentials.database, request).await,
@@ -82,6 +84,7 @@ pub async fn details(
         Engine::Postgres => {
             let connection =
                 postgres::connection::connect_with_credentials(profile, credentials).await?;
+            postgres::connection::begin_read(&connection.client, 8).await?;
             postgres::details::details(&connection.client, profile, object).await
         }
         Engine::Mysql => mysql::details(profile, credentials.database, object).await,

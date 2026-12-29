@@ -528,6 +528,64 @@ async fn mysql_connection_metadata_browse_decode_and_cancel() {
 
 #[tokio::test]
 #[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_browse_stops_on_the_server() {
+    let (profile, password) = mysql_fixture();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let sessions = Arc::new(Sessions::default());
+    let console = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let view = format!("rq_slow_{}", Uuid::new_v4().simple());
+    query(
+        &sessions,
+        &console,
+        &format!("CREATE VIEW {view} AS SELECT 1 AS id, SLEEP(60) AS wait"),
+    )
+    .await;
+    let request = TableBrowseRequest {
+        object: ObjectRef {
+            connection_id: profile.id.clone(),
+            database: profile.database.clone(),
+            schema: Some(profile.database.clone()),
+            kind: ObjectKind::View,
+            name: view.clone(),
+            relation: None,
+            data_type: None,
+        },
+        cursor: None,
+        page_size: 1,
+        filters: Vec::new(),
+        sort: Vec::new(),
+    };
+    // Only the end matters: an interrupted SLEEP may return a value instead of an error.
+    let finished = tokio::time::timeout(
+        Duration::from_secs(18),
+        driver::browse(&profile, credentials, &request),
+    )
+    .await
+    .is_ok();
+    let running = query(
+        &sessions,
+        &console,
+        &format!("SELECT ID FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE '%{view}%'"),
+    )
+    .await;
+    // Clean up before asserting; a leftover query would hold the view's metadata lock.
+    for row in &running {
+        let id = row[0].as_deref().unwrap();
+        query(&sessions, &console, &format!("KILL {id}")).await;
+    }
+    query(&sessions, &console, &format!("DROP VIEW {view}")).await;
+    assert!(finished, "browse outlived the server limit");
+    assert!(running.is_empty(), "{running:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
 async fn mysql_session_reports_transaction_state() {
     let (profile, password) = mysql_fixture();
     let sessions = Arc::new(Sessions::default());

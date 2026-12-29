@@ -87,6 +87,22 @@ async fn connect(opts: Opts, seconds: u16) -> Result<Conn, AppError> {
         .map_err(connect_error)
 }
 
+/// Connects for a single read that the server stops itself, even after the app gave up.
+async fn connect_read(
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    statement_seconds: u16,
+) -> Result<Conn, AppError> {
+    let mut conn = connect(options(profile, password), profile.connect_timeout_seconds).await?;
+    conn.query_drop(format!(
+        "SET SESSION lock_wait_timeout = 4, SESSION max_execution_time = {}",
+        u32::from(statement_seconds) * 1000
+    ))
+    .await
+    .map_err(|error| query_error(&error))?;
+    Ok(conn)
+}
+
 pub(crate) fn query_error(error: &Error) -> AppError {
     match error {
         Error::Server(server) => {
@@ -466,7 +482,7 @@ pub(super) async fn children(
     password: Option<&str>,
     parent: &ObjectRef,
 ) -> Result<Vec<ObjectRef>, AppError> {
-    let mut conn = connect(options(profile, password), profile.connect_timeout_seconds).await?;
+    let mut conn = connect_read(profile, password, 8).await?;
     match parent.kind {
         ObjectKind::Database => Ok(vec![child(
             parent,
@@ -565,7 +581,7 @@ pub(super) async fn browse(
     request: &TableBrowseRequest,
 ) -> Result<TablePage, AppError> {
     let name = qualified(profile, &request.object, &profile.database)?;
-    let mut conn = connect(options(profile, password), profile.connect_timeout_seconds).await?;
+    let mut conn = connect_read(profile, password, 15).await?;
     let (columns, keys) = columns(&mut conn, &request.object).await?;
     let (sql, values) = page_query(profile.engine, request, &name, &columns, &keys)?;
     let mut result = conn
@@ -594,7 +610,7 @@ pub(super) async fn details(
     object: &ObjectRef,
 ) -> Result<ObjectDetails, AppError> {
     let name = qualified(profile, object, &profile.database)?;
-    let mut conn = connect(options(profile, password), profile.connect_timeout_seconds).await?;
+    let mut conn = connect_read(profile, password, 8).await?;
     let keyword = if object.kind == ObjectKind::View {
         "VIEW"
     } else {
