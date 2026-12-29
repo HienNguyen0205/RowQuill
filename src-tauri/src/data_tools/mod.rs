@@ -1,6 +1,8 @@
 pub mod cross_source;
 mod import;
 
+use cross_source::{JoinCancellation, StopReads};
+
 pub use import::{
     ImportFile, ImportMapping, ImportPreview, ImportReport, apply_import, importable, parse_import,
 };
@@ -474,7 +476,7 @@ fn diff_rows(
 }
 
 struct CsvSink {
-    output: BufWriter<tempfile::NamedTempFile>,
+    output: BufWriter<std::fs::File>,
     rows: usize,
     neutralize: bool,
 }
@@ -512,7 +514,9 @@ pub async fn export_table(
     object: &ObjectRef,
     path: &Path,
     neutralize: bool,
+    cancel: &JoinCancellation,
 ) -> Result<ExportReport, AppError> {
+    let cancelled = || AppError::new("export_cancelled", "The export was cancelled.", false);
     if !path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -535,45 +539,63 @@ pub async fn export_table(
             "Choose a destination separate from the SQLite database.",
         ));
     }
-    let relation = table(profile, credentials, object).await?;
-    let columns = relation
-        .columns
-        .iter()
-        .map(|column| column.name.clone())
-        .collect::<Vec<_>>();
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| issue("data_file", "Choose a local destination file."))?;
-    let file = tempfile::NamedTempFile::new_in(parent).map_err(file_error)?;
-    let mut sink = CsvSink {
-        output: BufWriter::new(file),
-        rows: 0,
-        neutralize,
+    let stop = StopReads(Arc::new(AtomicBool::new(false)));
+    let export = async {
+        let relation = table(profile, credentials, object).await?;
+        let columns = relation
+            .columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect::<Vec<_>>();
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .ok_or_else(|| issue("data_file", "Choose a local destination file."))?;
+        // The path stays here, so cancelling removes the file even while a blocking reader writes it.
+        let (file, temporary) = tempfile::NamedTempFile::new_in(parent)
+            .map_err(file_error)?
+            .into_parts();
+        let mut sink = CsvSink {
+            output: BufWriter::new(file),
+            rows: 0,
+            neutralize,
+        };
+        write_row(
+            &mut sink.output,
+            columns.iter().map(String::as_str),
+            neutralize,
+        )
+        .map_err(file_error)?;
+        let mut sink = scan(
+            profile,
+            credentials,
+            select(profile.engine, &relation, &columns, None),
+            sink,
+            ReadOptions {
+                stop: Some(stop.0.clone()),
+                bounded: false,
+            },
+        )
+        .await?;
+        sink.output.flush().map_err(file_error)?;
+        let file = sink
+            .output
+            .into_inner()
+            .map_err(|error| file_error(error.into_error()))?;
+        file.sync_all().map_err(file_error)?;
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        temporary
+            .persist(path)
+            .map_err(|error| file_error(error.error))?;
+        Ok(ExportReport { rows: sink.rows })
     };
-    write_row(
-        &mut sink.output,
-        columns.iter().map(String::as_str),
-        neutralize,
-    )
-    .map_err(file_error)?;
-    let mut sink = scan(
-        profile,
-        credentials,
-        select(profile.engine, &relation, &columns, None),
-        sink,
-        ReadOptions::default(),
-    )
-    .await?;
-    sink.output.flush().map_err(file_error)?;
-    let file = sink
-        .output
-        .into_inner()
-        .map_err(|error| file_error(error.into_error()))?;
-    file.as_file().sync_all().map_err(file_error)?;
-    file.persist(path)
-        .map_err(|error| file_error(error.error))?;
-    Ok(ExportReport { rows: sink.rows })
+    tokio::select! {
+        biased;
+        () = cancel.requested() => Err(cancelled()),
+        result = export => result,
+    }
 }
 
 #[cfg(test)]

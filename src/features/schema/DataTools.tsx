@@ -132,7 +132,8 @@ export function DataTools({ mode, object, profiles, onClose, onBusy }: {
       <div className="data-tool-actions"><button className="primary-button" data-autofocus disabled={busy} onClick={() => void perform(async () => {
         const report = await ipc.exportTableCsv(object, neutralize);
         if (report) setNotice(`${report.rows} ${t('rows exported')}`);
-      })}><Download size={15} /> {t('Choose CSV destination')}</button></div>
+      })}><Download size={15} /> {t('Choose CSV destination')}</button>
+        {busy && <button className="quiet-button" onClick={() => void ipc.cancelTableExport().catch(problem => setError(errorMessage(problem)))}>{t('Cancel export')}</button>}</div>
     </div>}
   </TableDialog>;
 }

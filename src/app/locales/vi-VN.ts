@@ -167,6 +167,8 @@ export const viMessages: Record<string, string> = {
   'Map each destination column only once.': 'Chỉ ánh xạ mỗi cột đích một lần.', 'Apply import transaction': 'Áp dụng giao dịch nhập',
   'Unmapped destination columns use their database defaults.': 'Các cột đích không được ánh xạ dùng giá trị mặc định.',
   'rows imported': 'dòng đã nhập', 'rows exported': 'dòng đã xuất', 'Choose CSV destination': 'Chọn nơi lưu CSV',
+  'Cancel export': 'Hủy xuất', 'The export was cancelled.': 'Đã hủy xuất dữ liệu.', 'Wait for the current export to finish.': 'Hãy chờ lượt xuất hiện tại hoàn tất.',
+  'A data tool is still running. Stop it and close Rowquill?': 'Một công cụ dữ liệu đang chạy. Dừng lại và đóng Rowquill?',
   'Export every row this connection can read, including rows beyond the table grid.': 'Xuất mọi dòng kết nối có quyền đọc, kể cả các dòng ngoài lưới dữ liệu.',
   'Neutralize spreadsheet formulas': 'Vô hiệu hóa công thức bảng tính',
   'Interface language': 'Ngôn ngữ giao diện', 'No connection': 'Chưa chọn kết nối', 'Select connection': 'Chọn kết nối',

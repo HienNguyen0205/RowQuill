@@ -134,12 +134,16 @@ export function App() {
     }).catch(error => { if (active) { canPersist.current = false; setNotice(errorMessage(error)); } })
       .finally(() => { if (active) setReady(true); });
     const listener = ipc.onWindowClose(async event => {
-      if (tableWrites.current.size || sessionTools.current.size || dataToolBusy.current) { event.preventDefault(); setNotice('Wait for active transactions or SQL tools to finish before closing.'); return; }
+      if (tableWrites.current.size || sessionTools.current.size) { event.preventDefault(); setNotice('Wait for active transactions or SQL tools to finish before closing.'); return; }
       // This effect runs once, so the locale comes from the settings ref rather than the captured t().
+      const stopDataTool = dataToolBusy.current;
+      if (stopDataTool && !window.confirm(localizeMessage('A data tool is still running. Stop it and close Rowquill?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
       if (openTabs.current.some(tabHoldsWork) && !window.confirm(localizeMessage('Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
       if (tableEdits.current.size && !window.confirm('Close Rowquill and discard unapplied table changes?')) { event.preventDefault(); return; }
       window.clearTimeout(workspaceTimer.current);
       try {
+        // Only after every prompt is accepted, so declining a later one keeps the export running.
+        if (stopDataTool) await ipc.cancelTableExport();
         if (debuggerWorkspace.current) {
           try { await ipc.closePlpgsqlDebugger(debuggerWorkspace.current); }
           finally { setDebuggerPanel(undefined); }

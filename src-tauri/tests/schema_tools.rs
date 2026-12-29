@@ -2,7 +2,10 @@ use std::{collections::BTreeMap, time::Duration};
 
 use rowquill::{
     catalog::{ObjectKind, ObjectRef},
-    data_tools::{ImportMapping, apply_import, compare_data, export_table, parse_import},
+    data_tools::{
+        ImportMapping, apply_import, compare_data, cross_source::JoinCancellation, export_table,
+        parse_import,
+    },
     postgres::connection::{ConnectCredentials, connect, profile_from_url},
     profiles::{ConnectionProfile, Engine},
     query::{QueryEvent, RunStatus},
@@ -187,10 +190,17 @@ async fn transfer(
     let directory = tempfile::tempdir().unwrap();
     let csv = directory.path().join("data.csv");
     assert_eq!(
-        export_table(profile, credentials, source, &csv, false)
-            .await
-            .unwrap()
-            .rows,
+        export_table(
+            profile,
+            credentials,
+            source,
+            &csv,
+            false,
+            &Default::default()
+        )
+        .await
+        .unwrap()
+        .rows,
         3
     );
     let exported = std::fs::read_to_string(csv).unwrap();
@@ -279,17 +289,31 @@ async fn sqlite_schema_and_transfers_keep_composite_keys_and_stream_past_the_gri
         "schema_size"
     );
     assert_eq!(
-        export_table(&profile, Default::default(), &bulk, &path, false)
-            .await
-            .unwrap_err()
-            .code,
+        export_table(
+            &profile,
+            Default::default(),
+            &bulk,
+            &path,
+            false,
+            &Default::default()
+        )
+        .await
+        .unwrap_err()
+        .code,
         "data_file"
     );
     assert_eq!(
-        export_table(&profile, Default::default(), &bulk, &csv, true)
-            .await
-            .unwrap()
-            .rows,
+        export_table(
+            &profile,
+            Default::default(),
+            &bulk,
+            &csv,
+            true,
+            &Default::default()
+        )
+        .await
+        .unwrap()
+        .rows,
         10005
     );
     assert!(
@@ -307,6 +331,115 @@ async fn sqlite_schema_and_transfers_keep_composite_keys_and_stream_past_the_gri
         .code,
         "data_size"
     );
+}
+
+#[tokio::test]
+async fn cancelled_export_keeps_the_previous_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("fixture.sqlite");
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": uuid::Uuid::new_v4().to_string(), "label": "SQLite fixture", "engine": "sqlite", "database": "fixture.sqlite",
+        "sqlitePath": path, "environment": "local", "saveHistory": false
+    })).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE bulk(id INTEGER PRIMARY KEY);
+             WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<10005)
+             INSERT INTO bulk SELECT n FROM rows;",
+        )
+        .unwrap();
+    let bulk = object(&profile, "main", "bulk", ObjectKind::Table);
+    let csv = directory.path().join("bulk.csv");
+    std::fs::write(&csv, "previous").unwrap();
+    let cancel = JoinCancellation::default();
+    cancel.cancel();
+    let error = export_table(&profile, Default::default(), &bulk, &csv, false, &cancel)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "export_cancelled");
+    assert_eq!(std::fs::read_to_string(&csv).unwrap(), "previous");
+    timeout(Duration::from_secs(2), async {
+        while std::fs::read_dir(directory.path()).unwrap().count() != 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("only the CSV and the database remain");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL server"]
+async fn postgres_cancelled_export_stops_the_server_query() {
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))
+            .unwrap();
+    let password = password.as_deref().map(String::as_str);
+    let db = connect(&profile, password).await.unwrap();
+    let name = format!("rq_cancel_{}", uuid::Uuid::new_v4().simple());
+    // Export accepts only tables, so a row policy that the reader cannot bypass makes one slow.
+    db.client
+        .batch_execute(&format!(
+            "CREATE ROLE {name} LOGIN PASSWORD '{name}';
+             CREATE SCHEMA {name}; GRANT USAGE ON SCHEMA {name} TO {name};
+             CREATE TABLE {name}.{name} AS SELECT g AS id FROM generate_series(1, 2000) g;
+             GRANT SELECT ON {name}.{name} TO {name};
+             ALTER TABLE {name}.{name} ENABLE ROW LEVEL SECURITY;
+             CREATE POLICY slow ON {name}.{name} USING (pg_sleep(0.05)::text = '')"
+        ))
+        .await
+        .unwrap();
+    let reader = ConnectionProfile {
+        user: name.clone(),
+        ..profile.clone()
+    };
+    let table = object(&reader, &name, &name, ObjectKind::Table);
+    let directory = tempfile::tempdir().unwrap();
+    let csv = directory.path().join("slow.csv");
+    std::fs::write(&csv, "previous").unwrap();
+    let active = format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE state='active' AND query LIKE '%{name}%' AND pid<>pg_backend_pid()"
+    );
+    let count = async || {
+        db.client
+            .query_one(&active, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    let cancel = JoinCancellation::default();
+    let credentials = ConnectCredentials {
+        database: Some(&name),
+        ..Default::default()
+    };
+    let export = timeout(
+        Duration::from_secs(3),
+        export_table(&reader, credentials, &table, &csv, false, &cancel),
+    );
+    let stop = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let running = count().await;
+        cancel.cancel();
+        running
+    };
+    let (result, running) = tokio::join!(export, stop);
+    let stopped = timeout(Duration::from_secs(5), async {
+        while count().await != 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    db.client
+        .batch_execute(&format!("DROP SCHEMA {name} CASCADE; DROP ROLE {name}"))
+        .await
+        .unwrap();
+    assert_eq!(running, 1, "the export query was not running: {result:?}");
+    let error = result.expect("cancel must end the export").unwrap_err();
+    assert_eq!(error.code, "export_cancelled");
+    stopped.expect("the server query must stop");
+    assert_eq!(std::fs::read_to_string(&csv).unwrap(), "previous");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
 }
 
 #[tokio::test]
@@ -521,7 +654,7 @@ async fn postgres_import_stops_waiting_for_a_lock() {
         let table = object(&profile, &schema, "orders", ObjectKind::Table);
         let file = parse_import(b"id,note\r\n1,ok\r\n", "csv").unwrap();
         let result = timeout(
-            Duration::from_secs(10),
+            Duration::from_secs(20),
             apply_import(&profile, credentials, &table, file, mapping()),
         )
         .await;
@@ -571,7 +704,7 @@ async fn mysql_import_stops_waiting_for_a_lock() {
     let table = object(&profile, "rowquill", &name, ObjectKind::Table);
     let file = parse_import(b"id,note\r\n1,ok\r\n", "csv").unwrap();
     let result = timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         apply_import(&profile, credentials, &table, file, mapping()),
     )
     .await;

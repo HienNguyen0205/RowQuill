@@ -85,6 +85,7 @@ pub fn run() {
             app.manage(workspace::Workspace::open(&data.join("workspace.sqlite"))?);
             app.manage(Arc::new(export::ResultCache::default()));
             app.manage(ipc_tools::ImportDraft::default());
+            app.manage(ipc_tools::ExportJobs::default());
             app.manage(ipc_operations::GitSelection::default());
             app.manage(ipc_cross_source::CrossSourceJobs::default());
             app.manage(ipc_debugger::DebuggerJobs::default());
@@ -146,6 +147,7 @@ pub fn run() {
             ipc_tools::discard_table_import,
             ipc_tools::apply_table_import,
             ipc_tools::export_table_csv,
+            ipc_tools::cancel_table_export,
             ipc::browse_table,
             ipc::apply_table_edits,
             ipc::export_result_csv,

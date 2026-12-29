@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean } = {}) {
-  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture }) => {
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean } = {}) {
+  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
     const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
@@ -23,6 +23,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const events = new Map<string, number>();
     const pending = new Map<string, () => void>();
     const exports: unknown[] = [];
+    let cancelExport: (() => void) | undefined;
     const history: unknown[] = [];
     const invocations: string[] = [];
     const debugRuns = new Map<string, (message: unknown) => void>();
@@ -204,7 +205,10 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             if (mapping.length !== 2 || mapping[1].target !== 'customer') throw new Error('Missing import mapping');
             return { inserted: 1 };
           }
-          case 'export_table_csv': return { rows: 12500 };
+          case 'export_table_csv': return slowExport ? new Promise((_, reject) => {
+            cancelExport = () => reject({ code: 'export_cancelled', message: 'The export was cancelled.' });
+          }) : { rows: 12500 };
+          case 'cancel_table_export': cancelExport?.(); return;
           case 'search_objects': return (args.connectionIds as string[]).filter(id => loaded.has(id))
             .flatMap(connectionId => [schema, table, column].map(object => ({ ...object, connectionId })))
             .filter(object => `${object.schema} ${object.name}`.includes(String(args.query).toLowerCase()));

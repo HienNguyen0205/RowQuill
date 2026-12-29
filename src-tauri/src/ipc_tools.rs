@@ -1,6 +1,9 @@
 use crate::{
     catalog::ObjectRef,
-    data_tools::{self, DataDiff, ImportFile, ImportMapping, ImportPreview, ImportReport},
+    data_tools::{
+        self, DataDiff, ImportFile, ImportMapping, ImportPreview, ImportReport,
+        cross_source::JoinCancellation,
+    },
     error::AppError,
     export::ExportReport,
     ipc::{credentials, pick_file},
@@ -9,6 +12,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -209,14 +213,65 @@ pub(crate) async fn apply_table_import(
     .await
 }
 
+#[derive(Default)]
+pub(crate) struct ExportJobs(Mutex<HashMap<String, Arc<JoinCancellation>>>);
+
+struct ExportJob<'a> {
+    jobs: &'a ExportJobs,
+    window: &'a str,
+    cancel: Arc<JoinCancellation>,
+}
+
+impl ExportJobs {
+    fn begin<'a>(&'a self, window: &'a str) -> Result<ExportJob<'a>, AppError> {
+        let mut jobs = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if jobs.contains_key(window) {
+            return Err(AppError::new(
+                "export_busy",
+                "Wait for the current export to finish.",
+                true,
+            ));
+        }
+        let cancel = Arc::new(JoinCancellation::default());
+        jobs.insert(window.into(), cancel.clone());
+        Ok(ExportJob {
+            jobs: self,
+            window,
+            cancel,
+        })
+    }
+}
+
+impl Drop for ExportJob<'_> {
+    fn drop(&mut self) {
+        let mut jobs = self
+            .jobs
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        jobs.remove(self.window);
+    }
+}
+
+#[tauri::command]
+pub(crate) fn cancel_table_export(window: WebviewWindow, jobs: State<'_, ExportJobs>) {
+    let jobs = jobs.0.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(cancel) = jobs.get(window.label()) {
+        cancel.cancel();
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn export_table_csv(
     app: AppHandle,
+    window: WebviewWindow,
+    jobs: State<'_, ExportJobs>,
     profiles: State<'_, Arc<Profiles>>,
     object: ObjectRef,
     neutralize: bool,
 ) -> Result<Option<ExportReport>, AppError> {
     let profile = profiles.get(&object.connection_id)?;
+    let job = jobs.begin(window.label())?;
     let (send, receive) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -246,6 +301,7 @@ pub(crate) async fn export_table_csv(
         &object,
         &path,
         neutralize,
+        &job.cancel,
     )
     .await
     .map(Some)

@@ -60,6 +60,12 @@ impl JoinCancellation {
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
+
+    pub(crate) async fn requested(&self) {
+        if !self.is_cancelled() {
+            self.notified.notified().await;
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -119,7 +125,7 @@ struct InputPlan<'a> {
     domain: Domain,
 }
 
-struct StopReads(Arc<AtomicBool>);
+pub(super) struct StopReads(pub(super) Arc<AtomicBool>);
 
 impl Drop for StopReads {
     fn drop(&mut self) {

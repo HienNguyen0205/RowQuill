@@ -56,6 +56,7 @@ fn main() {
             "discard_table_import",
             "apply_table_import",
             "export_table_csv",
+            "cancel_table_export",
             "browse_table",
             "apply_table_edits",
             "export_result_csv",
