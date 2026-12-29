@@ -48,7 +48,7 @@ jobs:
           package-manager-cache: false
       - run: rustup toolchain install stable --profile minimal
       - run: npm ci
-      - run: npm run tauri build -- --no-bundle --locked
+      - run: npm run tauri build -- --no-bundle -- --locked
       - name: Authenticate to Azure for signing
         uses: Azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
@@ -142,7 +142,7 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-        run: npm run tauri build -- --bundles app --locked
+        run: npm run tauri build -- --bundles app -- --locked
       - name: Notarize and staple the app
         env:
           ISSUER: ${{ vars.APPLE_API_ISSUER_ID }}
