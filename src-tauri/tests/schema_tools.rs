@@ -503,32 +503,35 @@ async fn postgres_import_stops_waiting_for_a_lock() {
         ..Default::default()
     };
     let db = connect(&profile, password).await.unwrap();
-    let schema = format!("rq_lock_{}", uuid::Uuid::new_v4().simple());
-    db.client
-        .batch_execute(&format!(
-            "CREATE SCHEMA {schema}; CREATE TABLE {schema}.orders(id BIGINT PRIMARY KEY,note TEXT)"
-        ))
-        .await
-        .unwrap();
-    db.client
-        .batch_execute(&format!(
-            "BEGIN; LOCK TABLE {schema}.orders IN ACCESS EXCLUSIVE MODE"
-        ))
-        .await
-        .unwrap();
-    let table = object(&profile, &schema, "orders", ObjectKind::Table);
-    let file = parse_import(b"id,note\r\n1,ok\r\n", "csv").unwrap();
-    let result = timeout(
-        Duration::from_secs(10),
-        apply_import(&profile, credentials, &table, file, mapping()),
-    )
-    .await;
-    db.client
-        .batch_execute(&format!("ROLLBACK; DROP SCHEMA {schema} CASCADE"))
-        .await
-        .unwrap();
-    let error = result.expect("import must not wait forever").unwrap_err();
-    assert_eq!(error.details.as_deref(), Some("55P03"), "{error:?}");
+    // A default makes the catalog read wait for the lock before the import does.
+    for note in ["TEXT", "TEXT DEFAULT 'x'"] {
+        let schema = format!("rq_lock_{}", uuid::Uuid::new_v4().simple());
+        db.client
+            .batch_execute(&format!(
+                "CREATE SCHEMA {schema}; CREATE TABLE {schema}.orders(id BIGINT PRIMARY KEY,note {note})"
+            ))
+            .await
+            .unwrap();
+        db.client
+            .batch_execute(&format!(
+                "BEGIN; LOCK TABLE {schema}.orders IN ACCESS EXCLUSIVE MODE"
+            ))
+            .await
+            .unwrap();
+        let table = object(&profile, &schema, "orders", ObjectKind::Table);
+        let file = parse_import(b"id,note\r\n1,ok\r\n", "csv").unwrap();
+        let result = timeout(
+            Duration::from_secs(10),
+            apply_import(&profile, credentials, &table, file, mapping()),
+        )
+        .await;
+        db.client
+            .batch_execute(&format!("ROLLBACK; DROP SCHEMA {schema} CASCADE"))
+            .await
+            .unwrap();
+        let error = result.expect("import must not wait forever").unwrap_err();
+        assert_eq!(error.details.as_deref(), Some("55P03"), "{note}: {error:?}");
+    }
 }
 
 #[tokio::test]
