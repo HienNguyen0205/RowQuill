@@ -30,7 +30,7 @@ import { KeymapSettings } from './KeymapSettings';
 import { SplitWorkspace } from './SplitWorkspace';
 import { WorkspaceShell } from './Shell';
 import { LocaleContext, localizeMessage, localizedStrings, type Locale } from './strings';
-import { defaultLayout, draftOf, normalizeLayout, sameWorkspace, workspaceWriter } from './workspaceModel';
+import { defaultLayout, draftOf, holdsWork, normalizeLayout, sameWorkspace, workspaceWriter } from './workspaceModel';
 
 const SqlEditor = lazy(() => import('../features/editor/SqlEditor'));
 const example = 'SELECT 1 AS ready;';
@@ -102,6 +102,8 @@ export function App() {
   const writeWorkspace = useRef(workspaceWriter(ipc.saveWorkspace));
   const currentSettings = useRef(emptySettings);
   const writeSettings = useRef(workspaceWriter(ipc.saveProductivitySettings));
+  const openTabs = useRef(tabs);
+  openTabs.current = tabs;
   const tab = tabs.find(item => item.id === activeId) ?? tabs[0];
   const profile = profiles.find(item => item.id === tab.connectionId);
   const engine = engineOf(profile);
@@ -133,6 +135,8 @@ export function App() {
       .finally(() => { if (active) setReady(true); });
     const listener = ipc.onWindowClose(async event => {
       if (tableWrites.current.size || sessionTools.current.size || dataToolBusy.current) { event.preventDefault(); setNotice('Wait for active transactions or SQL tools to finish before closing.'); return; }
+      // This effect runs once, so the locale comes from the settings ref rather than the captured t().
+      if (openTabs.current.some(tabHoldsWork) && !window.confirm(localizeMessage('Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
       if (tableEdits.current.size && !window.confirm('Close Rowquill and discard unapplied table changes?')) { event.preventDefault(); return; }
       window.clearTimeout(workspaceTimer.current);
       try {
@@ -253,9 +257,14 @@ export function App() {
     changeTab(id, item => ({ ...item, status: undefined }));
   }
 
+  function tabHoldsWork(item: ConsoleTab) {
+    return holdsWork(item.status, sessions.current.has(item.id), runs.current.has(item.id));
+  }
+
   function closeTab(closing: ConsoleTab) {
     if (sessionTools.current.has(closing.id)) { setNotice('Wait for the console tool to finish.'); return; }
     if (tableWrites.current.has(closing.id)) { setNotice('Wait for the table transaction to finish.'); return; }
+    if (tabHoldsWork(closing) && !window.confirm(t('This console has a running query or an open transaction. Close it and lose uncommitted work?'))) return;
     if (tableEdits.current.has(closing.id) && !window.confirm(`Close ${closing.title} and discard unapplied table changes?`)) return;
     if (closing.text !== closing.savedText && !window.confirm(`Close ${closing.title} and discard unsaved changes?`)) return;
     markTableDirty(closing.id, false);
@@ -276,6 +285,7 @@ export function App() {
 
   function assignConnection(connectionId: string) {
     if (connectionId === tab.connectionId || tab.preview || tab.table || runs.current.has(tab.id) || sessionTools.current.has(tab.id)) return;
+    if (tabHoldsWork(tab) && !window.confirm(t('Changing the connection closes this session. Lose uncommitted work?'))) return;
     forgetSession(tab.id);
     if (tab.resultId) acknowledgements.current.delete(tab.resultId);
     changeTab(tab.id, item => ({ ...item, connectionId, result: emptyResult, resultId: undefined, resultSource: undefined, issue: undefined, plan: undefined }));
@@ -536,7 +546,7 @@ export function App() {
     if (reconnect && tabs.some(item => item.connectionId === connection.id && tableEdits.current.has(item.id))) {
       throw new Error('Apply or discard the pending table edits before changing this connection.');
     }
-    if (reconnect && (previous?.entra || connection.entra)) await requireClosedEntraTransactions(connection.id);
+    if (reconnect) await requireClosedTransactions(connection.id);
     const saved = await ipc.saveProfile(connection, credential, sshCredential, entraReceipt);
     if (previous) setCatalogEpoch(epoch => epoch + 1);
     if (reconnect) {
@@ -552,14 +562,15 @@ export function App() {
     }
   }
 
-  async function requireClosedEntraTransactions(connectionId: string) {
+  async function requireClosedTransactions(connectionId: string) {
     const active = tabs.filter(item => item.connectionId === connectionId).flatMap(item => {
       const session = sessions.current.get(item.id);
       return session ? [session] : [];
     });
     const statuses = await Promise.all(active.map(ipc.transactionStatus));
-    if (statuses.some(status => status !== 'idle' && status !== 'disconnected')) {
-      throw new Error('Commit or roll back open transactions before changing this sign-in.');
+    const open = statuses.some(status => status === 'inTransaction' || status === 'failedTransaction');
+    if (open || statuses.includes('unknown') && !window.confirm(t('The transaction state could not be verified. Continue and lose uncommitted work?'))) {
+      throw new Error(t('Commit or roll back open transactions before changing this connection.'));
     }
   }
 
@@ -567,7 +578,7 @@ export function App() {
     if (tabs.some(item => item.connectionId === connectionId && (runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id)))) {
       throw new Error('Wait for queries on this connection to finish before clearing its sign-in.');
     }
-    await requireClosedEntraTransactions(connectionId);
+    await requireClosedTransactions(connectionId);
     await ipc.forgetEntraSignIn(connectionId);
     tabs.filter(item => item.connectionId === connectionId).forEach(item => forgetSession(item.id));
     setCatalogEpoch(epoch => epoch + 1);
@@ -581,7 +592,7 @@ export function App() {
     if (connected.some(item => tableEdits.current.has(item.id))) {
       throw new Error('Apply or discard pending table edits before removing this connection.');
     }
-    await requireClosedEntraTransactions(connectionId);
+    await requireClosedTransactions(connectionId);
     await ipc.removeEntraConnection(connectionId);
     const closed = new Set(connected.filter(item => item.table || item.preview).map(item => item.id));
     connected.forEach(item => forgetSession(item.id));

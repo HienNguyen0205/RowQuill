@@ -1,10 +1,14 @@
-import type { WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/contracts';
+import type { SessionStatus, WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/contracts';
 
 export const defaultLayout: WorkspaceLayout = { explorerWidth: 260, resultsHeight: 265, explorerHidden: false, theme: 'dark', density: 'normal' };
 
 export function draftOf(tab: WorkspaceDraft): WorkspaceDraft {
   const { id, title, connectionId, savedText, text, eol, selection, path, preview, table } = tab;
   return { id, title, connectionId, savedText, text, eol, selection, path, preview, table };
+}
+
+export function holdsWork(status: SessionStatus | undefined, hasSession: boolean, running: boolean) {
+  return running || hasSession && (status === 'inTransaction' || status === 'failedTransaction' || status === 'unknown');
 }
 
 export function sameWorkspace(a: WorkspaceSnapshot | undefined, b: WorkspaceSnapshot) {
