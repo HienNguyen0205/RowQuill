@@ -902,3 +902,72 @@ async fn mysql_import_stops_waiting_for_a_lock() {
         "{error:?}"
     );
 }
+
+#[tokio::test]
+async fn sqlite_real_values_export_and_compare_as_real_numbers() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("reals.sqlite");
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": uuid::Uuid::new_v4().to_string(), "label": "SQLite fixture", "engine": "sqlite", "database": "reals.sqlite",
+        "sqlitePath": path, "environment": "local", "saveHistory": false
+    })).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE reals_left(id INTEGER PRIMARY KEY, score REAL);
+            INSERT INTO reals_left VALUES (1, 1.0), (2, 1e300), (3, 0.1);
+            CREATE TABLE reals_right(id INTEGER PRIMARY KEY, score REAL);
+            INSERT INTO reals_right VALUES (1, 1.0), (2, 0.1), (3, 0.1);",
+        )
+        .unwrap();
+    let left = object(&profile, "main", "reals_left", ObjectKind::Table);
+    let right = object(&profile, "main", "reals_right", ObjectKind::Table);
+    let csv = directory.path().join("reals.csv");
+    assert_eq!(
+        export_table(
+            &profile,
+            Default::default(),
+            &left,
+            &csv,
+            false,
+            &Default::default()
+        )
+        .await
+        .unwrap()
+        .rows,
+        3
+    );
+    let exported = std::fs::read_to_string(csv).unwrap();
+    assert!(exported.contains("1,1.0\r\n"), "{exported}");
+    assert!(exported.contains("2,1e300\r\n"), "{exported}");
+    assert!(exported.contains("3,0.1\r\n"), "{exported}");
+
+    let diff = compare_data(
+        (&profile, Default::default(), &left),
+        (&profile, Default::default(), &right),
+    )
+    .await
+    .unwrap();
+    assert_eq!((diff.changed, diff.equal), (1, 2));
+    let change = diff
+        .changes
+        .iter()
+        .find(|change| change.kind == "changed")
+        .unwrap();
+    let texts = |cells: &Option<Vec<rowquill::data_tools::Cell>>| {
+        cells
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|cell| cell.value.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        texts(&change.after),
+        [Some("2".into()), Some("1e300".into())]
+    );
+    assert_eq!(
+        texts(&change.before),
+        [Some("2".into()), Some("0.1".into())]
+    );
+}
