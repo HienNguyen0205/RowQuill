@@ -123,3 +123,60 @@ fn history_disabled_profile_does_not_append() {
     workspace.clear_history(Some(&profile.id)).unwrap();
     assert!(workspace.history(None, None, "").unwrap().items.is_empty());
 }
+
+fn all_items(workspace: &Workspace) -> Vec<String> {
+    let (mut items, mut cursor) = (Vec::new(), None);
+    loop {
+        let page = workspace.history(None, cursor, "").unwrap();
+        items.extend(page.items.into_iter().map(|item| item.sql));
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            return items;
+        }
+    }
+}
+
+#[test]
+fn history_skips_statements_that_contain_a_password() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = Workspace::open(&directory.path().join("workspace.sqlite")).unwrap();
+    let (mut profile, _) = profile_from_url("postgres://test@localhost/postgres").unwrap();
+    profile.save_history = true;
+    for sql in [
+        "ALTER ROLE app PASSWORD 'x'",
+        "create user a identified by 'x'",
+        "CREATE USER a IDENTIFIED WITH caching_sha2_password BY 'x'",
+        "SELECT dblink('host=h password=x')",
+    ] {
+        workspace.record(&profile, sql).unwrap();
+    }
+    workspace
+        .record(&profile, "SELECT password_hash FROM users")
+        .unwrap();
+    assert_eq!(all_items(&workspace), ["SELECT password_hash FROM users"]);
+}
+
+#[test]
+fn history_keeps_the_newest_statements() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let workspace = Workspace::open(&path).unwrap();
+    let (mut profile, _) = profile_from_url("postgres://test@localhost/postgres").unwrap();
+    profile.save_history = true;
+    // Seeded in one transaction: 5,000 separate commits take many seconds.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+            INSERT INTO query_history (connection_id, connection_label, sql, started_at)
+            SELECT 'seed', 'seed', 'SELECT ' || i, i FROM n",
+        )
+        .unwrap();
+    for n in 5_001..=5_003 {
+        workspace.record(&profile, &format!("SELECT {n}")).unwrap();
+    }
+    let items = all_items(&workspace);
+    assert_eq!(items.len(), 5_000);
+    assert_eq!(items[0], "SELECT 5003");
+    assert_eq!(items[4_999], "SELECT 4");
+}

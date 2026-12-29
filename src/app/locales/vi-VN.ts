@@ -27,6 +27,7 @@ export const viMessages: Record<string, string> = {
   'Clear history': 'Xóa lịch sử',
   'Clear all history for {connection}?': 'Xóa toàn bộ lịch sử của {connection}?',
   'all connections': 'mọi kết nối',
+  'Statements that mention a password are not saved. The newest 5,000 statements are kept.': 'Câu lệnh có nhắc đến mật khẩu không được lưu. Giữ lại 5.000 câu lệnh mới nhất.',
   'Clear': 'Xóa',
   'Loading history…': 'Đang tải lịch sử…',
   'No matching statements.': 'Không có câu lệnh phù hợp.',

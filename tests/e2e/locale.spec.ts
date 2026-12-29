@@ -28,6 +28,7 @@ test('vietnamese_panels_are_translated', async ({ page }) => {
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+h' : 'Control+Alt+h');
   const history = page.getByRole('dialog', { name: 'Lịch sử truy vấn' });
   await expect(history.getByRole('textbox', { name: 'Tìm trong lịch sử' })).toBeVisible();
+  await expect(history).toContainText('Câu lệnh có nhắc đến mật khẩu không được lưu. Giữ lại 5.000 câu lệnh mới nhất.');
   await history.getByRole('button', { name: 'Đóng lịch sử' }).click();
 
   await page.keyboard.press('ControlOrMeta+Shift+p');
