@@ -224,7 +224,7 @@ pub(crate) fn forget_entra_sign_in(
 }
 
 #[tauri::command]
-pub(crate) fn remove_entra_connection(
+pub(crate) fn remove_connection(
     window: WebviewWindow,
     jobs: State<'_, EntraJobs>,
     catalog: State<'_, Catalog>,
@@ -232,7 +232,7 @@ pub(crate) fn remove_entra_connection(
     connection_id: String,
 ) -> Result<(), AppError> {
     let mut attempts = jobs.attempts();
-    profiles.remove_entra_profile(&connection_id)?;
+    profiles.remove_profile(&connection_id)?;
     if attempts
         .get(window.label())
         .is_some_and(|attempt| attempt.profile.id == connection_id)

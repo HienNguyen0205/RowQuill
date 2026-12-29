@@ -117,6 +117,14 @@ fn entra_key(id: &str) -> String {
     format!("entra/{id}")
 }
 
+fn profile_missing() -> AppError {
+    AppError::new(
+        "profile_missing",
+        "This connection no longer exists.",
+        false,
+    )
+}
+
 fn local_error() -> AppError {
     AppError::new("storage", "Local profile storage is unavailable.", true)
 }
@@ -282,13 +290,7 @@ impl Profiles {
 
     pub fn get(&self, id: &str) -> Result<ConnectionProfile, AppError> {
         let connection = self.connection.lock().map_err(|_| local_error())?;
-        read_profile(&connection, id)?.ok_or_else(|| {
-            AppError::new(
-                "profile_missing",
-                "This connection no longer exists.",
-                false,
-            )
-        })
+        read_profile(&connection, id)?.ok_or_else(profile_missing)
     }
 
     pub fn password(&self, id: &str) -> Result<Option<Zeroizing<String>>, AppError> {
@@ -571,15 +573,15 @@ impl Profiles {
     }
 
     #[cfg(any(feature = "desktop", test))]
-    pub(crate) fn remove_entra_profile(&self, id: &str) -> Result<(), AppError> {
+    pub(crate) fn remove_profile(&self, id: &str) -> Result<(), AppError> {
         let mut database = self.connection.lock().map_err(|_| local_error())?;
         let transaction = database.transaction().map_err(storage::sqlite_error)?;
-        if !read_profile(&transaction, id)?.is_some_and(|profile| profile.entra.is_some()) {
-            return Err(entra::sign_in_required());
-        }
-        transaction
+        let removed = transaction
             .execute("DELETE FROM profiles WHERE id = ?1", [id])
             .map_err(storage::sqlite_error)?;
+        if removed == 0 {
+            return Err(profile_missing());
+        }
         let mut access = self.entra_access.lock().map_err(|_| local_error())?;
         self.commit_credentials(
             transaction,
@@ -729,7 +731,7 @@ mod entra_tests {
             "entra_sign_in"
         );
         save();
-        profiles.remove_entra_profile(id).unwrap();
+        profiles.remove_profile(id).unwrap();
         assert_eq!(profiles.get(id).unwrap_err().code, "profile_missing");
         assert!(store.get(&entra_key(id)).unwrap().is_none());
         assert_eq!(
@@ -740,6 +742,36 @@ mod entra_tests {
                 .unwrap()
                 .code,
             "entra_sign_in"
+        );
+    }
+
+    #[test]
+    fn removes_an_ordinary_profile_and_its_secrets() {
+        let (root, store, profiles, mut profile) = setup();
+        profile.entra = None;
+        profile.ssh = Some(
+            serde_json::from_value(json!({
+                "host": "bastion", "port": 22, "user": "tunnel", "auth": { "method": "password" }, "knownHosts": root.path().join("known_hosts")
+            }))
+            .unwrap(),
+        );
+        let id = &profile.id;
+        let secret = |value: &str| CredentialChange::Set {
+            password: value.to_string().into(),
+            remember: true,
+        };
+        profiles
+            .save_with_ssh(profile.clone(), secret("database"), secret("tunnel"))
+            .unwrap();
+        assert!(store.get(id).unwrap().is_some());
+        assert!(store.get(&format!("ssh/{id}")).unwrap().is_some());
+        profiles.remove_profile(id).unwrap();
+        assert_eq!(profiles.get(id).unwrap_err().code, "profile_missing");
+        assert!(store.get(id).unwrap().is_none());
+        assert!(store.get(&format!("ssh/{id}")).unwrap().is_none());
+        assert_eq!(
+            profiles.remove_profile(id).unwrap_err().code,
+            "profile_missing"
         );
     }
 

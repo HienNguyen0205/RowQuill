@@ -21,7 +21,7 @@ export const finishEntraSignIn = (flowId: string) => invoke<EntraResult>('finish
 export const openEntraVerification = (flowId: string) => invoke<void>('open_entra_verification', { flowId });
 export const cancelEntraSignIn = (flowId: string) => invoke<void>('cancel_entra_sign_in', { flowId });
 export const forgetEntraSignIn = (connectionId: string) => invoke<void>('forget_entra_sign_in', { connectionId });
-export const removeEntraConnection = (connectionId: string) => invoke<void>('remove_entra_connection', { connectionId });
+export const removeConnection = (connectionId: string) => invoke<void>('remove_connection', { connectionId });
 export const openCaFile = () => invoke<string | null>('open_ca_file');
 export const chooseSshFile = (privateKey: boolean) => invoke<string | null>('choose_ssh_file', { privateKey });
 export const listChildren = (parent: ObjectRef, refresh = false) => invoke<CatalogPage>('list_children', { parent, refresh });

@@ -11,7 +11,7 @@ fn main() {
             "open_entra_verification",
             "cancel_entra_sign_in",
             "forget_entra_sign_in",
-            "remove_entra_connection",
+            "remove_connection",
             "resolve_statement",
             "open_sql_file",
             "choose_git_workspace",

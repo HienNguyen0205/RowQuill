@@ -1,6 +1,6 @@
 import { Activity, CircleAlert, CircleHelp, Clock3, Database, FileCode2, FolderOpen, Moon, PanelLeft, Play, Plus, Save, Square, Sun, Table2, Workflow, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ConnectionDialog } from '../features/connections/ConnectionDialog';
+import { ConnectionDialog, removeConfirmation } from '../features/connections/ConnectionDialog';
 import { PlpgsqlDebugger } from '../features/debugger/PlpgsqlDebugger';
 import { connectionRequiresReconnect, engineNames, engineOf, environmentLabels } from '../features/connections/connections';
 import { exportSqlText, importSqlText } from '../features/editor/sqlText';
@@ -588,20 +588,23 @@ export function App() {
     setCatalogEpoch(epoch => epoch + 1);
   }
 
-  async function removeEnterpriseConnection(connectionId: string) {
-    const connected = tabs.filter(item => item.connectionId === connectionId);
-    if (connected.some(item => runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id))) {
-      throw new Error('Wait for queries on this connection to finish before removing it.');
+  async function removeConnection(connectionId: string) {
+    const affected = tabs.filter(item => item.connectionId === connectionId);
+    if (affected.some(item => runs.current.has(item.id) || sessionTools.current.has(item.id) || tableWrites.current.has(item.id))) {
+      throw new Error(t('Wait for queries on this connection to finish before removing it.'));
     }
-    if (connected.some(item => tableEdits.current.has(item.id))) {
-      throw new Error('Apply or discard pending table edits before removing this connection.');
+    if (affected.some(item => tableEdits.current.has(item.id))) {
+      throw new Error(t('Apply or discard pending table edits before removing this connection.'));
     }
     await requireClosedTransactions(connectionId);
-    await ipc.removeEntraConnection(connectionId);
+    await ipc.removeConnection(connectionId);
+    // The Explorer menu is not modal, so tabs may have changed while we waited.
+    const latest = openTabs.current;
+    const connected = latest.filter(item => item.connectionId === connectionId);
     const closed = new Set(connected.filter(item => item.table || item.preview).map(item => item.id));
     connected.forEach(item => forgetSession(item.id));
     for (const id of closed) void ipc.releaseResult(id).catch(error => setNotice(errorMessage(error)));
-    const next = tabs.filter(item => !closed.has(item.id)).map(item =>
+    const next = latest.filter(item => !closed.has(item.id)).map(item =>
       item.connectionId === connectionId ? { ...item, connectionId: '', status: undefined } : item);
     if (!next.length) next.push(newTab(`Console ${++tabCounter.current}`, ''));
     if (closed.has(tab.id)) setActiveId(next[0].id);
@@ -611,6 +614,8 @@ export function App() {
     setProfiles(current => current.filter(item => item.id !== connectionId));
     setCatalogEpoch(epoch => epoch + 1);
     setForm(null);
+    // The focused row is gone, so hand the keyboard back to the tree.
+    window.requestAnimationFrame(() => document.querySelector<HTMLElement>('.database-tree [role="treeitem"][tabindex="0"]')?.focus());
   }
 
   const busy = tab.result.status === 'running' || tab.result.status === 'cancelling' || !!tab.runningTool;
@@ -692,7 +697,9 @@ export function App() {
         <button className="icon-button" disabled={!profiles.length} onClick={() => setSchemaTools({ mode: 'diagram' })} aria-label={strings.schemaTools} title={strings.schemaTools}><Workflow size={16} /></button><select className="locale-picker" aria-label={t('Interface language')} value={locale} onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}><option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option></select><button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (${shortcut('history')})`}><Clock3 size={16} /></button><button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (${shortcut('explorer')})`}><PanelLeft size={16} /></button><button className="icon-button" onClick={toggleTheme} aria-label={strings.toggleTheme} title={strings.toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button><button className="icon-button" onClick={() => setHelpOpen(true)} aria-label={strings.help} title={`${strings.help} (${shortcut('help')})`}><CircleHelp size={16} /></button></>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed} searchShortcut={shortcut('find-object')}
         onCloseSearch={() => setSearchOpen(false)} onOpenSearch={() => { setSearchSeed(''); setSearchOpen(true); }} onAdd={() => setForm({ profile: null })}
-        onActivate={assignConnection} onEdit={item => setForm({ profile: item })} onPreview={object => void openPreview(object)} onBrowse={openTable} onDetails={setDetails} onDraft={openObjectDraft} onDebug={ipc.desktopAvailable ? openDebugger : undefined}
+        onActivate={assignConnection} onEdit={item => setForm({ profile: item })}
+        onRemove={item => { if (window.confirm(t(removeConfirmation))) void removeConnection(item.id).catch(error => setNotice(errorMessage(error))); }}
+        onPreview={object => void openPreview(object)} onBrowse={openTable} onDetails={setDetails} onDraft={openObjectDraft} onDebug={ipc.desktopAvailable ? openDebugger : undefined}
         onSchemaTools={(mode, initial) => setSchemaTools({ mode, initial })} onDataTools={(mode, object) => setDataTools({ mode, object })} />}
       tabs={<div className="tabbar"><div role="tablist" aria-label="SQL consoles" className="console-tabs" onKeyDown={event => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -728,7 +735,7 @@ export function App() {
         onDirty={dirty => markTableDirty(item.id, dirty)} onApplying={pending => { if (pending) tableWrites.current.add(item.id); else tableWrites.current.delete(item.id); }} /></div>)}
       status={<><span><span className={`connection-dot ${sessions.current.has(tab.id) ? 'local' : 'unassigned'}`} />{t((tab.status === 'unknown' || tab.status === 'idle') && engine === 'mysql' && sessions.current.has(tab.id) ? 'Console session open' : tab.status ? sessionLabels[tab.status] : sessions.current.has(tab.id) ? sessionLabels.idle : 'No active session')}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>{profile ? engineNames[engine] : 'SQL'} <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> {t('Switch panel')}</span></>}
     />
-    {form && <ConnectionDialog profile={form.profile} credentialStorage={credentialStorage} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} onForgetEntra={forgetEnterpriseSignIn} onRemoveEntra={removeEnterpriseConnection} />}
+    {form && <ConnectionDialog profile={form.profile} credentialStorage={credentialStorage} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} onForgetEntra={forgetEnterpriseSignIn} onRemove={removeConnection} />}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
     {details && <ObjectDetails object={details} engine={engineOf(profiles.find(item => item.id === details.connectionId))} close={() => setDetails(undefined)} follow={setDetails} onDebug={ipc.desktopAvailable ? openDebugger : undefined} />}
     {debuggerPanel && <PlpgsqlDebugger key={debuggerPanel.id} object={debuggerPanel.object} workspaceId={debuggerPanel.id} onClose={closeDebugger} />}

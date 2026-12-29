@@ -102,7 +102,7 @@ pub fn run() {
             ipc_entra::open_entra_verification,
             ipc_entra::cancel_entra_sign_in,
             ipc_entra::forget_entra_sign_in,
-            ipc_entra::remove_entra_connection,
+            ipc_entra::remove_connection,
             ipc::open_ca_file,
             ipc::choose_ssh_file,
             ipc::choose_sqlite_file,

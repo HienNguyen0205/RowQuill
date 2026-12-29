@@ -104,7 +104,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             return;
           }
           case 'forget_entra_sign_in': return;
-          case 'remove_entra_connection': {
+          case 'remove_connection': {
             profiles = profiles.filter((profile: typeof example) => profile.id !== args.connectionId);
             localStorage.setItem('rowquill.fixture.profiles', JSON.stringify(profiles));
             return;

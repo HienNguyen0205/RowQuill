@@ -83,7 +83,7 @@ export const viMessages: Record<string, string> = {
   'The transaction state could not be verified. Continue and lose uncommitted work?': 'Không xác minh được trạng thái giao dịch. Tiếp tục và mất phần chưa commit?',
   'Clear saved sign-in': 'Xóa đăng nhập đã lưu',
   'Remove connection…': 'Xóa kết nối…',
-  'Remove this connection and clear its local Microsoft Entra sign-in?': 'Xóa kết nối này và thông tin đăng nhập Microsoft Entra đã lưu trên máy?',
+  'Remove this connection and its saved credentials? Query history is kept.': 'Xóa kết nối này và thông tin đăng nhập đã lưu? Lịch sử truy vấn được giữ lại.',
   'Wait for queries on this connection to finish before removing it.': 'Chờ các truy vấn của kết nối này kết thúc trước khi xóa.',
   'Apply or discard pending table edits before removing this connection.': 'Áp dụng hoặc hủy các chỉnh sửa dữ liệu đang chờ trước khi xóa kết nối này.',
   'Sign-in verified. Save the connection to use it in the workspace.': 'Đã xác minh đăng nhập. Lưu kết nối để dùng trong workspace.',
