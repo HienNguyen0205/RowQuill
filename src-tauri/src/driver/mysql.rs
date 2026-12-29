@@ -125,6 +125,38 @@ pub(crate) async fn connect_profile(
     connect(options(profile, password), profile.connect_timeout_seconds).await
 }
 
+async fn kill_query(opts: Opts, id: u32) -> Result<(), Error> {
+    let mut conn = Conn::new(opts).await?;
+    conn.query_drop(format!("KILL QUERY {id}")).await
+}
+
+/// Kills the statement if dropped before `disarm`: dropping the connection alone reads every remaining row first.
+pub(crate) struct CancelRead(Option<(Opts, u32)>);
+
+impl CancelRead {
+    pub(crate) fn new(conn: &Conn) -> Self {
+        // Cloned options share the connection's copy of the password.
+        Self(Some((conn.opts().clone(), conn.id())))
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.0.take();
+    }
+}
+
+impl Drop for CancelRead {
+    fn drop(&mut self) {
+        if let Some((opts, id)) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            // The kill needs a new connection, which can take seconds; CANCEL_TIMEOUT leaves room for it.
+            runtime.spawn(async move {
+                let _ = timeout(query::CANCEL_TIMEOUT, kill_query(opts, id)).await;
+            });
+        }
+    }
+}
+
 pub(super) async fn test(
     profile: &ConnectionProfile,
     password: Option<&str>,
@@ -210,8 +242,7 @@ impl Session {
     }
 
     async fn cancel(&self) -> Result<(), Error> {
-        let mut cancel = Conn::new(self.cancel_opts.clone()).await?;
-        cancel.query_drop(format!("KILL QUERY {}", self.id)).await
+        kill_query(self.cancel_opts.clone(), self.id).await
     }
 
     pub(crate) async fn execute(&self, run: &Run, sql: &str) -> (query::QueryEvent, bool) {

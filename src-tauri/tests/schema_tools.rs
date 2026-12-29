@@ -370,6 +370,144 @@ async fn cancelled_export_keeps_the_previous_file() {
 }
 
 #[tokio::test]
+async fn sqlite_export_cancelled_mid_read_leaves_no_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("fixture.sqlite");
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": uuid::Uuid::new_v4().to_string(), "label": "SQLite fixture", "engine": "sqlite", "database": "fixture.sqlite",
+        "sqlitePath": path, "environment": "local", "saveHistory": false
+    })).unwrap();
+    // The virtual column costs milliseconds per row, so the read cannot finish before the cancel.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE slow(id INTEGER PRIMARY KEY, size INTEGER AS (length(replace(hex(zeroblob(500000)), '0', '1'))) VIRTUAL);
+             WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<10000)
+             INSERT INTO slow(id) SELECT n FROM rows;",
+        )
+        .unwrap();
+    let slow = object(&profile, "main", "slow", ObjectKind::Table);
+    let csv = directory.path().join("slow.csv");
+    std::fs::write(&csv, "previous").unwrap();
+    let files = || std::fs::read_dir(directory.path()).unwrap().count();
+    let cancel = JoinCancellation::default();
+    let (result, ()) = tokio::join!(
+        export_table(&profile, Default::default(), &slow, &csv, false, &cancel),
+        async {
+            timeout(Duration::from_secs(10), async {
+                while files() != 3 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the temporary file appears");
+            cancel.cancel();
+        }
+    );
+    assert_eq!(result.unwrap_err().code, "export_cancelled");
+    assert_eq!(std::fs::read_to_string(&csv).unwrap(), "previous");
+    timeout(Duration::from_secs(2), async {
+        while files() != 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("only the CSV and the database remain");
+}
+
+async fn mysql_admin(profile: &ConnectionProfile, password: &str) -> mysql_async::Conn {
+    use mysql_async::{Conn, OptsBuilder, SslOpts};
+    let ca = std::fs::read(std::env::var_os("ROWQUILL_TEST_MYSQL_CA").unwrap()).unwrap();
+    Conn::new(
+        OptsBuilder::default()
+            .ip_or_hostname("localhost")
+            .tcp_port(profile.port)
+            .user(Some("rowquill"))
+            .pass(Some(password))
+            .db_name(Some("rowquill"))
+            .prefer_socket(false)
+            .ssl_opts(SslOpts::default().with_root_certs(vec![ca.into()])),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_cancelled_export_stops_the_server_query() {
+    use mysql_async::prelude::Queryable;
+    let profile = mysql_profile();
+    let password = std::env::var("ROWQUILL_TEST_MYSQL_PASSWORD").unwrap();
+    let mut admin = mysql_admin(&profile, &password).await;
+    let name = format!("rq_cancel_{}", uuid::Uuid::new_v4().simple());
+    // Each row costs the server milliseconds, so reading them all takes far longer than the check.
+    // The column is added after the rows, so creating them does not pay that cost.
+    for sql in [
+        format!("CREATE TABLE {name}(id INT PRIMARY KEY)"),
+        "SET SESSION cte_max_recursion_depth = 5000".into(),
+        format!(
+            "INSERT INTO {name}(id) WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n<5000) SELECT n FROM r"
+        ),
+        format!(
+            "ALTER TABLE {name} ADD note CHAR(128) AS (SHA2(REPEAT(CHAR(65 + id % 26), 4000000), 512)) VIRTUAL"
+        ),
+    ] {
+        admin.query_drop(sql).await.unwrap();
+    }
+    let table = object(&profile, "rowquill", &name, ObjectKind::Table);
+    let directory = tempfile::tempdir().unwrap();
+    let csv = directory.path().join("slow.csv");
+    std::fs::write(&csv, "previous").unwrap();
+    let running = format!(
+        "SELECT ID FROM information_schema.PROCESSLIST WHERE COMMAND IN ('Query','Execute') AND INFO LIKE '%{name}%' AND ID<>CONNECTION_ID()"
+    );
+    let cancel = JoinCancellation::default();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let export = timeout(
+        Duration::from_secs(30),
+        export_table(&profile, credentials, &table, &csv, false, &cancel),
+    );
+    let stop = async {
+        // Rows in the temporary file show the result is streaming; only then is there a rest to drain.
+        let started = timeout(Duration::from_secs(20), async {
+            while !std::fs::read_dir(directory.path()).unwrap().any(|entry| {
+                let path = entry.unwrap().path();
+                path != csv && std::fs::metadata(path).is_ok_and(|file| file.len() > 0)
+            }) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        let seen = admin.query::<u64, _>(&running).await.unwrap().len();
+        cancel.cancel();
+        (started, seen)
+    };
+    let (result, (started, seen)) = tokio::join!(export, stop);
+    let stopped = timeout(Duration::from_secs(10), async {
+        while !admin.query::<u64, _>(&running).await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    for id in admin.query::<u64, _>(&running).await.unwrap() {
+        admin.query_drop(format!("KILL QUERY {id}")).await.unwrap();
+    }
+    admin
+        .query_drop(format!("DROP TABLE {name}"))
+        .await
+        .unwrap();
+    started.expect("no row arrived");
+    assert_eq!(seen, 1, "the export query was not running");
+    let error = result.expect("cancel must end the export").unwrap_err();
+    assert_eq!(error.code, "export_cancelled");
+    stopped.expect("the server query must stop");
+    assert_eq!(std::fs::read_to_string(&csv).unwrap(), "previous");
+}
+
+#[tokio::test]
 #[ignore = "requires a disposable PostgreSQL server"]
 async fn postgres_cancelled_export_stops_the_server_query() {
     let (profile, password) =
@@ -670,26 +808,14 @@ async fn postgres_import_stops_waiting_for_a_lock() {
 #[tokio::test]
 #[ignore = "requires a disposable MySQL server with TLS on loopback"]
 async fn mysql_import_stops_waiting_for_a_lock() {
-    use mysql_async::{Conn, OptsBuilder, SslOpts, prelude::Queryable};
+    use mysql_async::prelude::Queryable;
     let profile = mysql_profile();
     let password = std::env::var("ROWQUILL_TEST_MYSQL_PASSWORD").unwrap();
     let credentials = ConnectCredentials {
         database: Some(&password),
         ..Default::default()
     };
-    let ca = std::fs::read(std::env::var_os("ROWQUILL_TEST_MYSQL_CA").unwrap()).unwrap();
-    let mut blocker = Conn::new(
-        OptsBuilder::default()
-            .ip_or_hostname("localhost")
-            .tcp_port(profile.port)
-            .user(Some("rowquill"))
-            .pass(Some(&password))
-            .db_name(Some("rowquill"))
-            .prefer_socket(false)
-            .ssl_opts(SslOpts::default().with_root_certs(vec![ca.into()])),
-    )
-    .await
-    .unwrap();
+    let mut blocker = mysql_admin(&profile, &password).await;
     let name = format!("rq_lock_{}", uuid::Uuid::new_v4().simple());
     blocker
         .query_drop(format!(

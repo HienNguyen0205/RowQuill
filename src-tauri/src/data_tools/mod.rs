@@ -213,6 +213,7 @@ async fn scan<T: Sink>(
             conn.query_drop("START TRANSACTION READ ONLY")
                 .await
                 .map_err(|error| mysql::query_error(&error))?;
+            let mut cancellation = mysql::CancelRead::new(&conn);
             let mut stream = conn
                 .exec_iter(sql, ())
                 .await
@@ -232,6 +233,7 @@ async fn scan<T: Sink>(
                     return Ok(sink);
                 }
             }
+            cancellation.disarm();
             stream
                 .drop_result()
                 .await

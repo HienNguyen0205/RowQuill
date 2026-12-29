@@ -242,6 +242,13 @@ impl ExportJobs {
     }
 }
 
+impl ExportJobs {
+    fn get(&self, window: &str) -> Option<Arc<JoinCancellation>> {
+        let jobs = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        jobs.get(window).cloned()
+    }
+}
+
 impl Drop for ExportJob<'_> {
     fn drop(&mut self) {
         let mut jobs = self
@@ -254,11 +261,25 @@ impl Drop for ExportJob<'_> {
 }
 
 #[tauri::command]
-pub(crate) fn cancel_table_export(window: WebviewWindow, jobs: State<'_, ExportJobs>) {
-    let jobs = jobs.0.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(cancel) = jobs.get(window.label()) {
-        cancel.cancel();
-    }
+pub(crate) async fn cancel_table_export(
+    window: WebviewWindow,
+    jobs: State<'_, ExportJobs>,
+) -> Result<(), AppError> {
+    let Some(cancel) = jobs.get(window.label()) else {
+        return Ok(());
+    };
+    cancel.cancel();
+    // Lets a closing window wait for the export to clean up; an open save dialog keeps the job.
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while jobs
+            .get(window.label())
+            .is_some_and(|job| Arc::ptr_eq(&job, &cancel))
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    Ok(())
 }
 
 #[tauri::command]
