@@ -582,6 +582,60 @@ async fn postgres_cancelled_export_stops_the_server_query() {
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL server"]
+async fn postgres_comparison_ignores_role_time_zones() {
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))
+            .unwrap();
+    let password = password.as_deref().map(String::as_str);
+    let db = connect(&profile, password).await.unwrap();
+    let name = format!("rq_zone_{}", uuid::Uuid::new_v4().simple());
+    db.client
+        .batch_execute(&format!(
+            "CREATE ROLE {name} LOGIN PASSWORD '{name}';
+             ALTER ROLE {name} SET TimeZone = 'Asia/Tokyo';
+             CREATE SCHEMA {name}; GRANT USAGE ON SCHEMA {name} TO {name};
+             CREATE TABLE {name}.left_data (id integer PRIMARY KEY, at timestamptz);
+             CREATE TABLE {name}.right_data (id integer PRIMARY KEY, at timestamptz);
+             INSERT INTO {name}.left_data VALUES (1, '2026-01-02 03:04:05+00');
+             INSERT INTO {name}.right_data VALUES (1, '2026-01-02 03:04:05+00');
+             GRANT SELECT ON {name}.left_data, {name}.right_data TO {name}"
+        ))
+        .await
+        .unwrap();
+    let reader = ConnectionProfile {
+        user: name.clone(),
+        ..profile.clone()
+    };
+    let diff = compare_data(
+        (
+            &profile,
+            ConnectCredentials {
+                database: password,
+                ..Default::default()
+            },
+            &object(&profile, &name, "left_data", ObjectKind::Table),
+        ),
+        (
+            &reader,
+            ConnectCredentials {
+                database: Some(&name),
+                ..Default::default()
+            },
+            &object(&reader, &name, "right_data", ObjectKind::Table),
+        ),
+    )
+    .await;
+    // Unwrap only after cleanup, so a failure leaves no role behind.
+    db.client
+        .batch_execute(&format!("DROP SCHEMA {name} CASCADE; DROP ROLE {name}"))
+        .await
+        .unwrap();
+    let diff = diff.unwrap();
+    assert_eq!((diff.changed, diff.equal), (0, 1));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL server"]
 async fn postgres_schema_metadata_migration_and_transfers() {
     let (profile, password) =
         profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))

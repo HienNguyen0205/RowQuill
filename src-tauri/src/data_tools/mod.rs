@@ -152,10 +152,11 @@ impl Drop for CancelPgRead {
 struct ReadOptions {
     stop: Option<Arc<AtomicBool>>,
     bounded: bool,
+    canonical_time: bool,
 }
 
-fn read_setup(engine: Engine, options: &ReadOptions) -> &'static str {
-    match (engine, options.bounded) {
+fn read_setup(engine: Engine, options: &ReadOptions) -> String {
+    let mut setup = match (engine, options.bounded) {
         (Engine::Postgres, false) => "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'",
         (Engine::Postgres, true) => {
             "BEGIN READ ONLY; SET LOCAL lock_timeout = '4s'; SET LOCAL statement_timeout = '24s'"
@@ -166,6 +167,17 @@ fn read_setup(engine: Engine, options: &ReadOptions) -> &'static str {
         }
         (Engine::Sqlite, _) => "",
     }
+    .to_owned();
+    if options.canonical_time {
+        setup.push_str(match engine {
+            Engine::Postgres => {
+                "; SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, YMD'; SET LOCAL IntervalStyle = 'postgres'"
+            }
+            Engine::Mysql => ", SESSION time_zone = '+00:00'",
+            Engine::Sqlite => "",
+        });
+    }
+    setup
 }
 
 async fn scan<T: Sink>(
@@ -182,7 +194,7 @@ async fn scan<T: Sink>(
             let mut cancellation = CancelPgRead(Some(connection.clone()));
             connection
                 .client
-                .batch_execute(setup)
+                .batch_execute(&setup)
                 .await
                 .map_err(table_error)?;
             let stream = connection
@@ -376,14 +388,20 @@ pub async fn compare_data(
                 source.1,
                 select(source.0.engine, &left, &columns, limit),
                 Sample::default(),
-                ReadOptions::default()
+                ReadOptions {
+                    canonical_time: true,
+                    ..Default::default()
+                }
             ),
             scan(
                 target.0,
                 target.1,
                 select(target.0.engine, &right, &columns, limit),
                 Sample::default(),
-                ReadOptions::default()
+                ReadOptions {
+                    canonical_time: true,
+                    ..Default::default()
+                }
             ),
         )
     })
@@ -576,6 +594,8 @@ pub async fn export_table(
             ReadOptions {
                 stop: Some(stop.0.clone()),
                 bounded: false,
+                // A MySQL TIMESTAMP carries no offset, so forcing UTC would silently change the file.
+                canonical_time: false,
             },
         )
         .await?;
@@ -626,5 +646,13 @@ mod tests {
             read_setup(Engine::Mysql, &bounded),
             "SET SESSION lock_wait_timeout = 4, SESSION max_execution_time = 24000"
         );
+        let canonical = ReadOptions {
+            canonical_time: true,
+            ..Default::default()
+        };
+        assert!(read_setup(Engine::Postgres, &canonical).ends_with(
+            "; SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, YMD'; SET LOCAL IntervalStyle = 'postgres'"
+        ));
+        assert!(read_setup(Engine::Mysql, &canonical).ends_with(", SESSION time_zone = '+00:00'"));
     }
 }

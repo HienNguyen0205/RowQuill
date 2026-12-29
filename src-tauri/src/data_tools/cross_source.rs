@@ -277,6 +277,7 @@ impl InputPlan<'_> {
                 ReadOptions {
                     stop: Some(stop),
                     bounded: true,
+                    canonical_time: false,
                 },
             ),
         )
