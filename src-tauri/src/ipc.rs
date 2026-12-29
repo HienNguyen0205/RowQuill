@@ -202,7 +202,8 @@ pub(crate) async fn complete_sql(
         .collect();
     let references = sql_assist::relation_references_for_engine(&request, profile.engine)?;
     if !references.is_empty() {
-        let resolved = sql_columns(&profiles, &profile, references)
+        let revision = request.catalog_generation;
+        let resolved = sql_columns(&profiles, &catalog, &profile, revision, references)
             .await
             .into_iter()
             .map(|item| item.relation)
@@ -220,28 +221,48 @@ pub(crate) async fn complete_sql(
     sql_assist::complete_for_engine(&request, &relations, profile.engine)
 }
 
+/// `revision` must be read before `profile`, so that an edit in between is not cached.
 async fn sql_columns(
     profiles: &Profiles,
+    catalog: &Catalog,
     profile: &ConnectionProfile,
-    references: std::collections::BTreeSet<(Option<String>, String)>,
+    revision: u64,
+    mut references: std::collections::BTreeSet<(Option<String>, String)>,
 ) -> Vec<sql_assist::ResolvedColumns> {
-    let (Ok(password), Ok(ssh)) = (
-        profiles.database_secret_for(profile).await,
-        profiles.ssh_password_for(profile),
-    ) else {
-        return Vec::new();
-    };
-    sql_assist::load_catalog_columns(profile, credentials(&password, &ssh, true), references).await
+    let now = std::time::Instant::now();
+    let mut columns = catalog.cached_columns(&profile.id, &mut references, now);
+    if !references.is_empty()
+        && let (Ok(password), Ok(ssh)) = (
+            profiles.database_secret_for(profile).await,
+            profiles.ssh_password_for(profile),
+        )
+    {
+        let loaded = sql_assist::load_catalog_columns(
+            profile,
+            credentials(&password, &ssh, true),
+            references,
+        )
+        .await;
+        catalog.remember_columns(&profile.id, revision, &loaded, now);
+        columns.extend(loaded);
+        // Completion takes the first name match, so keep the order of an uncached load.
+        columns.sort_by(|a, b| {
+            (&a.requested_schema, &a.relation.name).cmp(&(&b.requested_schema, &b.relation.name))
+        });
+    }
+    columns
 }
 
 #[tauri::command]
 pub(crate) async fn inspect_sql(
     profiles: State<'_, Arc<Profiles>>,
+    catalog: State<'_, Catalog>,
     text: String,
     cursor_utf16: u32,
     engine: Engine,
     connection_id: Option<String>,
 ) -> Result<crate::sql_ide::Inspection, AppError> {
+    let revision = catalog.revision();
     let profile = connection_id.map(|id| profiles.get(&id)).transpose()?;
     let engine = profile.as_ref().map_or(engine, |profile| profile.engine);
     let relations =
@@ -250,7 +271,7 @@ pub(crate) async fn inspect_sql(
             if references.is_empty() {
                 Vec::new()
             } else {
-                sql_columns(&profiles, &profile, references).await
+                sql_columns(&profiles, &catalog, &profile, revision, references).await
             }
         } else {
             Vec::new()

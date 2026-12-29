@@ -41,6 +41,7 @@ pub struct CompletionItem {
     pub insert_text: String,
 }
 
+#[derive(Clone)]
 pub struct RelationColumns {
     pub schema: String,
     pub name: String,

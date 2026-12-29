@@ -217,10 +217,14 @@ pub(crate) fn cancel_entra_sign_in(
 
 #[tauri::command]
 pub(crate) fn forget_entra_sign_in(
+    catalog: State<'_, Catalog>,
     profiles: State<'_, Arc<Profiles>>,
     connection_id: String,
 ) -> Result<(), AppError> {
-    profiles.forget_entra(&connection_id)
+    let result = profiles.forget_entra(&connection_id);
+    // Cached columns are served without credentials.
+    catalog.clear(&connection_id);
+    result
 }
 
 #[tauri::command]
