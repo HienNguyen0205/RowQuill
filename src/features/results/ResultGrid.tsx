@@ -7,13 +7,12 @@ import * as ipc from '../../ipc/client';
 import { errorMessage, type ExportSpec, type Row } from '../../ipc/contracts';
 import { CellInspector } from './CellInspector';
 import { TableDialog } from '../table/EditDiff';
-import { bounds, orderedRows, rowHeights, toTsv, type Density, type GridPoint, type GridSelection, type SortOrder } from './gridModel';
+import { bounds, numberText, orderedRows, rowHeights, toTsv, type Density, type GridPoint, type GridSelection, type SortOrder } from './gridModel';
 import './grid.css';
 
 const rowNumberWidth = 48;
 const headerHeight = 32;
 const home: GridSelection = { anchor: { row: 0, column: 0 }, active: { row: 0, column: 0 } };
-const numberText = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
 
 interface Props {
   rows: Row[]; columns: string[]; runId?: string; firstBatchSentAt?: number; truncated: boolean; running: boolean;
