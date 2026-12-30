@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use reader::load;
-pub(crate) use reader::read_catalog;
+pub(crate) use reader::{mysql_foreign_keys, read_catalog, sqlite_foreign_keys};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

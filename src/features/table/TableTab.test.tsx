@@ -7,6 +7,31 @@ import { TableTab } from './TableTab';
 vi.mock('../../ipc/client', () => ({ desktopAvailable: true, browseTable: vi.fn(), applyTableEdits: vi.fn() }));
 afterEach(() => vi.restoreAllMocks());
 
+test('F4 follows a complete composite key in constraint order and disambiguates shared columns', async () => {
+  const object = { name: 'orders', schema: 'sales', connectionId: 'local', database: 'db', kind: 'table' } as const;
+  const target = { ...object, schema: 'crm', name: 'customers' };
+  const columns = ['customer_id', 'tenant'].map(name => ({ name, dataType: 'text', typeOid: 25, inputType: 'text', editable: false, nullable: true, hasDefault: false }));
+  vi.mocked(ipc.browseTable).mockResolvedValue({
+    table: { object, endpoint: { host: 'localhost', port: 5432, user: 'postgres', ssh: null }, oid: 42, primaryKey: [], columns },
+    rows: [{ cells: ['007', null], identity: null }, { cells: ['007', ''], identity: null }],
+    foreignKeys: [
+      { name: 'customer_fk', columns: ['tenant', 'customer_id'], target, targetColumns: ['tenant_code', 'id'], rules: '' },
+      { name: 'tenant_fk', columns: ['tenant'], target: { ...object, name: 'tenants' }, targetColumns: ['code'], rules: '' },
+    ],
+    nextCursor: null, editable: false, readOnlyReason: null, canInsert: false, canUpdate: false, canDelete: false,
+  });
+  const follow = vi.fn();
+  render(<TableTab object={object} density="normal" onDensity={() => {}} onDirty={() => {}} onFollow={follow} locked />);
+  const grid = await screen.findByRole('grid');
+  fireEvent.keyDown(grid, { key: 'F4' });
+  expect(follow).not.toHaveBeenCalled();
+  fireEvent.keyDown(grid, { key: 'ArrowDown' });
+  fireEvent.keyDown(grid, { key: 'ArrowRight' });
+  fireEvent.keyDown(grid, { key: 'F4' });
+  fireEvent.click(screen.getByRole('button', { name: /customer_fk/ }));
+  expect(follow).toHaveBeenCalledWith(target, [{ column: 'tenant_code', value: '' }, { column: 'id', value: '007' }]);
+});
+
 test('keeps both pending row changes visible after an edit conflict', async () => {
   const object = { name: 'orders', schema: 'sales', connectionId: 'local', database: 'postgres', kind: 'table' } as const;
   const page: TablePage = {

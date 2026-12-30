@@ -2,6 +2,7 @@ use crate::{
     catalog::{ObjectKind, ObjectRef, quote_identifier as ident},
     error::AppError,
     profiles::ConnectionProfile,
+    schema_tools::ForeignKeyShape,
 };
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
@@ -99,6 +100,7 @@ pub struct TableRow {
 #[serde(rename_all = "camelCase")]
 pub struct TablePage {
     pub table: TableRef,
+    pub foreign_keys: Vec<ForeignKeyShape>,
     pub rows: Vec<TableRow>,
     pub next_cursor: Option<u32>,
     pub editable: bool,
@@ -294,6 +296,45 @@ fn sort_term(expression: &str, descending: bool, nullable: bool) -> String {
     format!("{expression} {direction}{nulls}")
 }
 
+async fn foreign_keys(
+    client: &impl GenericClient,
+    table: &TableRef,
+) -> Result<Vec<ForeignKeyShape>, AppError> {
+    let rows = client
+        .query(
+            r#"
+        SELECT c.conname, n.nspname, t.relname,
+               array_agg(src.attname::text ORDER BY k.pos),
+               array_agg(dst.attname::text ORDER BY k.pos)
+        FROM pg_catalog.pg_constraint c
+        JOIN pg_catalog.pg_class t ON t.oid = c.confrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+        CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY k(src, dst, pos)
+        JOIN pg_catalog.pg_attribute src ON src.attrelid = c.conrelid AND src.attnum = k.src
+        JOIN pg_catalog.pg_attribute dst ON dst.attrelid = c.confrelid AND dst.attnum = k.dst
+        WHERE c.contype = 'f' AND c.conrelid = $1
+        GROUP BY c.oid, c.conname, n.nspname, t.relname ORDER BY c.conname
+    "#,
+            &[&table.oid],
+        )
+        .await
+        .map_err(table_error)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| ForeignKeyShape {
+            name: row.get(0),
+            target: ObjectRef {
+                schema: Some(row.get(1)),
+                name: row.get(2),
+                ..table.object.clone()
+            },
+            columns: row.get(3),
+            target_columns: row.get(4),
+            rules: String::new(),
+        })
+        .collect())
+}
+
 pub async fn browse(
     client: &impl GenericClient,
     profile: &ConnectionProfile,
@@ -437,6 +478,7 @@ pub async fn browse(
         rows.push(TableRow { cells, identity });
     }
     Ok(TablePage {
+        foreign_keys: foreign_keys(client, &meta.table).await?,
         table: meta.table,
         rows,
         next_cursor,

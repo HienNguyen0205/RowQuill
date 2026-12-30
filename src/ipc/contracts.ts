@@ -119,8 +119,10 @@ export interface TableRow { cells: Row; identity: RowIdentity | null }
 export interface TableBrowseRequest {
   object: ObjectRef; filters: { column: string; value: string | null }[];
   sort: { column: string; descending: boolean }[]; cursor: number | null; pageSize: number;
+  reference?: boolean;
 }
 export interface TablePage {
+  foreignKeys?: ForeignKeyShape[];
   table: TableRef; rows: TableRow[]; nextCursor: number | null; editable: boolean; readOnlyReason: string | null;
   canInsert: boolean; canUpdate: boolean; canDelete: boolean;
 }

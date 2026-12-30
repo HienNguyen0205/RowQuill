@@ -1,7 +1,8 @@
 import type { ResultState } from '../features/results/results';
-import type { ExplainPlan, SessionStatus, WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/contracts';
+import type { ExplainPlan, SessionStatus, TableBrowseRequest, WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/contracts';
 
 export interface ConsoleTab extends WorkspaceDraft {
+  referenceFilters?: TableBrowseRequest['filters'];
   result: ResultState;
   resultId?: string;
   resultSource?: string;

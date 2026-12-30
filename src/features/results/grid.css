@@ -22,6 +22,9 @@
 .grid-row:hover .grid-cell:not(.grid-selected) { background: var(--hover); }
 .grid-cell { display: block; text-overflow: ellipsis; align-content: center; cursor: cell; }
 .grid-cell.numeric-cell { text-align: end; font-variant-numeric: tabular-nums; }
+.grid-cell:has(.grid-reference) { padding-inline-end: 28px; }
+.grid-reference { position: absolute; inset-inline-end: 2px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 22px; height: 20px; padding: 0; color: var(--accent); border: 0; border-radius: 4px; background: transparent; cursor: pointer; }
+.grid-reference:hover { background: var(--accent-soft); }
 .grid-cell.null-cell { color: var(--muted); font-style: italic; }
 .grid-number { position: sticky; left: 0; justify-content: flex-end; color: var(--muted); z-index: 1; background: var(--panel); }
 .grid-selected { background: var(--accent-soft); }

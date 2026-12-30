@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Filter, Plus, RefreshCw, Shield, Table2 } from 'lucide-react';
+import { ArrowUpRight, ChevronLeft, ChevronRight, Filter, Plus, RefreshCw, Shield, Table2 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useMessage } from '../../app/strings';
 import * as ipc from '../../ipc/client';
@@ -6,6 +6,7 @@ import { errorMessage, type EditOperation, type EditReport, type EditValues, typ
 import { ResultGrid } from '../results/ResultGrid';
 import type { Density, SortOrder } from '../results/gridModel';
 import { EditDiff, TableDialog, type PendingEdit } from './EditDiff';
+import { filtersForKey, indexForeignKeys, referencesForCell } from './foreignKeys';
 import './table.css';
 
 function ValueInput({ column, value, onChange, label = 'Value' }: { column: TableColumn; value: string; onChange: (value: string) => void; label?: string }) {
@@ -51,14 +52,18 @@ function NewRow({ columns, onClose, onSave }: { columns: TableColumn[]; onClose:
   </TableDialog>;
 }
 
-export function TableTab({ object, density, onDensity, onDirty, locked, onApplying, engine = 'postgres' }: {
+export function TableTab({ object, density, onDensity, onDirty, locked, onApplying, engine = 'postgres', referenceFilters, onFollow }: {
   object: ObjectRef; density: Density; onDensity: (density: Density) => void; onDirty: (dirty: boolean) => void;
   locked?: boolean; onApplying?: (busy: boolean) => void; engine?: Engine;
+  referenceFilters?: TableBrowseRequest['filters'];
+  onFollow?: (target: ObjectRef, filters: TableBrowseRequest['filters']) => void;
 }) {
   const t = useMessage();
   const id = useId();
-  const [request, setRequest] = useState<TableBrowseRequest>(() => ({ object, filters: [], sort: [], cursor: null, pageSize: 100 }));
+  const [request, setRequest] = useState<TableBrowseRequest>(() => ({ object, filters: referenceFilters ?? [], reference: !!referenceFilters, sort: [], cursor: null, pageSize: 100 }));
   const [page, setPage] = useState<TablePage>();
+  const foreignKeys = useMemo(() => page && indexForeignKeys(page, engine), [page, engine]);
+  const [choice, setChoice] = useState<{ row: number; keys: ReturnType<typeof referencesForCell> }>();
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState('');
@@ -210,6 +215,18 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
   }
 
   const columns = page?.table.columns ?? [];
+  function referenceAt(row: number, column: number) {
+    if (!onFollow || !foreignKeys?.has(column) || loading || applying) return;
+    const keys = referencesForCell(foreignKeys, display.rows[row], column);
+    if (!keys.length) return;
+    return {
+      label: keys.length === 1 ? t('Open referenced row in {table}').replace('{table}', keys[0].label) : t('Choose a referenced row'),
+      open: () => {
+        if (keys.length === 1) onFollow(keys[0].target, filtersForKey(keys[0], display.rows[row]));
+        else setChoice({ row, keys });
+      },
+    };
+  }
   const selectedSort = request.sort[0];
   const allowNavigate = !loading && !changes.length;
   const updateSort = (sort: SortOrder) => {
@@ -221,12 +238,13 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
         <button className="quiet-button" disabled={!mutable || !page?.canInsert} onClick={() => setInsert(true)}><Plus size={15} /> {t('Insert row')}</button>
         <button className="primary-button" disabled={!changes.length || applying} onClick={() => setReview(true)}>{t(changes.length === 0 ? 'Review changes' : changes.length === 1 ? 'Review 1 change' : 'Review {count} changes').replace('{count}', String(changes.length))}</button></div>
     </header>
-    <form className="table-filter" onSubmit={event => { event.preventDefault(); if (allowNavigate && filterColumn) setRequest(current => ({ ...current, cursor: null, filters: [{ column: filterColumn, value: filterNull ? null : filterValue }] })); }}>
+    <form className="table-filter" onSubmit={event => { event.preventDefault(); if (allowNavigate && filterColumn) setRequest(current => ({ ...current, cursor: null, reference: false, filters: [{ column: filterColumn, value: filterNull ? null : filterValue }] })); }}>
       <Filter size={15} /><select aria-label={t('Filter column')} value={filterColumn} onChange={event => setFilterColumn(event.target.value)} disabled={!allowNavigate}><option value="">{t('Filter on server')}</option>{columns.filter(column => column.inputType).map(column => <option key={column.name}>{column.name}</option>)}</select>
       <input aria-label={t('Filter value')} disabled={!allowNavigate || !filterColumn || filterNull} placeholder="Equals" value={filterValue} onChange={event => setFilterValue(event.target.value)} />
       <label><input type="checkbox" checked={filterNull} disabled={!allowNavigate || !filterColumn} onChange={event => setFilterNull(event.target.checked)} /> NULL</label>
       <button className="quiet-button" disabled={!allowNavigate || !filterColumn}>{t('Filter')}</button>
-      {request.filters.length > 0 && <button className="quiet-button" type="button" disabled={!allowNavigate} onClick={() => setRequest(current => ({ ...current, cursor: null, filters: [] }))}>{t('Clear filter')}</button>}
+      {request.reference && request.filters.map(({ column, value }) => <code className="reference-filter" key={column} title={`${column} = ${value}`}>{column} = {value === '' ? "''" : value}</code>)}
+      {request.filters.length > 0 && <button className="quiet-button" type="button" disabled={!allowNavigate} onClick={() => setRequest(current => ({ ...current, cursor: null, reference: false, filters: [] }))}>{t('Clear filter')}</button>}
     </form>
     {error && <p className="table-banner notice-error" role="alert">{error}</p>}
     {(locked || page?.readOnlyReason) && <p className="table-banner"><Shield size={14} />{t(locked ? 'Grid edits are disabled for this connection.' : page?.readOnlyReason ?? '')}</p>}
@@ -234,12 +252,19 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
     {loading && <p className="table-banner" role="status">{t('Loading table page…')}</p>}
     {page && <ResultGrid key={`${revision}:${request.cursor}:${selectedSort?.column}:${selectedSort?.descending}:${JSON.stringify(request.filters)}`} rows={display.rows} columns={columns.map(column => column.name)} truncated={false} running={loading} density={density} onDensity={onDensity}
       insertDefaults={{ engine, schema: object.schema ?? undefined, table: object.name }}
-      table={{ id, marks: display.marks, onSort: updateSort, onEdit: editCell, onDelete: stageDelete,
+      table={{ id, marks: display.marks, onSort: updateSort, onEdit: editCell, onDelete: stageDelete, referenceAt, reference: request.reference,
         sort: selectedSort ? { column: columns.findIndex(column => column.name === selectedSort.column), ascending: !selectedSort.descending } : undefined }} />}
     <footer className="table-paging"><span aria-live="polite">Page {Math.floor((request.cursor ?? 0) / request.pageSize) + 1}{changes.length > 0 && ' · Review or discard changes before navigating'}</span>
       <div><button className="icon-button" aria-label="Previous page" disabled={!allowNavigate || !request.cursor} onClick={() => setRequest(current => ({ ...current, cursor: Math.max(0, (current.cursor ?? 0) - current.pageSize) }))}><ChevronLeft size={17} /></button>
       <button className="icon-button" aria-label="Next page" disabled={!allowNavigate || page?.nextCursor == null} onClick={() => setRequest(current => ({ ...current, cursor: page?.nextCursor ?? null }))}><ChevronRight size={17} /></button></div>
     </footer>
+    {choice && <TableDialog title="Choose a referenced row" icon={<ArrowUpRight size={18} />} onClose={() => setChoice(undefined)}>
+      <div className="table-dialog-content input-stack">{choice.keys.map((key, index) =>
+        <button key={key.name} className="quiet-button" data-autofocus={index === 0 || undefined} onClick={() => {
+          setChoice(undefined);
+          onFollow?.(key.target, filtersForKey(key, display.rows[choice.row]));
+        }}>{key.name} → {key.label}</button>)}</div>
+    </TableDialog>}
     {cell && <CellEditor column={cell.column} initial={cell.value} onClose={() => setCell(undefined)} onSave={saveCell} />}
     {insert && <NewRow columns={columns} onClose={() => setInsert(false)} onSave={values => { replace(Math.min(0, ...changes.map(change => change.row)) - 1, { kind: 'insert', values }); setInsert(false); }} />}
     {review && page && <EditDiff page={page} changes={changes} report={report} applying={applying} onClose={() => setReview(false)} onApply={() => void apply()} onDiscard={discard} />}

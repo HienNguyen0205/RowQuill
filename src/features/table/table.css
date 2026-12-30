@@ -6,6 +6,7 @@
 .table-tab-buttons, .table-filter, .table-paging, .table-banner { display: flex; align-items: center; gap: 8px; }
 .table-tab-buttons { margin-inline-start: auto; flex-wrap: wrap; justify-content: end; }
 .table-filter { flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel-low); }
+.reference-filter { padding: 3px 7px; border-radius: 5px; color: var(--text); background: var(--accent-soft); max-width: min(300px, 100%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .table-filter input:not([type='checkbox']), .table-filter select, .input-stack input:not([type='checkbox']), .input-stack select, .input-stack textarea { padding: 5px 8px; background: var(--editor); border: 1px solid var(--line); border-radius: 5px; }
 .table-filter input[type='checkbox'], .input-stack input[type='checkbox'] { accent-color: var(--accent); }
 .table-paging { margin-top: auto; justify-content: space-between; padding: 4px 12px; background: var(--panel); border-top: 1px solid var(--line); }

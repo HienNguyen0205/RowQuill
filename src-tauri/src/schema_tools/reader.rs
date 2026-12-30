@@ -399,36 +399,7 @@ async fn mysql_schema(
     if table.is_some() {
         return Ok(snapshot.finish());
     }
-    type KeyRow = (
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-    );
-    let keys: Vec<KeyRow> = conn.exec(r#"
-        SELECT k.TABLE_NAME,k.CONSTRAINT_NAME,k.COLUMN_NAME,k.REFERENCED_TABLE_SCHEMA,k.REFERENCED_TABLE_NAME,k.REFERENCED_COLUMN_NAME,r.UPDATE_RULE,r.DELETE_RULE
-        FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r
-          ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME AND r.TABLE_NAME=k.TABLE_NAME
-        WHERE k.TABLE_SCHEMA=? ORDER BY k.TABLE_NAME,k.CONSTRAINT_NAME,k.ORDINAL_POSITION
-    "#, (schema,)).await.map_err(|error| mysql::query_error(&error))?;
-    let mut grouped = BTreeMap::new();
-    for (table, name, column, schema, reference, foreign_column, update, delete) in keys {
-        let key = grouped
-            .entry((table, name.clone()))
-            .or_insert_with(|| ForeignKeyShape {
-                name,
-                columns: Vec::new(),
-                target: target(scope, schema, reference),
-                target_columns: Vec::new(),
-                rules: format!("ON UPDATE {update} · ON DELETE {delete}"),
-            });
-        key.columns.push(column);
-        key.target_columns.push(foreign_column);
-    }
+    let grouped = mysql_foreign_keys(&mut conn, scope, schema, None).await?;
     for ((table, _), key) in grouped {
         snapshot.key(&table, key);
     }
@@ -484,6 +455,75 @@ async fn mysql_schema(
         );
     }
     Ok(snapshot.finish())
+}
+
+pub(crate) async fn mysql_foreign_keys(
+    conn: &mut mysql_async::Conn,
+    scope: &ObjectRef,
+    schema: &str,
+    table: Option<&str>,
+) -> Result<BTreeMap<(String, String), ForeignKeyShape>, AppError> {
+    type KeyRow = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    );
+    let keys: Vec<KeyRow> = conn.exec(r#"
+        SELECT k.TABLE_NAME,k.CONSTRAINT_NAME,k.COLUMN_NAME,k.REFERENCED_TABLE_SCHEMA,k.REFERENCED_TABLE_NAME,k.REFERENCED_COLUMN_NAME,r.UPDATE_RULE,r.DELETE_RULE
+        FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+          ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME AND r.TABLE_NAME=k.TABLE_NAME
+        WHERE k.TABLE_SCHEMA=? AND (? IS NULL OR BINARY k.TABLE_NAME=BINARY ?)
+        ORDER BY k.TABLE_NAME,k.CONSTRAINT_NAME,k.ORDINAL_POSITION
+    "#, (schema, table, table)).await.map_err(|error| mysql::query_error(&error))?;
+    let mut grouped = BTreeMap::new();
+    for (table, name, column, schema, reference, foreign_column, update, delete) in keys {
+        let key = grouped
+            .entry((table, name.clone()))
+            .or_insert_with(|| ForeignKeyShape {
+                name,
+                columns: Vec::new(),
+                target: target(scope, schema, reference),
+                target_columns: Vec::new(),
+                rules: format!("ON UPDATE {update} · ON DELETE {delete}"),
+            });
+        key.columns.push(column);
+        key.target_columns.push(foreign_column);
+    }
+    Ok(grouped)
+}
+
+pub(crate) fn sqlite_foreign_keys(
+    conn: &Connection,
+    scope: &ObjectRef,
+    name: &str,
+) -> Result<Vec<ForeignKeyShape>, AppError> {
+    let mut keys = conn.prepare(r#"SELECT id,"table","from","to",on_update,on_delete,"match" FROM pragma_foreign_key_list(?, 'main') ORDER BY id,seq"#).map_err(sqlite::query_error)?;
+    let mut rows = keys.query([name]).map_err(sqlite::query_error)?;
+    let mut grouped = BTreeMap::new();
+    while let Some(row) = rows.next().map_err(sqlite::query_error)? {
+        let id: i64 = row.get(0).map_err(sqlite::query_error)?;
+        let foreign: String = row.get(1).map_err(sqlite::query_error)?;
+        let update: String = row.get(4).map_err(sqlite::query_error)?;
+        let delete: String = row.get(5).map_err(sqlite::query_error)?;
+        let match_type: String = row.get(6).map_err(sqlite::query_error)?;
+        let key = grouped.entry(id).or_insert_with(|| ForeignKeyShape {
+            name: format!("FK {}", id + 1),
+            columns: Vec::new(),
+            target: target(scope, "main".into(), foreign),
+            target_columns: Vec::new(),
+            rules: format!("ON UPDATE {update} · ON DELETE {delete} · MATCH {match_type}"),
+        });
+        key.columns.push(row.get(2).map_err(sqlite::query_error)?);
+        if let Some(column) = row.get(3).map_err(sqlite::query_error)? {
+            key.target_columns.push(column);
+        }
+    }
+    Ok(grouped.into_values().collect())
 }
 
 fn sqlite_schema(
@@ -569,28 +609,7 @@ fn sqlite_schema(
         if table.is_some() {
             break;
         }
-        let mut keys = conn.prepare(r#"SELECT id,"table","from","to",on_update,on_delete,"match" FROM pragma_foreign_key_list(?, 'main') ORDER BY id,seq"#).map_err(sqlite::query_error)?;
-        let mut rows = keys.query([&name]).map_err(sqlite::query_error)?;
-        let mut grouped = BTreeMap::new();
-        while let Some(row) = rows.next().map_err(sqlite::query_error)? {
-            let id: i64 = row.get(0).map_err(sqlite::query_error)?;
-            let foreign: String = row.get(1).map_err(sqlite::query_error)?;
-            let update: String = row.get(4).map_err(sqlite::query_error)?;
-            let delete: String = row.get(5).map_err(sqlite::query_error)?;
-            let match_type: String = row.get(6).map_err(sqlite::query_error)?;
-            let key = grouped.entry(id).or_insert_with(|| ForeignKeyShape {
-                name: format!("FK {}", id + 1),
-                columns: Vec::new(),
-                target: target(scope, "main".into(), foreign),
-                target_columns: Vec::new(),
-                rules: format!("ON UPDATE {update} · ON DELETE {delete} · MATCH {match_type}"),
-            });
-            key.columns.push(row.get(2).map_err(sqlite::query_error)?);
-            if let Some(column) = row.get(3).map_err(sqlite::query_error)? {
-                key.target_columns.push(column);
-            }
-        }
-        for (_, key) in grouped {
+        for key in sqlite_foreign_keys(conn, scope, &name)? {
             snapshot.key(&name, key);
         }
         let mut definitions = conn.prepare("SELECT name,type,sql FROM main.sqlite_schema WHERE tbl_name=?1 AND sql IS NOT NULL AND type IN ('index','trigger') ORDER BY type,name").map_err(sqlite::query_error)?;

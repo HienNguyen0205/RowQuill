@@ -276,10 +276,10 @@ export function App() {
     } catch (error) { setNotice(errorMessage(error)); }
   }
 
-  function openTable(object: ObjectRef) {
-    const previous = tabs.find(item => item.table?.connectionId === object.connectionId && item.table.schema === object.schema && item.table.name === object.name);
+  function openTable(object: ObjectRef, referenceFilters?: ConsoleTab['referenceFilters']) {
+    const previous = !referenceFilters && tabs.find(item => !item.referenceFilters && item.table?.connectionId === object.connectionId && item.table.schema === object.schema && item.table.name === object.name);
     if (previous) { setActiveId(previous.id); return; }
-    const next = { ...newTab(object.name, object.connectionId), table: object };
+    const next = { ...newTab(object.name, object.connectionId), table: object, referenceFilters };
     setTabs(items => [...items, next]);
     setActiveId(next.id);
   }
@@ -598,7 +598,7 @@ export function App() {
         runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} engine={engine} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
       dataActive={!!tab.table} dataTabs={tabs.filter(item => item.table).map(item => <div key={`${item.id}:${tableRevisions[item.connectionId] ?? 0}`} className="data-tab-panel" tabIndex={-1} hidden={item.id !== tab.id} onFocus={event => {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
-      }}><TableTab object={item.table!} engine={engineOf(profiles.find(value => value.id === item.connectionId))} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} locked={profiles.find(value => value.id === item.connectionId)?.gridReadOnly}
+      }}><TableTab object={item.table!} referenceFilters={item.referenceFilters} onFollow={openTable} engine={engineOf(profiles.find(value => value.id === item.connectionId))} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} locked={profiles.find(value => value.id === item.connectionId)?.gridReadOnly}
         onDirty={dirty => markTableDirty(item.id, dirty)} onApplying={pending => { if (pending) tableWrites.current.add(item.id); else tableWrites.current.delete(item.id); }} /></div>)}
       status={<><span>{tab.status === 'disconnected' && !tab.closedByCancel
         ? <CircleAlert className="session-warning" size={14} aria-hidden="true" />

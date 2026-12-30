@@ -6,7 +6,11 @@ use rowquill::{
         ImportMapping, apply_import, compare_data, cross_source::JoinCancellation, export_table,
         parse_import,
     },
-    postgres::connection::{ConnectCredentials, connect, profile_from_url},
+    driver,
+    postgres::{
+        connection::{ConnectCredentials, connect, profile_from_url},
+        table::{Filter, TableBrowseRequest},
+    },
     profiles::{ConnectionProfile, Engine},
     query::{QueryEvent, RunStatus},
     schema_tools::{ColumnShape, RelationShape, SchemaSnapshot, compare, load},
@@ -41,6 +45,16 @@ fn relation(schema: &str, name: &str, columns: &[&str]) -> RelationShape {
         foreign_keys: Vec::new(),
         definitions: BTreeMap::new(),
         plain_table: true,
+    }
+}
+
+fn page_request(object: &ObjectRef) -> TableBrowseRequest {
+    TableBrowseRequest {
+        object: object.clone(),
+        filters: vec![],
+        sort: vec![],
+        cursor: None,
+        page_size: 100,
     }
 }
 
@@ -250,6 +264,8 @@ async fn sqlite_schema_and_transfers_keep_composite_keys_and_stream_past_the_gri
     let fixture = rusqlite::Connection::open(&path).unwrap();
     fixture.execute_batch("CREATE TABLE parent(a INTEGER,b INTEGER, PRIMARY KEY(b,a));
         CREATE TABLE child(x INTEGER,y INTEGER, FOREIGN KEY(x,y) REFERENCES parent ON DELETE CASCADE);
+        INSERT INTO parent VALUES (2,7), (3,7);
+        INSERT INTO child VALUES (7,3);
         CREATE INDEX child_key ON child(x,y); CREATE VIEW child_view AS SELECT * FROM child;
         CREATE TABLE left_data(id BIGINT PRIMARY KEY,note TEXT);
         CREATE TABLE right_data(id BIGINT PRIMARY KEY,note TEXT);
@@ -266,6 +282,26 @@ async fn sqlite_schema_and_transfers_keep_composite_keys_and_stream_past_the_gri
     assert_eq!(child.foreign_keys[0].columns, ["x", "y"]);
     assert_eq!(child.foreign_keys[0].target_columns, ["b", "a"]);
     assert!(child.foreign_keys[0].rules.contains("CASCADE"));
+    let page = driver::browse(&profile, Default::default(), &page_request(&child.object))
+        .await
+        .unwrap();
+    assert_eq!(page.foreign_keys, child.foreign_keys);
+    let key = &page.foreign_keys[0];
+    let mut request = page_request(&key.target);
+    request.filters = key
+        .target_columns
+        .iter()
+        .zip(&page.rows[0].cells)
+        .map(|(column, value)| Filter {
+            column: column.clone(),
+            value: value.clone(),
+        })
+        .collect();
+    let parent = driver::browse_page(&profile, Default::default(), &request, true)
+        .await
+        .unwrap();
+    assert_eq!(parent.rows.len(), 1);
+    assert_eq!(parent.rows[0].cells, [Some("3".into()), Some("7".into())]);
     assert!(child.definitions.contains_key("Index · child_key"));
     assert!(compare(&snapshot, &snapshot).unwrap().changes.is_empty());
     transfer(
@@ -680,6 +716,12 @@ async fn postgres_schema_metadata_migration_and_transfers() {
         .unwrap();
     assert_eq!(child.foreign_keys[0].target_columns, ["b", "a"]);
     assert!(child.definitions["Index · child_position"].contains("WHERE"));
+    let page = driver::browse(&profile, credentials, &page_request(&child.object))
+        .await
+        .unwrap();
+    assert_eq!(page.foreign_keys[0].columns, ["x", "y"]);
+    assert_eq!(page.foreign_keys[0].target_columns, ["b", "a"]);
+    assert_eq!(page.foreign_keys[0].target, child.foreign_keys[0].target);
     let diff = compare(&from, &to).unwrap();
     assert!(
         diff.changes
@@ -762,6 +804,10 @@ async fn mysql_schema_metadata_migration_and_transfers() {
         .find(|relation| relation.object.name == child)
         .unwrap();
     assert_eq!(relation.foreign_keys[0].target.name, from);
+    let page = driver::browse(&profile, credentials, &page_request(&relation.object))
+        .await
+        .unwrap();
+    assert_eq!(page.foreign_keys, relation.foreign_keys);
     assert!(relation.definitions.contains_key("Index · by_parent"));
     let mut before = snapshot.clone();
     before

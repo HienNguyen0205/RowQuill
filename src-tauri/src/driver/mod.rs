@@ -11,6 +11,7 @@ use crate::{
         table::{Column, TableBrowseRequest, TablePage, TableRef, TableRow},
     },
     profiles::{ConnectionProfile, Engine},
+    schema_tools::ForeignKeyShape,
 };
 use std::fmt::Write;
 
@@ -63,6 +64,15 @@ pub async fn browse(
     credentials: ConnectCredentials<'_>,
     request: &TableBrowseRequest,
 ) -> Result<TablePage, AppError> {
+    browse_page(profile, credentials, request, false).await
+}
+
+pub async fn browse_page(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    request: &TableBrowseRequest,
+    reference: bool,
+) -> Result<TablePage, AppError> {
     match profile.engine {
         Engine::Postgres => {
             postgres::connection::read(profile, credentials, 15, async |client| {
@@ -70,8 +80,8 @@ pub async fn browse(
             })
             .await
         }
-        Engine::Mysql => mysql::browse(profile, credentials.database, request).await,
-        Engine::Sqlite => sqlite::browse(profile, request).await,
+        Engine::Mysql => mysql::browse(profile, credentials.database, request, reference).await,
+        Engine::Sqlite => sqlite::browse(profile, request, reference).await,
     }
 }
 
@@ -151,6 +161,7 @@ fn page_query(
     columns: &[Column],
     primary_key: &[String],
     row_id: Option<&str>,
+    reference: bool,
 ) -> Result<(String, Vec<String>), AppError> {
     let invalid = || {
         AppError::new(
@@ -187,14 +198,33 @@ fn page_query(
     for filter in &request.filters {
         let column = columns
             .iter()
-            .find(|column| column.name == filter.column && column.input_type.is_some())
+            .find(|column| {
+                column.input_type.is_some()
+                    && (column.name == filter.column
+                        || (engine == Engine::Sqlite
+                            && column.name.eq_ignore_ascii_case(&filter.column)))
+            })
             .ok_or_else(invalid)?;
         let name = identifier(engine, &column.name);
         match &filter.value {
             Some(value) if value.len() <= 65_536 => {
-                // Compare the exact rendered text. A string-to-number comparison in MySQL can lose bigint precision.
-                predicates.push(if engine == Engine::Mysql { format!("CAST(CAST({name} AS CHAR CHARACTER SET utf8mb4) AS BINARY) = CAST(? AS BINARY)") }
-                    else { format!("CAST({name} AS TEXT) COLLATE BINARY = ?") });
+                // Use the parent column's collation and affinity for references. MySQL
+                // can round a BIGINT compared to a string, so keep its exact rendering.
+                let predicate = match engine {
+                    Engine::Sqlite if reference => format!("{name} = ?"),
+                    Engine::Mysql
+                        if reference
+                            && (column.data_type.starts_with("char(")
+                                || column.data_type.starts_with("varchar(")) =>
+                    {
+                        format!("{name} = ?")
+                    }
+                    Engine::Mysql => format!(
+                        "CAST(CAST({name} AS CHAR CHARACTER SET utf8mb4) AS BINARY) = CAST(? AS BINARY)"
+                    ),
+                    _ => format!("CAST({name} AS TEXT) COLLATE BINARY = ?"),
+                };
+                predicates.push(predicate);
                 values.push(value.clone());
             }
             None => predicates.push(format!("{name} IS NULL")),
@@ -256,6 +286,7 @@ fn read_only_page(
     request: &TableBrowseRequest,
     columns: Vec<Column>,
     primary_key: Vec<String>,
+    foreign_keys: Vec<ForeignKeyShape>,
     mut rows: Vec<TableRow>,
 ) -> TablePage {
     let next_cursor = (rows.len() > request.page_size as usize)
@@ -268,6 +299,7 @@ fn read_only_page(
         .flatten();
     rows.truncate(request.page_size as usize);
     TablePage {
+        foreign_keys,
         table: TableRef {
             object: request.object.clone(),
             endpoint: profile.into(),
@@ -352,7 +384,7 @@ mod tests {
             }],
         };
         let keys: Vec<String> = primary_key.iter().map(|key| key.to_string()).collect();
-        let (sql, _) = page_query(engine, &request, "t", &columns, &keys, row_id).unwrap();
+        let (sql, _) = page_query(engine, &request, "t", &columns, &keys, row_id, false).unwrap();
         let start = sql.find("ORDER BY").unwrap();
         sql[start..sql.find(" LIMIT").unwrap()].into()
     }

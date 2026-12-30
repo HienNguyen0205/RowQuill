@@ -1,6 +1,30 @@
 import { expect, test } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
+test('follows the customer key into a filtered tab and keeps pending edits in orders', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'orders' }).press('Enter');
+  const grid = page.getByRole('grid', { name: 'Table data grid' });
+  await grid.getByRole('gridcell', { name: 'Sài Gòn' }).dblclick();
+  await page.getByRole('textbox', { name: 'Value', exact: true }).fill('Hà Nội');
+  await page.getByRole('button', { name: 'Stage change' }).click();
+  await grid.getByRole('button', { name: /Open referenced row.*customers/ }).click();
+  await expect(page.getByRole('tab', { name: 'customers' })).toHaveAttribute('aria-selected', 'true');
+  await expect(grid.getByRole('gridcell', { name: 'Bình' })).toBeVisible();
+  await expect(grid.getByRole('gridcell', { name: 'An', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Clear filter' }).click();
+  await expect(grid.getByRole('gridcell', { name: 'An', exact: true })).toBeVisible();
+  await page.getByRole('tab', { name: /orders/ }).click();
+  await expect(grid.getByRole('gridcell', { name: 'Hà Nội' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Review 1 change' })).toBeEnabled();
+  await grid.getByRole('gridcell', { name: /9007199254740993/ }).click();
+  await grid.press('F4');
+  await expect(grid.getByRole('gridcell', { name: 'Bình' })).toBeVisible();
+  await expect(grid.getByRole('gridcell', { name: 'An', exact: true })).toHaveCount(0);
+});
+
 test('opens table data and reviews a staged cell edit using the keyboard', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await mountFixture(page);

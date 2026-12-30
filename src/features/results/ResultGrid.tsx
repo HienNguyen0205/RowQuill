@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, ArrowUp, ChevronDown, Columns3, Copy, Download, PanelRight, Search } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, Columns3, Copy, Download, PanelRight, Search } from 'lucide-react';
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useMessage } from '../../app/strings';
 import { primaryShortcut, shortcutLabel } from '../../app/actions';
@@ -23,6 +23,7 @@ interface Props {
   entrances?: Map<string, number>;
   insertDefaults?: Partial<InsertTarget>;
   table?: { id: string; sort?: SortOrder; onSort: (sort: SortOrder) => void; onEdit: (row: number, column: number) => void;
+    reference?: boolean; referenceAt: (row: number, column: number) => { label: string; open: () => void } | undefined;
     onDelete: (row: number) => void; marks: ReadonlyMap<number, { kind: 'insert' | 'update' | 'delete' | 'saved'; columns: string[]; savedAt?: number }> };
 }
 
@@ -40,6 +41,9 @@ function displayCell(value: string | null) { return value == null ? 'NULL' : val
 export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, running, density, onDensity, resultIndex = 0, table, entrances, insertDefaults }: Props) {
   const t = useMessage();
   const scroll = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (table?.reference && document.activeElement === document.body) scroll.current?.focus({ preventScroll: true });
+  }, [table?.reference]);
   const [filter, setFilter] = useState('');
   const deferred = useDeferredValue(filter);
   const [sort, setSort] = useState<SortOrder>();
@@ -159,6 +163,7 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
   const rowId = rowIds[active.row];
   const columnId = visibleColumns[active.column];
   const value = rows[rowId]?.[columnId] ?? null;
+  const activeReference = rowId !== undefined && table?.referenceAt(rowId, columnId);
   const cellId = (row: number, column: number) => `cell-${table?.id ?? runId ?? 'preview'}-${row}-${column}`;
   const visibleActive = rowItems.some(item => item.index === active.row) && columnItems.some(item => item.index === active.column);
 
@@ -184,6 +189,11 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!rowIds.length || !visibleColumns.length) return;
+    if (activeReference && event.key === 'F4' && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      if (!event.repeat) activeReference.open();
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c' && !window.getSelection()?.toString()) {
       event.preventDefault(); copy(event.shiftKey); return;
     }
@@ -293,17 +303,24 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
               const value = rows[rowIds[item.index]]?.[visibleColumns[column.index]] ?? null;
               const chosen = item.index >= selected.top && item.index <= selected.bottom && column.index >= selected.left && column.index <= selected.right;
               const mark = table?.marks.get(rowIds[item.index]);
+              const reference = table?.referenceAt(rowIds[item.index], visibleColumns[column.index]);
               const pending = mark && (!['update', 'saved'].includes(mark.kind) || mark.columns.includes(columns[visibleColumns[column.index]])) ? mark.kind : undefined;
-              return <div className={`grid-cell${chosen ? ' grid-selected' : ''}${item.index === active.row && column.index === active.column ? ' grid-active' : ''}${value == null || value === '' ? ' null-cell' : numberText.test(value) ? ' numeric-cell' : ''}`} key={column.key} role="gridcell" data-edit={pending} id={cellId(item.index, column.index)} aria-colindex={column.index + 2} aria-selected={chosen} style={{ left: column.start, width: column.size }} onClick={event => { scroll.current?.focus({ preventScroll: true }); choose({ row: item.index, column: column.index }, event.shiftKey, false); }} onDoubleClick={() => table ? table.onEdit(rowIds[item.index], visibleColumns[column.index]) : setInspect(true)}>{displayCell(value)}{pending === 'saved' && mark?.savedAt !== undefined && <SavedTick key={mark.savedAt} savedAt={mark.savedAt} />}</div>;
+              return <div className={`grid-cell${chosen ? ' grid-selected' : ''}${item.index === active.row && column.index === active.column ? ' grid-active' : ''}${value == null || value === '' ? ' null-cell' : numberText.test(value) ? ' numeric-cell' : ''}`} key={column.key} role="gridcell" data-edit={pending} id={cellId(item.index, column.index)} aria-colindex={column.index + 2} aria-selected={chosen} style={{ left: column.start, width: column.size }} onClick={event => { scroll.current?.focus({ preventScroll: true }); choose({ row: item.index, column: column.index }, event.shiftKey, false); }} onDoubleClick={() => table ? table.onEdit(rowIds[item.index], visibleColumns[column.index]) : setInspect(true)}>
+                {displayCell(value)}
+                {reference && <button type="button" className="grid-reference" tabIndex={-1} aria-label={reference.label} aria-keyshortcuts="F4"
+                  title={`${reference.label} (F4)`} onDoubleClick={event => event.stopPropagation()}
+                  onClick={event => { event.stopPropagation(); reference.open(); }}><ArrowUpRight size={15} /></button>}
+                {pending === 'saved' && mark?.savedAt !== undefined && <SavedTick key={mark.savedAt} savedAt={mark.savedAt} />}
+              </div>;
             })}
             {entrances && rowIds[item.index] < 12 && <span className="row-ink" aria-hidden="true" />}
           </div>)}
         </div>
-        {!rowIds.length && <p className="table-no-rows">{running ? 'Waiting for rows…' : filter ? 'No loaded rows match this filter.' : 'No rows returned.'}</p>}
+        {!rowIds.length && <p className="table-no-rows">{running ? 'Waiting for rows…' : table?.reference ? t('No matching row is visible for this foreign key.') : filter ? 'No loaded rows match this filter.' : 'No rows returned.'}</p>}
       </div>
       {inspect && rowId !== undefined && <CellInspector value={value} title={columns[columnId]} row={active.row + 1} close={() => { setInspect(false); scroll.current?.focus(); }} copy={() => copyText(value ?? 'NULL')} />}
     </div>
-    <div className="grid-footer"><span>{rowIds.length.toLocaleString()} {t('shown')} · {rows.length.toLocaleString()} {t('loaded')} {truncated && `· ${t('Truncated')}`}</span><span aria-live="polite">{notice || t(table ? 'Arrows to move · F2 to edit · Delete to stage removal' : 'Arrows to move · Shift to extend · Enter to inspect')}</span></div>
+    <div className="grid-footer"><span>{rowIds.length.toLocaleString()} {t('shown')} · {rows.length.toLocaleString()} {t('loaded')} {truncated && `· ${t('Truncated')}`}</span><span aria-live="polite">{notice || (activeReference ? `F4 · ${activeReference.label}` : t(table ? 'Arrows to move · F2 to edit · Delete to stage removal' : 'Arrows to move · Shift to extend · Enter to inspect'))}</span></div>
     {error && !transfer && <p className="grid-error notice-error" role="alert">{error}</p>}
     {transfer && <TableDialog title={transfer.action === 'copy' ? 'Copy as SQL INSERT' : 'Export results'} className="export-dialog"
       icon={transfer.action === 'copy' ? <Copy size={19} /> : <Download size={19} />}

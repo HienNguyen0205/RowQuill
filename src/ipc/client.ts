@@ -43,7 +43,7 @@ export const discardTableImport = (token: string) => invoke<void>('discard_table
 export const applyTableImport = (token: string, mappings: ImportMapping[]) => invoke<ImportReport>('apply_table_import', { token, mappings });
 export const exportTableCsv = (object: ObjectRef, neutralize: boolean) => invoke<ExportReport | null>('export_table_csv', { object, neutralize });
 export const cancelTableExport = () => invoke<void>('cancel_table_export');
-export const browseTable = (request: TableBrowseRequest) => invoke<TablePage>('browse_table', { request });
+export const browseTable = ({ reference, ...request }: TableBrowseRequest) => invoke<TablePage>('browse_table', { request, reference });
 export const applyTableEdits = (request: EditBatch) => invoke<EditReport>('apply_table_edits', { request });
 export const resolveStatement = (text: string, selection: TextSelection, engine?: ConnectionProfile['engine']) => invoke<StatementSpan>('resolve_statement', { text, selection, engine });
 export const queryParameterNames = (sql: string, engine: Engine) => invoke<string[]>('query_parameter_names', { sql, engine });

@@ -689,6 +689,7 @@ pub(super) async fn browse(
     profile: &ConnectionProfile,
     password: Option<&str>,
     request: &TableBrowseRequest,
+    reference: bool,
 ) -> Result<TablePage, AppError> {
     let name = qualified(profile, &request.object, &profile.database)?;
     let mut conn = connect_read(profile, password, 15).await?;
@@ -699,7 +700,25 @@ pub(super) async fn browse(
         .await
         .map_err(|error| query_error(&error))?;
     let (columns, keys) = columns(&mut conn, &request.object).await?;
-    let (sql, values) = page_query(profile.engine, request, &name, &columns, &keys, None)?;
+    let (sql, values) = page_query(
+        profile.engine,
+        request,
+        &name,
+        &columns,
+        &keys,
+        None,
+        reference,
+    )?;
+    let foreign_keys = crate::schema_tools::mysql_foreign_keys(
+        &mut conn,
+        &request.object,
+        &profile.database,
+        Some(&request.object.name),
+    )
+    .await?
+    .into_values()
+    .filter(|key| key.target.schema.as_ref() == Some(&profile.database))
+    .collect();
     let mut result = conn
         .exec_iter(
             sql,
@@ -717,7 +736,14 @@ pub(super) async fn browse(
         super::charge_page(&mut bytes, &row)?;
         rows.push(row);
     }
-    Ok(read_only_page(profile, request, columns, keys, rows))
+    Ok(read_only_page(
+        profile,
+        request,
+        columns,
+        keys,
+        foreign_keys,
+        rows,
+    ))
 }
 
 pub(super) async fn details(

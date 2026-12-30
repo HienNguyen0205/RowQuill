@@ -321,13 +321,19 @@ pub(crate) fn preview_object(
 pub(crate) async fn browse_table(
     profiles: State<'_, Arc<Profiles>>,
     request: TableBrowseRequest,
+    reference: Option<bool>,
 ) -> Result<TablePage, AppError> {
     let profile = profiles.get(&request.object.connection_id)?;
     let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
     tokio::time::timeout(
         std::time::Duration::from_secs(u64::from(profile.connect_timeout_seconds) + 20),
-        driver::browse(&profile, credentials(&password, &ssh, true), &request),
+        driver::browse_page(
+            &profile,
+            credentials(&password, &ssh, true),
+            &request,
+            reference.unwrap_or_default(),
+        ),
     )
     .await
     .map_err(|_| AppError::new("table_timeout", "Browsing this table timed out.", true))?

@@ -246,11 +246,20 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             .filter(object => `${object.schema} ${object.name}`.includes(String(args.query).toLowerCase()));
           case 'preview_object': return 'SELECT *\nFROM "public"."orders"\nLIMIT 200;';
           case 'browse_table': {
-            const { object } = args.request as { object: typeof table };
+            const { object, filters } = args.request as { object: typeof table; filters: { column: string; value: string }[] };
             const profile = profiles.find((item: typeof example) => item.id === object.connectionId) as (typeof example & { engine?: string }) | undefined;
             const editable = !profile?.engine || profile.engine === 'postgres';
-            return { table: { object, endpoint: { host: 'localhost', port: 5432, user: 'postgres', ssh: null }, oid: 30, primaryKey: ['n'], columns: tableColumns },
-              rows: [{ cells: ['9223372036854775807', customer], identity: editable ? { originalPk: ['9223372036854775807'], rowVersion: '12' } : null }],
+            const endpoint = { host: 'localhost', port: 5432, user: 'postgres', ssh: null };
+            if (object.name === 'customers') {
+              const rows = [['1', 'An'], ['9007199254740993', 'Bình']]
+                .filter(([id]) => filters.every(filter => filter.column === 'n' && filter.value === id));
+              return { table: { object, endpoint, oid: 31, primaryKey: ['n'], columns: tableColumns },
+                rows: rows.map(cells => ({ cells, identity: null })), nextCursor: null, editable: false, foreignKeys: [] };
+            }
+            const columns = [...tableColumns, { ...tableColumns[0], name: 'customer_id' }];
+            return { table: { object, endpoint, oid: 30, primaryKey: ['n'], columns },
+              foreignKeys: [{ name: 'orders_customer_fk', columns: ['customer_id'], target: { ...object, name: 'customers' }, targetColumns: ['n'], rules: '' }],
+              rows: [{ cells: ['9223372036854775807', customer, '9007199254740993'], identity: editable ? { originalPk: ['9223372036854775807'], rowVersion: '12' } : null }],
               nextCursor: null, editable, readOnlyReason: editable ? null : 'Table data is read-only for this engine. Use a SQL console to modify data.', canInsert: editable, canUpdate: editable, canDelete: editable };
           }
           case 'apply_table_edits': {

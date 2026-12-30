@@ -419,6 +419,7 @@ pub(super) fn row_id(
 pub(super) async fn browse(
     profile: &ConnectionProfile,
     request: &TableBrowseRequest,
+    reference: bool,
 ) -> Result<TablePage, AppError> {
     let name = qualified(profile, &request.object, "main")?;
     let profile_copy = profile.clone();
@@ -433,7 +434,26 @@ pub(super) async fn browse(
             &columns,
             &keys,
             row_id,
+            reference,
         )?;
+        let object = &request.object;
+        let mut foreign_keys =
+            crate::schema_tools::sqlite_foreign_keys(conn, object, &object.name)?;
+        for key in &mut foreign_keys {
+            // REFERENCES parent without a column list uses the declared PK order.
+            if key.target_columns.is_empty() {
+                let mut pk = conn
+                    .prepare(
+                        "SELECT name FROM pragma_table_xinfo(?, 'main') WHERE pk > 0 ORDER BY pk",
+                    )
+                    .map_err(query_error)?;
+                key.target_columns = pk
+                    .query_map([&key.target.name], |row| row.get(0))
+                    .map_err(query_error)?
+                    .collect::<Result<_, _>>()
+                    .map_err(query_error)?;
+            }
+        }
         let mut statement = conn.prepare(&sql).map_err(query_error)?;
         let mut raw = statement
             .query(params_from_iter(values))
@@ -448,7 +468,14 @@ pub(super) async fn browse(
             charge_page(&mut bytes, &row)?;
             rows.push(row);
         }
-        Ok(read_only_page(&profile_copy, &request, columns, keys, rows))
+        Ok(read_only_page(
+            &profile_copy,
+            &request,
+            columns,
+            keys,
+            foreign_keys,
+            rows,
+        ))
     })
     .await
 }
