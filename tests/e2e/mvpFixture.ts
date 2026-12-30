@@ -30,7 +30,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let releaseRemoval: (() => void) | undefined;
     const invocations: string[] = [];
     const openedReadOnly: boolean[] = [];
-    const queryRequests: { sql: string; dangerConfirmed?: boolean }[] = [];
+    const queryRequests: { sql: string; dangerConfirmed?: boolean; parameters?: unknown }[] = [];
     const debugRuns = new Map<string, (message: unknown) => void>();
     const debugVariables = [{ name: 'total', dataType: 'integer', declarationLine: 2, value: '8', truncated: false }];
     const entraFlows = new Map<string, { finish(value: unknown): void; cancel(): void }>();
@@ -263,6 +263,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             return anchorUtf16 === focusUtf16 ? { startUtf16: 0, endUtf16: String(args.text).length }
               : { startUtf16: Math.min(anchorUtf16, focusUtf16), endUtf16: Math.max(anchorUtf16, focusUtf16) };
           }
+          case 'query_parameter_names': return [...new Set(Array.from(String(args.sql).matchAll(/(?<!:):([a-z_]\w*)/gi), match => match[1]))];
           case 'production_query_risks': return /\bDELETE\b/i.test(String(args.sql)) && !/\bWHERE\b/i.test(String(args.sql)) ? ['deleteWithoutWhere'] : [];
           case 'open_session': sessionAlive = true; openedReadOnly.push(args.readOnly === true); return crypto.randomUUID();
           case 'close_session': case 'release_result': return;
@@ -272,8 +273,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'transaction_status': return entraTransaction ? 'inTransaction' : 'idle';
           case 'ack_rows': pending.get(String(args.runId))?.(); return;
           case 'start_query': {
-            const { runId, sql, mode, dangerConfirmed } = args.request as { runId: string; sql: string; mode?: string; dangerConfirmed?: boolean };
-            queryRequests.push({ sql, dangerConfirmed });
+            const { runId, sql, mode, dangerConfirmed, parameters } = args.request as { runId: string; sql: string; mode?: string; dangerConfirmed?: boolean; parameters?: unknown };
+            queryRequests.push({ sql, dangerConfirmed, ...(parameters && typeof parameters === 'object' ? { parameters } : {}) });
             const deliver = (args.channel as { onmessage: (message: unknown) => void }).onmessage;
             if (failScript && mode === 'script') {
               pending.set(runId, () => {

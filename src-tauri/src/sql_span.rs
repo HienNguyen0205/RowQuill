@@ -142,6 +142,104 @@ fn dollar_end(text: &str, start: usize) -> Result<Option<usize>, AppError> {
     Ok(Some(end + close + delimiter.len()))
 }
 
+fn word_end(bytes: &[u8], mut i: usize) -> usize {
+    while bytes
+        .get(i)
+        .is_some_and(|byte| identifier_byte(*byte) || *byte == b'$')
+    {
+        i += 1;
+    }
+    i
+}
+
+fn line_comment(bytes: &[u8], i: usize, engine: Engine) -> bool {
+    (engine == Engine::Mysql && bytes[i] == b'#')
+        || (bytes[i..].starts_with(b"--")
+            && (engine != Engine::Mysql || bytes.get(i + 2).is_none_or(|byte| *byte <= b' ')))
+}
+
+fn comment_end(text: &str, i: usize, engine: Engine) -> Result<usize, AppError> {
+    if engine == Engine::Postgres {
+        block_comment_end(text.as_bytes(), i + 2)
+    } else {
+        Ok(i + text[i + 2..].find("*/").ok_or_else(incomplete)? + 4)
+    }
+}
+
+fn quoted_end(
+    text: &str,
+    i: usize,
+    engine: Engine,
+    legacy: bool,
+) -> Result<Option<usize>, AppError> {
+    let bytes = text.as_bytes();
+    let end = match bytes[i] {
+        quote @ (b'\'' | b'"') => quote_end(
+            bytes,
+            i + 1,
+            quote,
+            (quote == b'\'' || engine == Engine::Mysql) && legacy,
+        )?,
+        b'`' if engine != Engine::Postgres => quote_end(bytes, i + 1, b'`', false)?,
+        b'[' if engine == Engine::Sqlite => i + text[i + 1..].find(']').ok_or_else(incomplete)? + 2,
+        b'e' | b'E' if engine == Engine::Postgres && bytes.get(i + 1) == Some(&b'\'') => {
+            quote_end(bytes, i + 2, b'\'', true)?
+        }
+        b'$' if engine == Engine::Postgres => return dollar_end(text, i),
+        _ => return Ok(None),
+    };
+    Ok(Some(end))
+}
+
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn parameter_ranges(
+    sql: &str,
+    engine: Engine,
+    legacy: bool,
+) -> Result<Vec<Range<usize>>, AppError> {
+    let bytes = sql.as_bytes();
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if line_comment(bytes, i, engine) {
+            i = sql[i..]
+                .find(['\n', '\r'])
+                .map_or(bytes.len(), |end| i + end);
+        } else if bytes[i..].starts_with(b"/*") {
+            i = comment_end(sql, i, engine).unwrap_or(bytes.len());
+        } else if bytes[i] == b':'
+            && (i == 0 || (!identifier_byte(bytes[i - 1]) && !matches!(bytes[i - 1], b':' | b'$')))
+            && bytes
+                .get(i + 1)
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+        {
+            let end = word_end(bytes, i + 1);
+            if bytes[i + 1..end]
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            {
+                ranges.push(i..end);
+                if ranges.len() > 16_384 {
+                    return Err(AppError::new(
+                        "query_parameters",
+                        "The query has too many parameter references.",
+                        false,
+                    ));
+                }
+            }
+            i = end;
+        } else {
+            i = match quoted_end(sql, i, engine, legacy) {
+                Ok(Some(end)) => end,
+                Err(_) => bytes.len(),
+                Ok(None) if identifier_start(bytes[i]) => word_end(bytes, i + 1),
+                Ok(None) => i + 1,
+            };
+        }
+    }
+    Ok(ranges)
+}
+
 fn sqlite_word(mut text: &str) -> (&str, &str) {
     loop {
         text = text.trim_start_matches(|character: char| {
@@ -373,13 +471,7 @@ fn statements(
             0xef if engine == Engine::Sqlite && bytes[i..].starts_with(&[0xef, 0xbb, 0xbf]) => {
                 i += 3
             }
-            b'#' | b'-'
-                if (byte == b'#' && engine == Engine::Mysql)
-                    || (byte == b'-'
-                        && bytes.get(i + 1) == Some(&b'-')
-                        && (engine != Engine::Mysql
-                            || bytes.get(i + 2).is_none_or(|next| *next <= b' '))) =>
-            {
+            b'#' | b'-' if line_comment(bytes, i, engine) => {
                 i += 1;
                 while bytes
                     .get(i)
@@ -389,18 +481,14 @@ fn statements(
                 }
             }
             b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                if engine == Engine::Postgres {
-                    i = block_comment_end(bytes, i + 2)?;
-                } else {
-                    // An executable comment may supply a routine keyword or part of its body.
-                    if engine == Engine::Mysql
-                        && bytes.get(i + 2) == Some(&b'!')
-                        && (start.is_none() || compound.enabled)
-                    {
-                        return Err(compound_statement());
-                    }
-                    i += text[i + 2..].find("*/").ok_or_else(incomplete)? + 4;
+                // An executable comment may supply a routine keyword or part of its body.
+                if engine == Engine::Mysql
+                    && bytes.get(i + 2) == Some(&b'!')
+                    && (start.is_none() || compound.enabled)
+                {
+                    return Err(compound_statement());
                 }
+                i = comment_end(text, i, engine)?;
             }
             b';' => {
                 i += 1;
@@ -430,36 +518,12 @@ fn statements(
                 let token_start = i;
                 let first = start.is_none();
                 start.get_or_insert(i);
-                let mut word = false;
-                i = match byte {
-                    b'\'' | b'"' => quote_end(
-                        bytes,
-                        i + 1,
-                        byte,
-                        (byte == b'\'' || engine == Engine::Mysql) && legacy_strings,
-                    )?,
-                    b'`' if engine != Engine::Postgres => quote_end(bytes, i + 1, byte, false)?,
-                    b'[' if engine == Engine::Sqlite => {
-                        i + text[i + 1..].find(']').ok_or_else(incomplete)? + 2
-                    }
-                    b'e' | b'E'
-                        if engine == Engine::Postgres && bytes.get(i + 1) == Some(&b'\'') =>
-                    {
-                        quote_end(bytes, i + 2, b'\'', true)?
-                    }
-                    b'$' if engine == Engine::Postgres => dollar_end(text, i)?.unwrap_or(i + 1),
-                    value if identifier_start(value) => {
-                        word = true;
-                        i += 1;
-                        while bytes
-                            .get(i)
-                            .is_some_and(|byte| identifier_byte(*byte) || *byte == b'$')
-                        {
-                            i += 1;
-                        }
-                        i
-                    }
-                    _ => i + 1,
+                let quoted = quoted_end(text, i, engine, legacy_strings)?;
+                let word = quoted.is_none() && identifier_start(byte);
+                i = match quoted {
+                    Some(end) => end,
+                    None if word => word_end(bytes, i + 1),
+                    None => i + 1,
                 };
                 if word || matches!(byte, b'(' | b')') {
                     i += compound.token(engine, first, &text[token_start..i], &text[i..])?;

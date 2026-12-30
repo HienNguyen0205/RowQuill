@@ -1,7 +1,7 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
-import type { EditBatch, EditReport, ExplainMode, ExplainPlan, ProductionQueryRisk, QueryMode, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
+import type { EditBatch, EditReport, ExplainMode, ExplainPlan, ProductionQueryRisk, QueryMode, QueryParameterValues, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
 import type { CompletionItem, CompletionRequest, Engine, GitLayer, GitPatch, GitSelection, GitSnapshot, ObjectDetails, ProductivitySettings, ServerActivity, SqlInspection, SqlRename } from './contracts';
 import type { DataDiff, ImportMapping, ImportPreview, ImportReport, SchemaDiff, SchemaSnapshot } from './contracts';
 import type { JoinPreview, JoinRequest, JoinResult } from './contracts';
@@ -46,6 +46,7 @@ export const cancelTableExport = () => invoke<void>('cancel_table_export');
 export const browseTable = (request: TableBrowseRequest) => invoke<TablePage>('browse_table', { request });
 export const applyTableEdits = (request: EditBatch) => invoke<EditReport>('apply_table_edits', { request });
 export const resolveStatement = (text: string, selection: TextSelection, engine?: ConnectionProfile['engine']) => invoke<StatementSpan>('resolve_statement', { text, selection, engine });
+export const queryParameterNames = (sql: string, engine: Engine) => invoke<string[]>('query_parameter_names', { sql, engine });
 export const chooseSqliteFile = () => invoke<string | null>('choose_sqlite_file');
 export const openSqlFile = () => invoke<SqlFile | null>('open_sql_file');
 export const chooseGitWorkspace = () => invoke<GitSelection | null>('choose_git_workspace');
@@ -72,14 +73,14 @@ export const sessionAlive = (sessionId: SessionId) => invoke<boolean>('session_a
 export const transactionStatus = (sessionId: SessionId) => invoke<SessionStatus>('transaction_status', { sessionId });
 export const cancelQuery = (runId: RunId) => invoke<void>('cancel_query', { runId });
 export const ackRows = (runId: RunId, batchSeq: number) => invoke<void>('ack_rows', { runId, batchSeq });
-export const productionQueryRisks = (connectionId: string, sql: string) =>
-  invoke<ProductionQueryRisk[]>('production_query_risks', { connectionId, sql });
-export const startQuery = (sessionId: SessionId, runId: RunId, tabId: string, sql: string, onEvent: (event: QueryEvent) => void, mode: QueryMode = 'statement', dangerConfirmed = false) =>
-  invoke<void>('start_query', { request: { sessionId, runId, tabId, sql, mode, dangerConfirmed }, channel: new Channel<QueryEvent>(onEvent) });
+export const productionQueryRisks = (connectionId: string, sql: string, parameters?: QueryParameterValues) =>
+  invoke<ProductionQueryRisk[]>('production_query_risks', { connectionId, sql, parameters });
+export const startQuery = (sessionId: SessionId, runId: RunId, tabId: string, sql: string, onEvent: (event: QueryEvent) => void, mode: QueryMode = 'statement', dangerConfirmed = false, parameters?: QueryParameterValues) =>
+  invoke<void>('start_query', { request: { sessionId, runId, tabId, sql, mode, dangerConfirmed, parameters }, channel: new Channel<QueryEvent>(onEvent) });
 export const transactionAction = (sessionId: SessionId, action: TransactionAction, confirmUnknown = false) =>
   invoke<TransactionReport>('transaction_action', { sessionId, action, confirmUnknown });
-export const explainQuery = (sessionId: SessionId, sql: string, mode: ExplainMode, analyzeConfirmed = false, dangerConfirmed = false) =>
-  invoke<ExplainPlan>('explain_query', { request: { sessionId, sql, mode, analyzeConfirmed, dangerConfirmed } });
+export const explainQuery = (sessionId: SessionId, sql: string, mode: ExplainMode, analyzeConfirmed = false, dangerConfirmed = false, parameters?: QueryParameterValues) =>
+  invoke<ExplainPlan>('explain_query', { request: { sessionId, sql, mode, analyzeConfirmed, dangerConfirmed, parameters } });
 export const releaseResult = (tabId: string) => invoke<void>('release_result', { tabId });
 export const exportResult = (spec: ExportSpec) => invoke<ExportReport | null>('export_result_csv', { spec });
 export const exportResultText = (format: 'insert' | 'json' | 'markdown', text: string) =>

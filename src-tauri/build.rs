@@ -13,6 +13,7 @@ fn main() {
             "forget_entra_sign_in",
             "remove_connection",
             "resolve_statement",
+            "query_parameter_names",
             "open_sql_file",
             "choose_git_workspace",
             "git_workspace_status",

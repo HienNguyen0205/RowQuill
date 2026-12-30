@@ -148,6 +148,8 @@ export type RunId = string;
 export type SessionId = string;
 export type RunStatus = 'succeeded' | 'failed' | 'cancelled' | 'disconnected';
 export type QueryMode = 'statement' | 'script';
+export type QueryParameterValue = { kind: 'auto' | 'text' | 'number'; value: string } | { kind: 'null' };
+export type QueryParameterValues = Record<string, QueryParameterValue>;
 export type SessionStatus = 'idle' | 'inTransaction' | 'failedTransaction' | 'unknown' | 'disconnected';
 export type TransactionAction = 'begin' | 'commit' | 'rollback';
 export interface TransactionReport { status: SessionStatus; error: AppError | null; sessionClosed: boolean }

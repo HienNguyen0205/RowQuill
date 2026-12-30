@@ -16,6 +16,8 @@ pub mod secrets;
 pub mod session;
 pub mod sql_assist;
 pub mod sql_ide;
+#[cfg(any(feature = "desktop", test))]
+mod sql_parameters;
 pub mod sql_span;
 pub mod ssh;
 mod storage;
@@ -130,6 +132,7 @@ pub fn run() {
             ipc::choose_ssh_file,
             ipc::choose_sqlite_file,
             ipc::resolve_statement,
+            ipc::query_parameter_names,
             ipc::open_sql_file,
             ipc_operations::choose_git_workspace,
             ipc_operations::git_workspace_status,

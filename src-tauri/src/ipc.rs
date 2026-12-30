@@ -5,6 +5,7 @@ use crate::postgres::{
     table::{TableBrowseRequest, TablePage},
 };
 use crate::sql_assist::{self, CompletionItem, CompletionRequest};
+use crate::sql_parameters::{self, ParameterValues};
 use crate::sql_span::{self, StatementSpan, TextSelection};
 use crate::workspace::{HistoryPage, ProductivitySettings, Workspace, WorkspaceSnapshot};
 use crate::{
@@ -479,6 +480,11 @@ pub(crate) fn resolve_statement(
     sql_span::resolve_for_engine(&text, selection, engine.unwrap_or_default())
 }
 
+#[tauri::command]
+pub(crate) fn query_parameter_names(sql: String, engine: Engine) -> Result<Vec<String>, AppError> {
+    sql_parameters::names(&sql, engine)
+}
+
 #[derive(Serialize)]
 pub(crate) struct SqlFile {
     name: String,
@@ -677,6 +683,7 @@ pub(crate) async fn start_query(
         sql,
         mode,
         danger_confirmed,
+        parameters,
     } = request;
     if uuid::Uuid::parse_str(&tab_id).is_err()
         || uuid::Uuid::parse_str(&run_id).is_err()
@@ -690,13 +697,14 @@ pub(crate) async fn start_query(
     }
     let owner = window.label().to_owned();
     let profile = profiles.get(&sessions.profile_id(&owner, &session_id)?)?;
+    let history_sql = profile.save_history.then(|| sql.clone());
+    let (sql, parameter_offsets) = sql_parameters::bind(profile.engine, sql, parameters)?;
     crate::console_safety::require_production_confirmation(
         profile.engine,
         profile.environment,
         &sql,
         danger_confirmed || sessions.read_only(&owner, &session_id)?,
     )?;
-    let history_sql = profile.save_history.then(|| sql.clone());
     let cache = results.inner().clone();
     cache.begin(&owner, &tab_id, &run_id);
     let (event_owner, event_tab, event_run, event_cache) =
@@ -707,7 +715,15 @@ pub(crate) async fn start_query(
         run_id.clone(),
         sql,
         mode,
-        Box::new(move |event| {
+        Box::new(move |mut event| {
+            if let QueryEvent::Finished {
+                error: Some(error), ..
+            } = &mut event
+            {
+                error.sql_position = error
+                    .sql_position
+                    .map(|offset| parameter_offsets.original(offset));
+            }
             event_cache.observe(&event_owner, &event_tab, &event_run, &event);
             if channel.send(event).is_ok() {
                 true
@@ -738,6 +754,7 @@ pub(crate) struct QueryStart {
     mode: QueryMode,
     #[serde(default)]
     danger_confirmed: bool,
+    parameters: Option<ParameterValues>,
 }
 
 #[tauri::command]
@@ -745,6 +762,7 @@ pub(crate) async fn production_query_risks(
     profiles: State<'_, Arc<Profiles>>,
     connection_id: String,
     sql: String,
+    parameters: Option<ParameterValues>,
 ) -> Result<Vec<crate::console_safety::Risk>, AppError> {
     if sql.len() > 8 * 1024 * 1024 {
         return Err(AppError::new(
@@ -756,6 +774,7 @@ pub(crate) async fn production_query_risks(
     let profile = profiles.get(&connection_id)?;
     Ok(
         if profile.environment == crate::profiles::Environment::Production {
+            let (sql, _) = sql_parameters::bind(profile.engine, sql, parameters)?;
             crate::console_safety::risks(profile.engine, &sql)
         } else {
             Vec::new()
@@ -789,6 +808,7 @@ pub(crate) async fn explain_query(
         mode,
         analyze_confirmed,
         danger_confirmed,
+        parameters,
     } = request;
     if sql.len() > 8 * 1024 * 1024 {
         return Err(AppError::new(
@@ -797,16 +817,22 @@ pub(crate) async fn explain_query(
             false,
         ));
     }
-    if mode == ExplainMode::Analyze {
-        let owner = window.label();
+    let owner = window.label();
+    let sql = if parameters.is_some() || mode == ExplainMode::Analyze {
         let profile = profiles.get(&sessions.profile_id(owner, &session_id)?)?;
-        crate::console_safety::require_production_confirmation(
-            profile.engine,
-            profile.environment,
-            &sql,
-            danger_confirmed || sessions.read_only(owner, &session_id)?,
-        )?;
-    }
+        let (sql, _) = sql_parameters::bind(profile.engine, sql, parameters)?;
+        if mode == ExplainMode::Analyze {
+            crate::console_safety::require_production_confirmation(
+                profile.engine,
+                profile.environment,
+                &sql,
+                danger_confirmed || sessions.read_only(owner, &session_id)?,
+            )?;
+        }
+        sql
+    } else {
+        sql
+    };
     sessions
         .explain(window.label(), &session_id, &sql, mode, analyze_confirmed)
         .await
@@ -821,6 +847,7 @@ pub(crate) struct ExplainStart {
     analyze_confirmed: bool,
     #[serde(default)]
     danger_confirmed: bool,
+    parameters: Option<ParameterValues>,
 }
 
 #[tauri::command]

@@ -5,7 +5,7 @@
   "windows": ["main"],
   "permissions": [
     "core:default", "allow-app-info", "allow-list-profiles", "allow-save-profile",
-    "allow-test-connection", "allow-resolve-statement", "allow-open-sql-file",
+    "allow-test-connection", "allow-resolve-statement", "allow-query-parameter-names", "allow-open-sql-file",
     "allow-begin-entra-sign-in", "allow-finish-entra-sign-in", "allow-open-entra-verification",
     "allow-cancel-entra-sign-in", "allow-forget-entra-sign-in", "allow-remove-connection",
     "allow-save-sql-file", "allow-open-ca-file", "allow-open-session", "allow-close-session",

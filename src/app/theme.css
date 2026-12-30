@@ -132,6 +132,9 @@ dialog.connection-dialog::backdrop { background: #080d16a0; }
 .connection-fields label { display: grid; gap: 5px; color: var(--muted); }
 .connection-fields input:not([type="checkbox"]), .connection-fields select, .profile-select { min-width: 0; width: 100%; background: var(--editor); border: 1px solid var(--line); border-radius: 6px; min-height: 32px; padding: 4px 8px; color: var(--text); }
 .connection-fields .wide-field { grid-column: 1 / -1; }
+.query-parameter-fields { grid-template-columns: minmax(0, 1fr); }
+.query-parameter-row { display: grid; grid-template-columns: minmax(0, 1fr) 7.5rem; gap: 12px; align-items: end; }
+.query-parameter-row code { overflow-wrap: anywhere; }
 .database-file-field { display: flex; align-items: end; gap: 8px; }
 .database-file-field label { flex: 1; min-width: 0; }
 .database-file-field button { flex: none; min-height: 32px; }

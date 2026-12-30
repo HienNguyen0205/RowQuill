@@ -1,11 +1,21 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { updateResult, emptyResult } from '../features/results/results';
 import * as ipc from '../ipc/client';
 import { engineOf } from '../features/connections/connections';
-import { errorMessage, type AppError, type ConnectionProfile, type ExplainMode, type ProductionQueryRisk, type QueryEvent, type QueryMode, type SessionStatus, type StatementSpan, type TransactionAction } from '../ipc/contracts';
+import { errorMessage, type AppError, type ConnectionProfile, type ExplainMode, type ProductionQueryRisk, type QueryEvent, type QueryMode, type QueryParameterValue, type QueryParameterValues, type SessionStatus, type StatementSpan, type TransactionAction } from '../ipc/contracts';
 import { holdsWork as statusHoldsWork, type ConsoleTab } from './workspaceModel';
 
 interface ActiveRun { id: string; started: boolean; cancelled: boolean; closed?: boolean }
+interface ParameterPrompt { names: string[]; initial: ReadonlyMap<string, QueryParameterValue> }
+const parameterKey = (id: string) => `rowquill.query-parameters.${id}`;
+
+function rememberedParameters(id: string): Map<string, QueryParameterValue> {
+  try {
+    const stored = JSON.parse(localStorage.getItem(parameterKey(id)) ?? '{}') as QueryParameterValues;
+    return new Map(Object.entries(stored).filter(([, entry]) => entry?.kind === 'null' ||
+      ['auto', 'text', 'number'].includes(entry?.kind) && 'value' in entry && typeof entry.value === 'string'));
+  } catch { return new Map(); }
+}
 
 const riskLabels: Record<ProductionQueryRisk, string> = {
   updateWithoutWhere: 'UPDATE without WHERE',
@@ -24,6 +34,8 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
   const sessions = useRef(new Map<string, string>());
   const runs = useRef(new Map<string, ActiveRun>());
   const sessionTools = useRef(new Set<string>());
+  const [parameterPrompt, setParameterPrompt] = useState<ParameterPrompt>();
+  const pendingParameters = useRef<{ tabId: string; connectionId: string; resolve(values: QueryParameterValues | null): void }>(undefined);
   // Keyed by tab so close(id) can drop the entry.
   const acknowledgements = useRef(new Map<string, { resultId: string; batch: number }>());
 
@@ -81,8 +93,44 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     const run = runs.current.get(id);
     if (run) run.closed = true;
     runs.current.delete(id);
+    if (pendingParameters.current?.tabId === id) finishParameters(null);
     acknowledgements.current.delete(id);
     forgetSession(id);
+  }
+
+  async function requestParameters(profile: ConnectionProfile, tabId: string, sql: string, active: () => boolean) {
+    if (!/(?:^|[^:]):[a-z_]/i.test(sql)) return undefined;
+    const names = await ipc.queryParameterNames(sql, engineOf(profile));
+    if (!active()) return null;
+    if (!names.length) return undefined;
+    if (pendingParameters.current) return null;
+    return new Promise<QueryParameterValues | null>(resolve => {
+      pendingParameters.current = { tabId, connectionId: profile.id, resolve };
+      setParameterPrompt({ names, initial: rememberedParameters(profile.id) });
+    });
+  }
+
+  function finishParameters(values: QueryParameterValues | null, remember = false) {
+    const prompt = pendingParameters.current;
+    if (!prompt) return;
+    pendingParameters.current = undefined;
+    setParameterPrompt(undefined);
+    if (values) {
+      const stored = rememberedParameters(prompt.connectionId);
+      for (const [name, value] of Object.entries(values)) {
+        stored.delete(name);
+        if (remember) stored.set(name, value);
+      }
+      try {
+        // Keep the most recently submitted values if many SQL files share a connection.
+        localStorage.setItem(parameterKey(prompt.connectionId), JSON.stringify(Object.fromEntries([...stored].slice(-100))));
+      } catch { notify(t('Could not save query parameter values on this device.')); }
+    }
+    prompt.resolve(values);
+  }
+
+  function forgetParameters(connectionId: string) {
+    try { localStorage.removeItem(parameterKey(connectionId)); } catch { /* Storage is unavailable. */ }
   }
 
   async function run(requested: ConsoleTab, mode: QueryMode = 'statement') {
@@ -113,7 +161,10 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
       const span = mode === 'script' ? { startUtf16: 0, endUtf16: snapshot.text.length } : await ipc.resolveStatement(snapshot.text, snapshot.selection, engineOf(profile));
       if (abandoned()) return;
       const sql = snapshot.text.slice(span.startUtf16, span.endUtf16);
-      const risks = await queryRisks(profile, snapshot, sql);
+      const parameters = await requestParameters(profile, snapshot.id, sql, () => !abandoned());
+      if (abandoned()) return;
+      if (parameters === null) { runs.current.delete(snapshot.id); return; }
+      const risks = await queryRisks(profile, snapshot, sql, parameters);
       if (abandoned()) return;
       if (risks.length && !confirmProduction(source, risks)) {
         runs.current.delete(snapshot.id);
@@ -128,7 +179,7 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
         sessions.current.set(snapshot.id, session);
       }
       context.started = true;
-      await ipc.startQuery(session, context.id, snapshot.id, sql, event => handle(event, span), mode, risks.length > 0);
+      await ipc.startQuery(session, context.id, snapshot.id, sql, event => handle(event, span), mode, risks.length > 0, parameters);
       if (context.closed) { await ipc.releaseResult(snapshot.id); return; }
       if (context.cancelled && runs.current.get(snapshot.id) === context) await ipc.cancelQuery(context.id);
     } catch (error) {
@@ -145,8 +196,8 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     }
   }
 
-  function queryRisks(profile: ConnectionProfile, tab: ConsoleTab, sql: string): Promise<ProductionQueryRisk[]> {
-    if (profile.environment === 'production' && !tab.readOnly && !tab.preview) return ipc.productionQueryRisks(profile.id, sql);
+  function queryRisks(profile: ConnectionProfile, tab: ConsoleTab, sql: string, parameters?: QueryParameterValues): Promise<ProductionQueryRisk[]> {
+    if (profile.environment === 'production' && !tab.readOnly && !tab.preview) return ipc.productionQueryRisks(profile.id, sql, parameters);
     return Promise.resolve([]);
   }
 
@@ -154,12 +205,13 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     return window.confirm(`${t('Run this SQL on production?')}\n\n${source}\n${risks.map(risk => t(riskLabels[risk])).join('\n')}`);
   }
 
-  async function consoleTool(requested: ConsoleTab, useSession: (sessionId: string) => Promise<void>, openIfMissing = true) {
+  async function consoleTool(requested: ConsoleTab, useSession: (sessionId: string) => Promise<void>, openIfMissing = true, prepare?: () => Promise<boolean>) {
     if (!requested.connectionId || runs.current.has(requested.id) || sessionTools.current.has(requested.id)) return;
     sessionTools.current.add(requested.id);
     changeTab(requested.id, item => ({ ...item, runningTool: true }));
     notify('');
     try {
+      if (prepare && !await prepare()) return;
       let sessionId = sessions.current.get(requested.id);
       if (!sessionId) {
         if (!openIfMissing) { notify(t('This transaction session is no longer available.')); return; }
@@ -203,12 +255,13 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
   }
 
   function explain(requested: ConsoleTab, sql: string, mode: ExplainMode, confirmed = false) {
+    const profile = profiles.find(item => item.id === requested.connectionId);
+    if (!profile) return;
+    let parameters: QueryParameterValues | undefined;
+    let dangerConfirmed = false;
     void consoleTool(requested, async sessionId => {
       try {
-        const profile = profiles.find(item => item.id === requested.connectionId);
-        const risks = mode === 'analyze' && profile ? await queryRisks(profile, requested, sql) : [];
-        if (risks.length && profile && !confirmProduction(`${profile.label} / ${profile.database}`, risks)) return;
-        const plan = await ipc.explainQuery(sessionId, sql, mode, confirmed, risks.length > 0);
+        const plan = await ipc.explainQuery(sessionId, sql, mode, confirmed, dangerConfirmed, parameters);
         changeTab(requested.id, item => ({ ...item, plan, status: plan.sessionStatus }));
       } catch (error) {
         const status = await ipc.transactionStatus(sessionId).catch(() => 'unknown' as const);
@@ -216,6 +269,14 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
         changeTab(requested.id, item => ({ ...item, status }));
         throw error;
       }
+    }, true, async () => {
+      const values = await requestParameters(profile, requested.id, sql, () => sessionTools.current.has(requested.id));
+      if (values === null) return false;
+      parameters = values;
+      const risks = mode === 'analyze' ? await queryRisks(profile, requested, sql, parameters) : [];
+      if (risks.length && !confirmProduction(`${profile.label} / ${profile.database}`, risks)) return false;
+      dangerConfirmed = risks.length > 0;
+      return true;
     });
   }
 
@@ -223,11 +284,13 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     const context = runs.current.get(id);
     if (!context || context.cancelled) return;
     context.cancelled = true;
+    if (pendingParameters.current?.tabId === id) finishParameters(null);
     changeTab(id, item => ({ ...item, result: { ...item.result, status: 'cancelling' } }));
     if (context.started) void ipc.cancelQuery(context.id).catch(error => notify(errorMessage(error)));
   }
 
   async function stopAll() {
+    if (pendingParameters.current && !runs.current.has(pendingParameters.current.tabId)) finishParameters(null);
     const deadline = Date.now() + 2000;
     while (runs.current.size && Date.now() < deadline) {
       for (const id of runs.current.keys()) cancel(id);
@@ -235,5 +298,5 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     }
   }
 
-  return { acknowledge, hasSession, isQuerying, isToolRunning, isBusy, holdsWork, liveStatuses, run, cancel, stopAll, transaction, explain, close, forgetSession };
+  return { acknowledge, hasSession, isQuerying, isToolRunning, isBusy, holdsWork, liveStatuses, run, cancel, stopAll, transaction, explain, close, forgetSession, parameterPrompt, finishParameters, forgetParameters };
 }

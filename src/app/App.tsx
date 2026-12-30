@@ -8,6 +8,7 @@ import { exportSqlText, importSqlText } from '../features/editor/sqlText';
 import { sessionLabels, TransactionControls } from '../features/editor/TransactionControls';
 import { SnippetsPanel } from '../features/editor/SnippetsPanel';
 import { SqlIdeDialog, type IdeRequest } from '../features/editor/SqlIdeDialog';
+import { QueryParametersDialog } from '../features/editor/QueryParametersDialog';
 import { applySqlEdits } from '../features/editor/sqlEdits';
 import { ExplainConfirmation } from '../features/explain/ExplainPanel';
 import { Explorer } from '../features/explorer/Explorer';
@@ -448,6 +449,7 @@ export function App() {
     }
     await requireClosedTransactions(connectionId);
     await ipc.removeConnection(connectionId);
+    consoles.forgetParameters(connectionId);
     // Queries on other connections keep updating tabs while we wait.
     const connected = openTabs.current.filter(item => item.connectionId === connectionId);
     const closed = new Set(connected.filter(item => item.table || item.preview).map(item => item.id));
@@ -608,6 +610,7 @@ export function App() {
       onKeyDown={event => { if (event.key === 'Escape') event.preventDefault(); }}>
       <div className="table-dialog-content"><p role="status" tabIndex={-1} data-autofocus>{t('RowQuill accepts input again when this finishes.')}</p></div>
     </TableDialog>}
+    {consoles.parameterPrompt && <QueryParametersDialog {...consoles.parameterPrompt} onClose={() => consoles.finishParameters(null)} onApply={consoles.finishParameters} />}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
     {details && <ObjectDetails object={details} engine={engineOf(profiles.find(item => item.id === details.connectionId))} close={() => setDetails(undefined)} follow={setDetails} onDebug={ipc.desktopAvailable ? openDebugger : undefined} />}
     {debuggerPanel && <PlpgsqlDebugger key={debuggerPanel.id} object={debuggerPanel.object} workspaceId={debuggerPanel.id} onClose={closeDebugger} />}
