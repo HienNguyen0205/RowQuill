@@ -71,3 +71,37 @@ test.each(['reload fails', 'primary key changes', 'row moved'] as const)('marks 
     expect(container.querySelector('[data-edit="saved"]')).toBeNull();
   }
 });
+
+test.each([
+  { stored: 'one\r\ntwo', eol: '\r\n' },
+  { stored: 'one\ntwo', eol: '\n' },
+  { stored: 'one\r\ntwo\nold', eol: '\r\n' },
+])('keeps line endings when editing $stored', async ({ stored, eol }) => {
+  vi.clearAllMocks();
+  const object = { name: 'orders', schema: 'sales', connectionId: 'local', database: 'postgres', kind: 'table' } as const;
+  const page: TablePage = {
+    table: { object, endpoint: { host: 'localhost', port: 5432, user: 'postgres', ssh: null }, oid: 42, primaryKey: ['id'], columns: [
+      { name: 'id', dataType: 'bigint', typeOid: 20, inputType: 'int8', editable: true, nullable: false, hasDefault: false },
+      { name: 'note', dataType: 'text', typeOid: 25, inputType: 'text', editable: true, nullable: false, hasDefault: false },
+    ] },
+    rows: [{ cells: ['23', stored], identity: { originalPk: ['23'], rowVersion: '1' } }],
+    nextCursor: null, editable: true, readOnlyReason: null, canInsert: true, canUpdate: true, canDelete: true,
+  };
+  vi.mocked(ipc.browseTable).mockResolvedValue(page);
+  vi.mocked(ipc.applyTableEdits).mockResolvedValue({ status: 'committed', operationIndex: null, error: null });
+  render(<TableTab object={object} density="normal" onDensity={() => {}} onDirty={() => {}} />);
+  const grid = await screen.findByRole('grid');
+  fireEvent.keyDown(grid, { key: 'ArrowRight' });
+  fireEvent.keyDown(grid, { key: 'F2' });
+  fireEvent.click(screen.getByRole('button', { name: 'Stage change' }));
+  expect(screen.queryByRole('button', { name: 'Review 1 change' })).toBeNull();
+  fireEvent.keyDown(grid, { key: 'F2' });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Value' }), { target: { value: 'one\ntwo\nthree' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Stage change' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review 1 change' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Apply transaction' }));
+  expect(ipc.applyTableEdits).toHaveBeenCalledWith(expect.objectContaining({
+    operations: [expect.objectContaining({ values: { note: ['one', 'two', 'three'].join(eol) } })],
+  }));
+  expect(await screen.findByText('Saved 1 change')).toBeTruthy();
+});
