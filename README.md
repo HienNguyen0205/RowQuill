@@ -24,6 +24,8 @@ npm run tauri dev
 
 Choose **New connection** and select the engine. Enter server details for PostgreSQL or MySQL, or select an existing database file for SQLite. **Test connection** validates the configuration before you save. Server profiles verify the TLS hostname and trust chain by default. Use **Choose CA certificate** for a private CA and **Remember password** to store the credential in Windows Credential Manager.
 
+The MySQL console runs one statement at a time, including `START TRANSACTION` and `CREATE PROCEDURE`. The `DELIMITER` command belongs to the `mysql` client.
+
 PostgreSQL and MySQL cancellations close the affected session. The next execution opens a fresh session. SQLite interrupts the running query and normally keeps the session open.
 
 | Shortcut | Action |
@@ -72,16 +74,6 @@ cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml -
 For database tests, set `ROWQUILL_TEST_PG_URL` to a disposable PostgreSQL database, then run `npm run test:pg`. To exercise certificate verification, also set `ROWQUILL_TEST_PG_TLS_URL` with hostname `localhost`, `ROWQUILL_TEST_PG_CA` to the PEM CA file and `ROWQUILL_REQUIRE_TLS_FIXTURE=1`. The TLS test expects the server certificate to cover `localhost` only and the server to accept local IPv4 connections.
 
 The engine test uses a temporary SQLite file. For the MySQL integration scenario, run a disposable MySQL 8.4 server on loopback with schema and user `rowquill`. Set `ROWQUILL_TEST_MYSQL_PORT`, `ROWQUILL_TEST_MYSQL_CA` and `ROWQUILL_TEST_MYSQL_PASSWORD`, then append `-- --include-ignored` to the last Rust command. CI prepares the equivalent TLS fixture.
-
-[Product specification](docs/superpowers/specs/2026-12-26-rowquill-product-spec.md) · [Implementation plan](docs/superpowers/plans/2026-12-26-rowquill-implementation-plan.md)
-
-[M2 multi-engine specification and support matrix](docs/superpowers/specs/rowquill-m2-multi-engine-spec.md)
-
-[M3 schema and data tools specification](docs/superpowers/specs/rowquill-m3-data-tools-spec.md)
-
-[M4 SQL inspection, quick fixes and refactoring specification](docs/superpowers/specs/rowquill-m4-sql-ide-spec.md)
-
-[M5 operations and platform specification](docs/superpowers/specs/rowquill-m5-operations-spec.md)
 
 [Microsoft Entra ID setup for Azure PostgreSQL](docs/superpowers/specs/rowquill-m5-enterprise-auth-spec.md)
 

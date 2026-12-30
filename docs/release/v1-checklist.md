@@ -1,6 +1,6 @@
 # RowQuill v1 · Windows acceptance
 
-Target Windows 11 x64 and PostgreSQL 16, 17 and 18. The [product specification](../superpowers/specs/2026-12-26-rowquill-product-spec.md) defines release sign-off. The candidate version is 1.0.0.
+Target Windows 11 x64 and PostgreSQL 16, 17 and 18. The candidate version is 1.0.0.
 
 ## Build and verify
 
