@@ -27,11 +27,11 @@ test('previews two sources, joins from the keyboard and exports visible columns'
   await expect(grid).toHaveAttribute('aria-activedescendant', /-0-1$/);
   await panel.getByRole('button', { name: 'Visible columns' }).press('Enter');
   await panel.getByRole('checkbox', { name: 'Left · customer 1' }).press('Space');
-  await panel.getByRole('button', { name: 'Export CSV' }).press('Enter');
+  await panel.getByRole('button', { name: 'Export results' }).press('Enter');
   await page.keyboard.press('Escape');
   await expect(panel).toBeVisible();
-  await expect(panel.getByRole('dialog', { name: 'Export CSV' })).toHaveCount(0);
-  await panel.getByRole('button', { name: 'Export CSV' }).press('Enter');
+  await expect(panel.getByRole('dialog', { name: 'Export results' })).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Export results' }).press('Enter');
   await panel.getByRole('button', { name: 'Choose file…' }).press('Enter');
   await expect.poll(() => page.evaluate(() => {
     const fixture = (window as unknown as { __rowquillFixture: { exports: { columnIds: number[] }[] } }).__rowquillFixture;

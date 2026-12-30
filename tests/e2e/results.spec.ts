@@ -1,6 +1,57 @@
 import { expect, test } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
+test('copies the selection and exports visible results in the chosen format', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => {
+      Object.assign(window, { copiedResult: text });
+    } } });
+  });
+  await mountFixture(page);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ }).click();
+  const grid = page.getByRole('grid', { name: 'Query result grid' });
+  await expect(grid.getByRole('gridcell', { name: 'Sài Gòn' })).toBeVisible();
+  await grid.getByRole('gridcell', { name: 'Sài Gòn' }).click();
+  await page.locator('summary[aria-label="Copy as"]').click();
+  await page.getByRole('button', { name: 'JSON', exact: true }).click();
+  const clipboard = await page.evaluate(() => (window as unknown as { copiedResult: string }).copiedResult);
+  expect(JSON.parse(clipboard)).toEqual([{ customer: 'Sài Gòn' }]);
+  await page.getByRole('button', { name: 'Export results' }).click();
+  await page.getByRole('combobox', { name: 'Format' }).selectOption('insert');
+  const dialog = page.getByRole('dialog', { name: 'Export results' });
+  await dialog.getByRole('textbox', { name: 'Destination table' }).fill('order.lines');
+  await dialog.getByRole('textbox', { name: 'Destination schema' }).fill('sales');
+  await dialog.getByRole('button', { name: 'Choose file…' }).click();
+  await expect(page.getByText('2 rows exported')).toBeVisible();
+  const saved = await page.evaluate(() => (window as unknown as { __rowquillFixture: {
+    textExports: { format: string; text: string }[];
+  } }).__rowquillFixture.textExports[0]);
+  expect(saved.format).toBe('insert');
+  expect(saved.text).toContain('INSERT INTO "sales"."order.lines"');
+  expect(saved.text).toContain('Sài Gòn');
+
+  await page.locator('summary[aria-label="Copy as"]').click();
+  await page.getByRole('button', { name: 'SQL INSERT', exact: true }).click();
+  const copyDialog = page.getByRole('dialog', { name: 'Copy as SQL INSERT' });
+  await copyDialog.getByRole('textbox', { name: 'Destination table' }).fill('orders');
+  await copyDialog.getByRole('button', { name: 'Copy SQL' }).click();
+  await expect(copyDialog).toHaveCount(0);
+  const copiedSql = await page.evaluate(() => (window as unknown as { copiedResult: string }).copiedResult);
+  expect(copiedSql).toBe(`INSERT INTO "orders" ("customer") VALUES\n('Sài Gòn');\n`);
+
+  await page.getByRole('button', { name: 'Export results' }).click();
+  await dialog.getByRole('combobox', { name: 'Format' }).selectOption('markdown');
+  await dialog.getByRole('button', { name: 'Choose file…' }).click();
+  await expect(dialog).toHaveCount(0);
+  const markdown = await page.evaluate(() => (window as unknown as { __rowquillFixture: {
+    textExports: { format: string; text: string }[];
+  } }).__rowquillFixture.textExports.at(-1));
+  expect(markdown?.format).toBe('markdown');
+  expect(markdown?.text).toContain('| n | customer |\n| --- | --- |');
+  expect(markdown?.text).toContain('Sài Gòn');
+});
+
 test('large results stay virtualized and export exactly the visible rows and columns', async ({ page }) => {
   await mountFixture(page, { large: true });
   await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
@@ -19,8 +70,8 @@ test('large results stay virtualized and export exactly the visible rows and col
   // Filtering uses the currently visible columns. Clearing it returns the original snapshot.
   await page.getByRole('textbox', { name: 'Filter loaded rows' }).fill('9223372036854775807');
   await expect(page.getByText('1 shown · 10,000 loaded · Truncated')).toBeVisible();
-  await page.getByRole('button', { name: 'Export CSV' }).click();
-  await expect(page.getByRole('dialog', { name: 'Export CSV' })).toContainText('1 row shown · 11 columns');
+  await page.getByRole('button', { name: 'Export results' }).click();
+  await expect(page.getByRole('dialog', { name: 'Export results' })).toContainText('1 row shown · 11 columns');
   await page.getByRole('button', { name: 'Choose file…' }).click();
   await expect(page.getByText('1 row exported')).toBeVisible();
   const spec = await page.evaluate(() => (window as unknown as { __rowquillFixture: { exports: { rowIds: number[]; columnIds: number[] }[] } }).__rowquillFixture.exports[0]);

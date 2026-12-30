@@ -11,7 +11,7 @@
     "allow-save-sql-file", "allow-open-ca-file", "allow-open-session", "allow-close-session",
     "allow-start-query", "allow-production-query-risks", "allow-ack-rows", "allow-cancel-query",
     "allow-list-children", "allow-search-objects", "allow-preview-object",
-    "allow-export-result-csv", "allow-release-result", "allow-save-workspace", "allow-restore-workspace",
+    "allow-export-result-csv", "allow-export-result-text", "allow-release-result", "allow-save-workspace", "allow-restore-workspace",
     "allow-choose-ssh-file", "allow-choose-sqlite-file", "allow-session-alive", "allow-transaction-status", "allow-transaction-action",
     "allow-explain-query", "allow-catalog-revision", "allow-complete-sql", "allow-format-sql",
     "allow-inspect-sql", "allow-rename-sql-symbol",

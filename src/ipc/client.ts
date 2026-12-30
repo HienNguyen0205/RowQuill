@@ -82,6 +82,8 @@ export const explainQuery = (sessionId: SessionId, sql: string, mode: ExplainMod
   invoke<ExplainPlan>('explain_query', { request: { sessionId, sql, mode, analyzeConfirmed, dangerConfirmed } });
 export const releaseResult = (tabId: string) => invoke<void>('release_result', { tabId });
 export const exportResult = (spec: ExportSpec) => invoke<ExportReport | null>('export_result_csv', { spec });
+export const exportResultText = (format: 'insert' | 'json' | 'markdown', text: string) =>
+  invoke<boolean>('export_result_text', { format, text });
 export const restoreWorkspace = () => invoke<WorkspaceSnapshot | null>('restore_workspace');
 export const productivitySettings = () => invoke<ProductivitySettings>('productivity_settings');
 export const saveProductivitySettings = (settings: ProductivitySettings) => invoke<void>('save_productivity_settings', { settings });

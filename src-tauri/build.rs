@@ -61,6 +61,7 @@ fn main() {
             "browse_table",
             "apply_table_edits",
             "export_result_csv",
+            "export_result_text",
             "release_result",
             "save_workspace",
             "restore_workspace",

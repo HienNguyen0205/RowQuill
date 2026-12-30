@@ -27,4 +27,14 @@ test('opens table data and reviews a staged cell edit using the keyboard', async
   await expect(page.getByRole('status').filter({ hasText: 'Saved 1 change' })).toBeVisible();
   await expect(saved).not.toHaveAttribute('data-edit', 'saved');
   await expect(page.getByRole('status').filter({ hasText: 'Saved 1 change' })).toBeVisible();
+  await page.getByRole('button', { name: 'Export results' }).click();
+  const exportDialog = page.getByRole('dialog', { name: 'Export results' });
+  await expect(exportDialog.getByRole('combobox', { name: 'Format' })).toHaveValue('json');
+  await exportDialog.getByRole('button', { name: 'Choose file…' }).click();
+  await expect(exportDialog).toHaveCount(0);
+  const exported = await page.evaluate(() => (window as unknown as { __rowquillFixture: {
+    textExports: { format: string; text: string }[];
+  } }).__rowquillFixture.textExports[0]);
+  expect(exported.format).toBe('json');
+  expect(JSON.parse(exported.text)).toContainEqual(expect.objectContaining({ customer: 'Hà Nội' }));
 });

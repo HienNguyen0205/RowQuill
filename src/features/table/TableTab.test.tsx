@@ -4,7 +4,7 @@ import * as ipc from '../../ipc/client';
 import type { TablePage } from '../../ipc/contracts';
 import { TableTab } from './TableTab';
 
-vi.mock('../../ipc/client', () => ({ browseTable: vi.fn(), applyTableEdits: vi.fn() }));
+vi.mock('../../ipc/client', () => ({ desktopAvailable: true, browseTable: vi.fn(), applyTableEdits: vi.fn() }));
 afterEach(() => vi.restoreAllMocks());
 
 test('keeps both pending row changes visible after an edit conflict', async () => {

@@ -593,10 +593,10 @@ export function App() {
         } : undefined} /></Suspense>}
       results={<ResultsPreview key={`${tab.id}:${tab.resultId ?? ''}`} result={tab.result} entrances={rowEntrances.current}
         welcome={profilesLoaded && !profiles.length ? <Welcome onPick={engine => setForm({ profile: null, engine })} /> : undefined}
-        runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
+        runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} engine={engine} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
       dataActive={!!tab.table} dataTabs={tabs.filter(item => item.table).map(item => <div key={`${item.id}:${tableRevisions[item.connectionId] ?? 0}`} className="data-tab-panel" tabIndex={-1} hidden={item.id !== tab.id} onFocus={event => {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
-      }}><TableTab object={item.table!} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} locked={profiles.find(value => value.id === item.connectionId)?.gridReadOnly}
+      }}><TableTab object={item.table!} engine={engineOf(profiles.find(value => value.id === item.connectionId))} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} locked={profiles.find(value => value.id === item.connectionId)?.gridReadOnly}
         onDirty={dirty => markTableDirty(item.id, dirty)} onApplying={pending => { if (pending) tableWrites.current.add(item.id); else tableWrites.current.delete(item.id); }} /></div>)}
       status={<><span>{tab.status === 'disconnected' && !tab.closedByCancel
         ? <CircleAlert className="session-warning" size={14} aria-hidden="true" />

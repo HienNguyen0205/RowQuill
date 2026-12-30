@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight, Filter, Plus, RefreshCw, Shield, Table2 } fr
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useMessage } from '../../app/strings';
 import * as ipc from '../../ipc/client';
-import { errorMessage, type EditOperation, type EditReport, type EditValues, type ObjectRef, type TableBrowseRequest, type TableColumn, type TablePage } from '../../ipc/contracts';
+import { errorMessage, type EditOperation, type EditReport, type EditValues, type Engine, type ObjectRef, type TableBrowseRequest, type TableColumn, type TablePage } from '../../ipc/contracts';
 import { ResultGrid } from '../results/ResultGrid';
 import type { Density, SortOrder } from '../results/gridModel';
 import { EditDiff, TableDialog, type PendingEdit } from './EditDiff';
@@ -51,9 +51,9 @@ function NewRow({ columns, onClose, onSave }: { columns: TableColumn[]; onClose:
   </TableDialog>;
 }
 
-export function TableTab({ object, density, onDensity, onDirty, locked, onApplying }: {
+export function TableTab({ object, density, onDensity, onDirty, locked, onApplying, engine = 'postgres' }: {
   object: ObjectRef; density: Density; onDensity: (density: Density) => void; onDirty: (dirty: boolean) => void;
-  locked?: boolean; onApplying?: (busy: boolean) => void;
+  locked?: boolean; onApplying?: (busy: boolean) => void; engine?: Engine;
 }) {
   const t = useMessage();
   const id = useId();
@@ -233,6 +233,7 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
     <div role="status" className={savedCount ? 'table-banner' : 'sr-only'}>{savedCount > 0 && t(savedCount === 1 ? 'Saved 1 change' : 'Saved {count} changes').replace('{count}', String(savedCount))}</div>
     {loading && <p className="table-banner" role="status">{t('Loading table page…')}</p>}
     {page && <ResultGrid key={`${revision}:${request.cursor}:${selectedSort?.column}:${selectedSort?.descending}:${JSON.stringify(request.filters)}`} rows={display.rows} columns={columns.map(column => column.name)} truncated={false} running={loading} density={density} onDensity={onDensity}
+      insertDefaults={{ engine, schema: object.schema ?? undefined, table: object.name }}
       table={{ id, marks: display.marks, onSort: updateSort, onEdit: editCell, onDelete: stageDelete,
         sort: selectedSort ? { column: columns.findIndex(column => column.name === selectedSort.column), ascending: !selectedSort.descending } : undefined }} />}
     <footer className="table-paging"><span aria-live="polite">Page {Math.floor((request.cursor ?? 0) / request.pageSize) + 1}{changes.length > 0 && ' · Review or discard changes before navigating'}</span>

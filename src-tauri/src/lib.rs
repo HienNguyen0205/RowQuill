@@ -175,6 +175,7 @@ pub fn run() {
             ipc::browse_table,
             ipc::apply_table_edits,
             ipc::export_result_csv,
+            ipc::export_result_text,
             ipc::release_result,
             ipc::save_workspace,
             ipc::restore_workspace,

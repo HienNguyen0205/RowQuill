@@ -1,6 +1,6 @@
 import { Braces, CircleAlert, CircleCheck, Grid2X2, LoaderCircle, MessageSquareText, Terminal, Workflow } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { errorMessage, type ExplainPlan } from '../../ipc/contracts';
+import { errorMessage, type Engine, type ExplainPlan } from '../../ipc/contracts';
 import { useMessage } from '../../app/strings';
 import { ExplainPanel } from '../explain/ExplainPanel';
 import type { ResultState } from './results';
@@ -8,7 +8,7 @@ import type { ResultState } from './results';
 import { ResultGrid } from './ResultGrid';
 import type { Density } from './gridModel';
 
-export function ResultsPreview({ result, source, runId, plan, runShortcut, entrances, welcome, density = 'normal', onDensity = () => {} }: { result: ResultState; source?: string; runId?: string; plan?: ExplainPlan; runShortcut?: string; entrances?: Map<string, number>; welcome?: ReactNode; density?: Density; onDensity?: (density: Density) => void }) {
+export function ResultsPreview({ result, source, runId, plan, runShortcut, entrances, welcome, engine, density = 'normal', onDensity = () => {} }: { result: ResultState; source?: string; runId?: string; plan?: ExplainPlan; runShortcut?: string; entrances?: Map<string, number>; welcome?: ReactNode; engine?: Engine; density?: Density; onDensity?: (density: Density) => void }) {
   const t = useMessage();
   const [view, setView] = useState<'rows' | 'messages' | 'plan'>(plan ? 'plan' : 'rows');
   const [index, setIndex] = useState(0);
@@ -42,7 +42,7 @@ export function ResultsPreview({ result, source, runId, plan, runShortcut, entra
       {result.error && <p className="notice-error">{errorMessage(result.error)}</p>}
       {result.messages.map((message, index) => <p key={index}>{message}</p>)}
       {!messagesAvailable && <p>{t('No database messages.')}</p>}
-    </div> : current.columns.length > 0 ? <ResultGrid key={index} entrances={entrances} rows={current.rows} columns={current.columns} runId={runId} resultIndex={index} firstBatchSentAt={current.firstBatchSentAt} truncated={!!result.truncated} running={working} density={density} onDensity={onDensity} /> : result.status === 'idle' && welcome ? welcome : <div className="results-empty" role="status">
+    </div> : current.columns.length > 0 ? <ResultGrid key={index} entrances={entrances} rows={current.rows} columns={current.columns} runId={runId} resultIndex={index} firstBatchSentAt={current.firstBatchSentAt} truncated={!!result.truncated} running={working} density={density} onDensity={onDensity} insertDefaults={{ engine }} /> : result.status === 'idle' && welcome ? welcome : <div className="results-empty" role="status">
       {working ? <><span className="section-icon"><LoaderCircle size={22} className="spin" /></span><strong>{t(result.status === 'cancelling' ? 'Cancelling query' : 'Running query')}</strong><span>{t('Waiting for the database')}</span></> :
         result.status === 'succeeded' || current.affectedRows !== undefined ? <><span className="section-icon"><CircleCheck size={22} /></span><strong>{t('Statement completed')}</strong><span>{current.affectedRows ?? '0'} {t('affected rows')}</span></> :
           result.status === 'failed' || result.status === 'disconnected' || result.status === 'cancelled' ? <><span className="section-icon"><Terminal size={21} /></span><strong>{t(result.status === 'cancelled' && !result.error ? 'Query cancelled' : result.status === 'disconnected' ? 'Session disconnected' : 'Query failed')}</strong><span>{t('SQL is still available in the editor.')}</span></> :

@@ -55,7 +55,9 @@ Use **Read only** in the console toolbar to restrict that tab to read queries wh
 | `Ctrl+O` / `Ctrl+S` | Open or save a SQL file |
 | `Ctrl+B` | Show or hide connections |
 
-Press `Enter` on a table to browse it with filters, sorting and paging. In PostgreSQL, `F2` stages a cell edit, `Delete` stages a row removal, and **Review changes** applies the batch in one transaction. MySQL and SQLite table grids are read-only. Use their SQL consoles to update data when the connection permits writes. **Open data preview** in the explorer context menu opens the read-only SQL preview with CSV export.
+Press `Enter` on a table to browse it with filters, sorting and paging. In PostgreSQL, `F2` stages a cell edit, `Delete` stages a row removal, and **Review changes** applies the batch in one transaction. MySQL and SQLite table grids are read-only. Use their SQL consoles to update data when the connection permits writes. **Open data preview** in the explorer context menu opens the read-only SQL preview.
+
+Use **Copy as** to copy selected cells as SQL INSERT, JSON, or a Markdown table. **Export results** saves the currently shown rows and columns, including the current page in a table tab. Query results also offer CSV. For SQL INSERT, choose a dialect and enter the destination table. JSON and SQL exports preserve the grid's non-NULL values as text.
 
 Use PostgreSQL **SQL tools** for scripts and execution plans. **Explain analyze** requires confirmation before PostgreSQL runs the statement. The command palette also finds recent SQL and saved snippets. **Keyboard shortcuts** edits the keymap, and **Toggle side-by-side SQL tab** opens a comparison pane. Activate the companion tab to edit or run its SQL.
 

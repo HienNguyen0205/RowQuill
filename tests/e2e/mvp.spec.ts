@@ -21,7 +21,7 @@ test('connect_browse_run_export_restore', async ({ page }) => {
   await page.getByRole('button', { name: 'Open data preview' }).press('Enter');
   await expect(page.getByRole('tab', { name: 'orders' })).toBeVisible();
   await expect(page.getByRole('gridcell', { name: 'Sài Gòn' })).toBeVisible();
-  await page.getByRole('button', { name: 'Export CSV' }).press('Enter');
+  await page.getByRole('button', { name: 'Export results' }).press('Enter');
   await page.getByRole('button', { name: 'Choose file…' }).press('Enter');
   await expect(page.getByText('2 rows exported')).toBeVisible();
   await page.keyboard.press('ControlOrMeta+p');

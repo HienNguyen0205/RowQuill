@@ -2,7 +2,7 @@
 .grid-tools { display: flex; align-items: center; gap: 7px; padding: 5px 9px; border-bottom: 1px solid var(--line); background: var(--panel-low); }
 .grid-filter { display: flex; align-items: center; gap: 6px; min-width: 100px; width: 230px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--editor); color: var(--muted); }
 .grid-filter input { width: 100%; min-width: 0; border: 0; background: transparent; }
-.grid-tools select, .export-fields input:not([type='checkbox']) { background: var(--editor); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; }
+.grid-tools select, .export-fields select, .export-fields input:not([type='checkbox']) { background: var(--editor); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; }
 .grid-actions { margin-inline-start: auto; display: flex; align-items: center; gap: 6px; }
 .grid-column-tools { position: relative; }
 .grid-columns { position: absolute; z-index: 5; top: 100%; inset-inline-start: 0; display: grid; min-width: 150px; max-width: 280px; max-height: 210px; overflow: auto; padding: 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); box-shadow: var(--modal-shadow); }
@@ -36,6 +36,8 @@
 .cell-inspector:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .cell-inspector pre { flex: 1; overflow: auto; margin: 0; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px var(--mono); }
 .export-fields { display: grid; gap: 10px; padding: 14px 18px; }
+.export-fields fieldset { display: grid; gap: 10px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.export-fields label:has(select), .export-fields label:has(input:not([type='checkbox'])) { display: grid; gap: 4px; }
 .export-fields p { margin-block: 0; }
 @media (max-width: 1120px) { .cell-inspector { position: absolute; z-index: 4; inset-block: 0; inset-inline-end: 0; width: min(310px, 65%); box-shadow: var(--modal-shadow); } }
 .row-ink { position: absolute; inset: auto 0 0; height: 2px; pointer-events: none;

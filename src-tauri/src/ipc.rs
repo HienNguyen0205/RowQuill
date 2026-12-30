@@ -525,12 +525,53 @@ pub(crate) async fn save_sql_file(
     if text.len() > 8 * 1024 * 1024 {
         return Err(file_error("SQL files must be at most 8 MiB."));
     }
+    let name = filename(std::path::Path::new(&name));
+    save_text_file(app, "Save SQL file", &name, "SQL files", "sql", text).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ResultTextFormat {
+    Insert,
+    Json,
+    Markdown,
+}
+
+#[tauri::command]
+pub(crate) async fn export_result_text(
+    app: AppHandle,
+    format: ResultTextFormat,
+    text: String,
+) -> Result<bool, AppError> {
+    if text.len() > 128 * 1024 * 1024 {
+        return Err(file_error(
+            "This export is larger than 128 MiB. Filter the rows and try again.",
+        ));
+    }
+    let (name, label, extension) = match format {
+        ResultTextFormat::Insert => ("query-results.sql", "SQL files", "sql"),
+        ResultTextFormat::Json => ("query-results.json", "JSON files", "json"),
+        ResultTextFormat::Markdown => ("query-results.md", "Markdown files", "md"),
+    };
+    save_text_file(app, "Export results", name, label, extension, text)
+        .await
+        .map(|saved| saved.is_some())
+}
+
+async fn save_text_file(
+    app: AppHandle,
+    title: &str,
+    name: &str,
+    label: &str,
+    extension: &str,
+    text: String,
+) -> Result<Option<SavedSqlFile>, AppError> {
     let (send, receive) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .set_title("Save SQL file")
-        .set_file_name(filename(std::path::Path::new(&name)))
-        .add_filter("SQL files", &["sql"])
+        .set_title(title)
+        .set_file_name(name)
+        .add_filter(label, &[extension])
         .save_file(move |chosen| {
             let _ = send.send(chosen);
         });
@@ -545,7 +586,7 @@ pub(crate) async fn save_sql_file(
         .map_err(|_| file_error("Choose a local file."))?;
     let name = filename(&path);
     let display_path = path.to_string_lossy().into_owned();
-    tokio::task::spawn_blocking(move || write_sql_file(&path, &text))
+    tokio::task::spawn_blocking(move || write_text_file(&path, &text))
         .await
         .map_err(|_| file_error("RowQuill could not save the selected file."))?
         .map_err(|_| file_error("RowQuill could not save the selected file."))?;
@@ -555,7 +596,7 @@ pub(crate) async fn save_sql_file(
     }))
 }
 
-fn write_sql_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+fn write_text_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let directory = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;

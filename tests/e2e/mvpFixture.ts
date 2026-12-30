@@ -24,6 +24,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const events = new Map<string, number>();
     const pending = new Map<string, () => void>();
     const exports: unknown[] = [];
+    const textExports: unknown[] = [];
     let cancelExport: (() => void) | undefined;
     const history: unknown[] = [];
     let releaseRemoval: (() => void) | undefined;
@@ -61,7 +62,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
     let gitFileText = 'SELECT 30;';
-    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, exports, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
+    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, exports, textExports, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
       disconnectSession: () => { sessionAlive = false; }, releaseProfiles: () => releaseProfiles?.(),
       releaseSettings: (settings: unknown) => {
         localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(settings));
@@ -349,6 +350,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'list_history': return { items: history, nextCursor: null };
           case 'clear_history': history.splice(0); return;
           case 'export_result_csv': exports.push(args.spec); return { rows: (args.spec as { rowIds: number[] }).rowIds.length };
+          case 'export_result_text': textExports.push(args); return true;
           default: throw new Error(`Unexpected fixture command ${command}`);
         }
       },
