@@ -1,5 +1,5 @@
 import { Braces, ChevronRight, Columns3, Copy, Database, Eye, Folder, ListOrdered, LoaderCircle, MoreHorizontal, Plus, RefreshCw, Search, Table2 } from 'lucide-react';
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useMessage } from '../../app/strings';
 import { debuggerShortcut, ignoreShortcut, keyboardShortcut, shortcutLabel } from '../../app/actions';
 import * as ipc from '../../ipc/client';
@@ -33,7 +33,7 @@ const expands = (object: ObjectRef) => object.kind === 'database' || object.kind
 const groupName = (profile: ConnectionProfile) => profile.group || 'Saved connections';
 const canDebug = (row: VisibleNode) => row.object.kind === 'function' && engineOf(row.profile) === 'postgres';
 
-export function Explorer(props: Props) {
+export const Explorer = memo(function Explorer(props: Props) {
   const t = useMessage();
   const [nodes, setNodes] = useState<Record<string, NodeState>>({});
   const [current, setCurrent] = useState('');
@@ -228,7 +228,7 @@ export function Explorer(props: Props) {
       props.onCloseSearch();
     }} />}
   </>;
-}
+});
 
 function ObjectFinder({ profiles, activeId, initialSearch, onClose, onPick }: { profiles: ConnectionProfile[]; activeId?: string; initialSearch?: string; onClose: () => void; onPick: (object: ObjectRef) => void }) {
   const t = useMessage();

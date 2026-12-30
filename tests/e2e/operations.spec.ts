@@ -48,3 +48,31 @@ test('filters server lock waits and jumps to the blocker', async ({ page }) => {
   await expect(panel.getByRole('button', { name: 'Inspect session 42' })).toHaveCount(0);
   await expect(panel.getByRole('button', { name: 'Refresh activity' })).toBeEnabled();
 });
+
+test('opening a Git file refreshes a clean tab and keeps edits', async ({ page }) => {
+  await mountFixture(page);
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  const region = page.getByRole('region', { name: 'SQL editor' });
+  const git = page.getByRole('dialog', { name: 'Git workspace' });
+  const setText = (text: string) => page.evaluate(value =>
+    (window as unknown as { __rowquillFixture: { setGitFile(text: string): void } }).__rowquillFixture.setGitFile(value), text);
+  const open = async () => {
+    await page.keyboard.press('ControlOrMeta+Alt+g');
+    await git.getByRole('button', { name: 'Open in editor' }).press('Enter');
+  };
+  await expect(editor).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+Alt+g');
+  await git.getByRole('button', { name: 'Choose repository folder' }).press('Enter');
+  await git.getByRole('button', { name: 'Open in editor' }).press('Enter');
+  await expect(region).toContainText('SELECT 30;');
+  await setText('SELECT 40;');
+  await open();
+  await expect(region).toContainText('SELECT 40;');
+  await expect(page.getByRole('tab', { name: /orders\.sql/ }).locator('[aria-label="Unsaved changes"]')).toHaveCount(0);
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('SELECT 41;');
+  await setText('SELECT 50;');
+  await open();
+  await expect(region).toContainText('SELECT 41;');
+  await expect(page.getByText('This file differs from the version on disk. Your unsaved edits were kept.')).toBeVisible();
+});

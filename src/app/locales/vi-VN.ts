@@ -18,6 +18,11 @@ export const viStrings = {
 } as const;
 
 export const viMessages: Record<string, string> = {
+  'RowQuill hit an internal error during this query and closed the session. Verify the database before repeating a write.': 'RowQuill gặp lỗi nội bộ khi chạy truy vấn và đã đóng phiên. Kiểm tra cơ sở dữ liệu trước khi chạy lại lệnh ghi.',
+  'RowQuill hit an internal error while debugging. Reopen the debugger.': 'RowQuill gặp lỗi nội bộ trong khi gỡ lỗi. Hãy mở lại debugger.',
+  'RowQuill could not read your saved snippets and shortcuts. Changes in this session will not be saved.': 'RowQuill không đọc được đoạn SQL mẫu và phím tắt đã lưu. Thay đổi trong phiên này sẽ không được lưu.',
+  'RowQuill could not restore the saved workspace, so these tabs will not be saved. Close and lose unsaved SQL?': 'RowQuill không khôi phục được workspace nên không thể lưu các tab này. Đóng và bỏ SQL chưa lưu?',
+  'This file differs from the version on disk. Your unsaved edits were kept.': 'Tệp trên đĩa đã thay đổi. Các chỉnh sửa chưa lưu của bạn vẫn được giữ.',
   'Query history': 'Lịch sử truy vấn',
   'Open a previous statement in a new draft.': 'Mở câu lệnh cũ trong bản nháp mới.',
   'Close history': 'Đóng lịch sử',
@@ -256,11 +261,17 @@ export const viMessages: Record<string, string> = {
 
 // Messages that carry a number.
 export const viPatterns: [RegExp, string][] = [
+  [/^Input row (\d+): Expected an even number of hexadecimal digits after 0x\. The import was rolled back\.$/, 'Dòng nguồn $1: Cần số chữ số hệ thập lục phân chẵn sau tiền tố 0x. Đã hoàn tác quá trình nhập.'],
   [/^The query exceeded its (\d+)-second time limit\.$/, 'Truy vấn đã vượt giới hạn $1 giây.'],
   [/^The execution plan exceeded its (\d+)-second time limit\. The session was closed\.$/, 'Kế hoạch thực thi đã vượt giới hạn $1 giây. Phiên đã đóng.'],
 ];
 
 export const viErrors: Record<string, string> = {
+  result_encoding: "Kết quả chứa văn bản không phải UTF-8. Chạy SET client_encoding = 'UTF8' rồi thử lại.",
+  copy_stream: 'Máy chủ yêu cầu luồng dữ liệu COPY mà trình chạy SQL không hỗ trợ. Phiên đã đóng.',
+  import_value: 'Cần số chữ số hệ thập lục phân chẵn sau tiền tố 0x.',
+  mysql_parameters: 'SQL có tham số giữ chỗ như ? hoặc :name. Thay chúng bằng giá trị trước khi chạy.',
+  compound_statement: 'Chọn toàn bộ định nghĩa routine để chạy. RowQuill không xác định được điểm kết thúc câu lệnh.',
   debug_extension: 'Cần nạp plugin_debugger và cài pldbgapi phiên bản 1.1 hoặc 1.2 trên PostgreSQL.',
   debug_permission: 'Role hiện tại thiếu quyền gỡ lỗi hoặc thực thi thủ tục.',
   debug_routine: 'Chọn một hàm hoặc thủ tục PL/pgSQL có thể truy cập.',

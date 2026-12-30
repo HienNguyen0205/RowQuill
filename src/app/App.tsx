@@ -24,7 +24,7 @@ import { TableTab } from '../features/table/TableTab';
 import { TableDialog } from '../features/table/EditDiff';
 import { emptyResult } from '../features/results/results';
 import * as ipc from '../ipc/client';
-import { errorMessage, type Bookmark, type ConnectionProfile, type CredentialStorage, type Engine, type ExplainMode, type GitSelection, type HistoryItem, type ObjectRef, type ProductivitySettings, type SqlDiagnostic, type SqlEdit, type SqlFile, type StatementSpan, type TextSelection, type WorkspaceSnapshot } from '../ipc/contracts';
+import { errorMessage, type Bookmark, type ConnectionProfile, type CredentialStorage, type Engine, type ExplainMode, type GitSelection, type HistoryItem, type ObjectRef, type SqlDiagnostic, type SqlEdit, type SqlFile, type StatementSpan, type TextSelection, type WorkspaceSnapshot } from '../ipc/contracts';
 import { ActionRegistry, isMac, shortcutLabel } from './actions';
 import { HelpPanel } from './HelpPanel';
 import { KeymapSettings } from './KeymapSettings';
@@ -35,12 +35,13 @@ import { inkState } from './InkLine';
 import { TabInk } from './TabInk';
 import { LocaleContext, localizeMessage, localizedStrings, type Locale } from './strings';
 import { useConsoleSessions } from './useConsoleSessions';
-import { defaultLayout, draftOf, normalizeLayout, sameWorkspace, workspaceWriter, type ConsoleTab } from './workspaceModel';
+import { defaultLayout, normalizeLayout, type ConsoleTab } from './workspaceModel';
+import { useStableHandlers } from './useStableHandlers';
+import { useWorkspacePersistence } from './useWorkspacePersistence';
 
 const SqlEditor = lazy(() => import('../features/editor/SqlEditor'));
 const example = 'SELECT 1 AS ready;';
 const origin: TextSelection = { anchorUtf16: 0, focusUtf16: 0 };
-const emptySettings: ProductivitySettings = { snippets: [], bookmarks: [], keymap: {} };
 
 function newTab(title: string, connectionId = '', text = ''): ConsoleTab {
   const imported = importSqlText(text);
@@ -61,7 +62,6 @@ export function App() {
   const [searchSeed, setSearchSeed] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [catalogEpoch, setCatalogEpoch] = useState(0);
-  const [ready, setReady] = useState(!ipc.desktopAvailable);
   const [notice, setNotice] = useState('');
   const [dirtyTables, setDirtyTables] = useState<string[]>([]);
   const [tableRevisions, setTableRevisions] = useState<Record<string, number>>({});
@@ -77,7 +77,6 @@ export function App() {
   const [ide, setIde] = useState<IdeRequest>();
   const [inspected, setInspected] = useState<{ request: IdeRequest; issues: SqlDiagnostic[] }>();
   const dataToolBusy = useRef(false);
-  const [settings, setSettings] = useState(emptySettings);
   const [keymapOpen, setKeymapOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [snippetsOpen, setSnippetsOpen] = useState(false);
@@ -85,14 +84,8 @@ export function App() {
   const [paletteHistory, setPaletteHistory] = useState<HistoryItem[]>([]);
   const [highlight, setHighlight] = useState<{ tabId: string; span: StatementSpan }>();
   const tabCounter = useRef(1);
-  const latestSnapshot = useRef<WorkspaceSnapshot | undefined>(undefined);
-  const workspaceTimer = useRef<number | undefined>(undefined);
-  const canPersist = useRef(true);
   const tableEdits = useRef(new Set<string>());
   const tableWrites = useRef(new Set<string>());
-  const writeWorkspace = useRef(workspaceWriter(ipc.saveWorkspace));
-  const currentSettings = useRef(emptySettings);
-  const writeSettings = useRef(workspaceWriter(ipc.saveProductivitySettings));
   const openTabs = useRef(tabs);
   openTabs.current = tabs;
   useEffect(() => {
@@ -103,6 +96,31 @@ export function App() {
   }, [tabs]);
 
   const tab = tabs.find(item => item.id === activeId) ?? tabs[0];
+  const persistence = useWorkspacePersistence({ activeId: tab.id, tabs, layout, restore, notify: setNotice });
+  const { ready, settingsReady, settings, updateSettings } = persistence;
+  const explorerHandlers = useStableHandlers({
+    onCloseSearch: () => setSearchOpen(false),
+    onOpenSearch: () => { setSearchSeed(''); setSearchOpen(true); },
+    onAdd: () => setForm({ profile: null }),
+    onActivate: assignConnection,
+    onEdit: (item: ConnectionProfile) => setForm({ profile: item }),
+    onRemove: (item: ConnectionProfile) => { if (window.confirm(t(removeConfirmation))) void removeConnection(item.id).catch(error => setNotice(errorMessage(error))); },
+    onPreview: (object: ObjectRef) => void openPreview(object),
+    onBrowse: openTable,
+    onDetails: setDetails,
+    onDraft: openObjectDraft,
+    onDebug: openDebugger,
+    onSchemaTools: (mode: SchemaMode, initial: ObjectRef) => setSchemaTools({ mode, initial }),
+    onDataTools: (mode: DataMode, object: ObjectRef) => setDataTools({ mode, object }),
+  });
+  const { onDebug, ...explorerActions } = explorerHandlers;
+
+  function restore(snapshot: WorkspaceSnapshot) {
+    setTabs(snapshot.tabs.map(draft => ({ ...draft, restored: true, result: emptyResult })));
+    setActiveId(snapshot.activeId);
+    setLayout(normalizeLayout(snapshot.layout));
+    tabCounter.current = Math.max(1, ...snapshot.tabs.map(item => Number(/^Console (\d+)$/.exec(item.title)?.[1] ?? 0)));
+  }
   const profile = profiles.find(item => item.id === tab.connectionId);
   const engine = engineOf(profile);
   const postgresTools = engine === 'postgres';
@@ -121,25 +139,17 @@ export function App() {
     if (!ipc.desktopAvailable) return;
     let active = true;
     void ipc.appInfo().then(info => { if (active) setCredentialStorage(info.credentialStorage); }).catch(() => {});
-    void ipc.restoreWorkspace().then(snapshot => {
-      if (!active) return;
-      if (snapshot?.tabs.length) {
-        setTabs(snapshot.tabs.map(draft => ({ ...draft, restored: true, result: emptyResult })));
-        setActiveId(snapshot.activeId);
-        setLayout(normalizeLayout(snapshot.layout));
-        tabCounter.current = Math.max(1, ...snapshot.tabs.map(item => Number(/^Console (\d+)$/.exec(item.title)?.[1] ?? 0)));
-        latestSnapshot.current = snapshot;
-      }
-    }).catch(error => { if (active) { canPersist.current = false; setNotice(errorMessage(error)); } })
-      .finally(() => { if (active) setReady(true); });
     const listener = ipc.onWindowClose(async event => {
       if (tableWrites.current.size) { event.preventDefault(); setNotice('Wait for the table transaction to finish.'); return; }
       // This effect runs once, so the locale comes from the settings ref rather than the captured t().
       const stopDataTool = dataToolBusy.current;
-      if (stopDataTool && !window.confirm(localizeMessage('A data tool is still running. Stop it and close RowQuill?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
-      if (openTabs.current.some(item => consoles.holdsWork(item) || consoles.isToolRunning(item.id)) && !window.confirm(localizeMessage('Some consoles have a running query or an open transaction. Close RowQuill and lose uncommitted work?', currentSettings.current.locale ?? 'en-US'))) { event.preventDefault(); return; }
+      if (stopDataTool && !window.confirm(localizeMessage('A data tool is still running. Stop it and close RowQuill?', persistence.locale()))) { event.preventDefault(); return; }
+      if (openTabs.current.some(item => consoles.holdsWork(item) || consoles.isToolRunning(item.id)) && !window.confirm(localizeMessage('Some consoles have a running query or an open transaction. Close RowQuill and lose uncommitted work?', persistence.locale()))) { event.preventDefault(); return; }
       if (tableEdits.current.size && !window.confirm('Close RowQuill and discard unapplied table changes?')) { event.preventDefault(); return; }
-      window.clearTimeout(workspaceTimer.current);
+      if (persistence.losesSql() && !window.confirm(localizeMessage('RowQuill could not restore the saved workspace, so these tabs will not be saved. Close and lose unsaved SQL?', persistence.locale()))) {
+        event.preventDefault();
+        return;
+      }
       try {
         // Only after every prompt is accepted, so declining a later one keeps the export running.
         if (stopDataTool) await ipc.cancelTableExport();
@@ -147,34 +157,15 @@ export function App() {
           try { await ipc.closePlpgsqlDebugger(debuggerWorkspace.current); }
           finally { setDebuggerPanel(undefined); }
         }
-        if (canPersist.current && latestSnapshot.current) await writeWorkspace.current(latestSnapshot.current);
-        if (currentSettings.current !== emptySettings) await writeSettings.current(currentSettings.current);
+        await persistence.flush();
         // Last, so a failed save keeps the queries running.
         await consoles.stopAll();
       }
       catch (error) { event.preventDefault(); setNotice(errorMessage(error)); }
     });
     void listener.catch(error => { if (active) setNotice(errorMessage(error)); });
-    return () => { active = false; window.clearTimeout(workspaceTimer.current); void listener.then(unlisten => unlisten()).catch(() => {}); };
+    return () => { active = false; void listener.then(unlisten => unlisten()).catch(() => {}); };
   }, []);
-
-  useEffect(() => {
-    if (!ipc.desktopAvailable) return;
-    let active = true;
-    void ipc.productivitySettings().then(saved => {
-      if (active && currentSettings.current === emptySettings) { currentSettings.current = saved; setSettings(saved); }
-    }).catch(error => { if (active && !(error instanceof TypeError)) setNotice(errorMessage(error)); });
-    return () => { active = false; };
-  }, []);
-
-  useLayoutEffect(() => {
-    if (!ready || !canPersist.current || !ipc.desktopAvailable) return;
-    const snapshot = { activeId: tab.id, tabs: tabs.map(draftOf), layout };
-    if (sameWorkspace(latestSnapshot.current, snapshot)) return;
-    latestSnapshot.current = snapshot;
-    window.clearTimeout(workspaceTimer.current);
-    workspaceTimer.current = window.setTimeout(() => void writeWorkspace.current(snapshot).catch(error => setNotice(errorMessage(error))), 350);
-  }, [ready, tab.id, tabs, layout]);
 
   useLayoutEffect(() => { consoles.acknowledge(tabs); }, [tabs]);
 
@@ -197,13 +188,6 @@ export function App() {
 
   function changeTab(id: string, update: (current: ConsoleTab) => ConsoleTab) {
     setTabs(list => list.map(current => current.id === id ? update(current) : current));
-  }
-
-  function updateSettings(update: (previous: ProductivitySettings) => ProductivitySettings) {
-    const next = update(currentSettings.current);
-    currentSettings.current = next;
-    setSettings(next);
-    if (ipc.desktopAvailable) void writeSettings.current(next).catch(error => setNotice(errorMessage(error)));
   }
 
   function createConsole(connectionId = tab.connectionId, name?: string, text?: string, path?: string) {
@@ -372,8 +356,19 @@ export function App() {
       ? path?.replaceAll('\\', '/').replace(/^\/\/\?\//, '').toLowerCase() : path;
     const existing = tabs.find(item => !item.preview && !item.table && comparable(item.path) === comparable(file.path));
     setOperations(undefined);
-    if (existing) setActiveId(existing.id);
-    else createConsole(tab.connectionId, file.name, file.text, file.path);
+    if (existing) {
+      const imported = importSqlText(file.text);
+      if (existing.text === existing.savedText) {
+        const clamp = (offset: number) => Math.min(offset, imported.text.length);
+        changeTab(existing.id, item => ({ ...item, ...imported, savedText: imported.text,
+          issue: imported.text === item.text ? item.issue : undefined,
+          selection: { anchorUtf16: clamp(item.selection.anchorUtf16), focusUtf16: clamp(item.selection.focusUtf16) },
+        }));
+      } else if (existing.text !== imported.text) {
+        setNotice(t('This file differs from the version on disk. Your unsaved edits were kept.'));
+      }
+      setActiveId(existing.id);
+    } else createConsole(tab.connectionId, file.name, file.text, file.path);
     window.requestAnimationFrame(() => document.querySelector<HTMLElement>('.split-primary .monaco-editor textarea')?.focus());
   }
 
@@ -548,18 +543,17 @@ export function App() {
         <button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (${shortcut('explorer')})`}><PanelLeft size={16} /></button>
         <Menu label={t('Settings')} title={t('Settings')}>
           <select ref={localePicker} className="locale-picker" aria-label={t('Interface language')} value={locale}
-            onChange={event => updateSettings(current => ({ ...current, locale: event.target.value as Locale }))}>
+            onChange={event => {
+              const locale = event.target.value as Locale;
+              updateSettings(current => ({ ...current, locale }));
+            }}>
             <option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option>
           </select>
           {menuActions(['theme', 'keymap', 'help'])}
         </Menu>
       </>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed} searchShortcut={shortcut('find-object')}
-        onCloseSearch={() => setSearchOpen(false)} onOpenSearch={() => { setSearchSeed(''); setSearchOpen(true); }} onAdd={() => setForm({ profile: null })}
-        onActivate={assignConnection} onEdit={item => setForm({ profile: item })}
-        onRemove={item => { if (window.confirm(t(removeConfirmation))) void removeConnection(item.id).catch(error => setNotice(errorMessage(error))); }}
-        onPreview={object => void openPreview(object)} onBrowse={openTable} onDetails={setDetails} onDraft={openObjectDraft} onDebug={ipc.desktopAvailable ? openDebugger : undefined}
-        onSchemaTools={(mode, initial) => setSchemaTools({ mode, initial })} onDataTools={(mode, object) => setDataTools({ mode, object })} />}
+        {...explorerActions} onDebug={ipc.desktopAvailable ? onDebug : undefined} />}
       tabs={<div className="tabbar"><div role="tablist" aria-label="SQL consoles" className="console-tabs" onKeyDown={event => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
         const index = tabs.findIndex(item => item.id === tab.id);
@@ -620,10 +614,13 @@ export function App() {
       onInspect={report => setInspected({ request: ide, issues: report.issues })}
       onApply={edits => applyIdeEdits(ide, edits)}
       onJump={(start, end) => { setIde(undefined); jump({ tabId: ide.tabId, label: '', selection: { anchorUtf16: start, focusUtf16: end } }); }} />}
-    {keymapOpen && <KeymapSettings actions={keymapActions} overrides={settings.keymap} onClose={() => setKeymapOpen(false)} onApply={keymap => { updateSettings(current => ({ ...current, keymap })); setKeymapOpen(false); }} />}
+    {keymapOpen && settingsReady && <KeymapSettings actions={keymapActions} overrides={settings.keymap} onClose={() => setKeymapOpen(false)} onApply={keymap => { updateSettings(current => ({ ...current, keymap })); setKeymapOpen(false); }} />}
     {helpOpen && <HelpPanel actions={actions.list()} onClose={() => setHelpOpen(false)} />}
     {snippetsOpen && <SnippetsPanel sql={selectedSql(tab) || tab.text} snippets={settings.snippets} bookmarks={settings.bookmarks} close={() => setSnippetsOpen(false)}
-      save={(title, sql) => updateSettings(current => ({ ...current, snippets: [...current.snippets, { id: crypto.randomUUID(), title, sql }] }))}
+      save={(title, sql) => {
+        const snippet = { id: crypto.randomUUID(), title, sql };
+        updateSettings(current => ({ ...current, snippets: [...current.snippets, snippet] }));
+      }}
       remove={id => updateSettings(current => ({ ...current, snippets: current.snippets.filter(item => item.id !== id) }))}
       open={item => { createConsole(tab.connectionId, item.title, item.sql); setSnippetsOpen(false); }} jump={jump}
       removeBookmark={mark => updateSettings(current => ({ ...current, bookmarks: current.bookmarks.filter(item => item !== mark) }))} />}

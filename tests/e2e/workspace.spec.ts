@@ -97,7 +97,10 @@ test('stops a running query before the window closes', async ({ page }) => {
   const messages = answerPrompts(page, true);
   await closeWindow(page);
   expect(messages).toEqual([closeQuestion]);
-  expect((await invocations(page)).slice(-4)).toEqual(['save_productivity_settings', 'cancel_query', 'query cancelled', 'plugin:window|destroy']);
+  const calls = await invocations(page);
+  expect(calls.slice(-3)).toEqual(['cancel_query', 'query cancelled', 'plugin:window|destroy']);
+  expect(calls.lastIndexOf('save_workspace')).toBeGreaterThanOrEqual(0);
+  expect(calls.lastIndexOf('save_workspace')).toBeLessThan(calls.indexOf('cancel_query'));
 });
 
 test('closes the window when a running query does not stop', async ({ page }) => {
@@ -233,4 +236,101 @@ test('takes no input while a connection is being removed', async ({ page }) => {
   await page.evaluate(() => (window as unknown as { __rowquillFixture: { releaseRemoval(): void } }).__rowquillFixture.releaseRemoval());
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toHaveCount(0);
+});
+
+test('the page context menu opens only in text fields or on a selection', async ({ page }) => {
+  await mountFixture(page);
+  const prevented = (selector: string) => page.locator(selector).evaluate(node => {
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    node.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(await prevented('.statusbar')).toBe(true);
+  expect(await prevented('input[aria-label="Filter expanded tree"]')).toBe(false);
+});
+
+test('returning to a failed console keeps the caret', async ({ page }) => {
+  await mountFixture(page, { holdQuery: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  const sql = 'SELECT bad;\nSELECT 2;';
+  const savedTab = (title: string) => page.evaluate(name =>
+    JSON.parse(localStorage.getItem('rowquill.fixture.workspace') ?? 'null')?.tabs.find((tab: { title: string }) => tab.title === name), title);
+  const savedOffset = async (title: string) => (await savedTab(title))?.selection.focusUtf16;
+  const isAtEnd = async (title: string) => {
+    const tab = await savedTab(title);
+    return tab?.text.endsWith('SELECT 2;') && tab.selection.focusUtf16 === tab.text.length;
+  };
+  const fail = async (title: string) => {
+    await editor.press('ControlOrMeta+a');
+    await page.keyboard.insertText(sql);
+    await editor.press('ControlOrMeta+Home');
+    await page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ }).click();
+    await expect(page.getByText('Waiting for rows…')).toBeVisible();
+    await page.evaluate(() => {
+      const fixture = (window as unknown as { __rowquillFixture: { finishQuery(status: string, options: unknown): void }}).__rowquillFixture;
+      fixture.finishQuery('failed', { error: { code: 'query', message: 'bad', retryable: false, sqlPosition: 7 } });
+    });
+    await expect.poll(() => savedOffset(title)).toBe(7);
+    await editor.press('ControlOrMeta+End');
+    await expect.poll(() => isAtEnd(title)).toBe(true);
+  };
+  await fail('Console 1');
+  await page.getByRole('button', { name: 'New console' }).click();
+  await fail('Console 2');
+  for (const title of ['Console 1', 'Console 2', 'Console 1', 'Console 2']) {
+    await page.getByRole('tab', { name: new RegExp(title) }).click();
+    await expect(page.locator('.squiggly-error').first()).toBeVisible();
+    // The visible Monaco caret must still be on the second line after remount.
+    await editor.focus();
+    await expect.poll(async () => {
+      return page.locator('.monaco-editor .cursor').first().evaluate(cursor => parseInt((cursor as HTMLElement).style.top, 10));
+    }).toBeGreaterThan(0);
+    await expect.poll(() => isAtEnd(title)).toBe(true);
+  }
+});
+
+test('asks before losing SQL when the workspace could not be restored', async ({ page }) => {
+  await mountFixture(page, { failRestore: true });
+  const answer: string[] = [];
+  let accept = false;
+  page.on('dialog', dialog => {
+    answer.push(dialog.message());
+    void (accept ? dialog.accept() : dialog.dismiss());
+  });
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('SELECT 42 -- unsaved');
+  await closeWindow(page);
+  expect(answer).toEqual(['RowQuill could not restore the saved workspace, so these tabs will not be saved. Close and lose unsaved SQL?']);
+  expect(await invocations(page)).not.toContain('plugin:window|destroy');
+  accept = true;
+  await closeWindow(page);
+  expect(await invocations(page)).toContain('plugin:window|destroy');
+  expect(await invocations(page)).not.toContain('save_workspace');
+});
+
+test('closes without a prompt when failed restore leaves no edited SQL', async ({ page }) => {
+  await mountFixture(page, { failRestore: true });
+  const messages = answerPrompts(page, false);
+  await expect(page.getByRole('textbox', { name: 'SQL editor input' })).toBeVisible();
+  await closeWindow(page);
+  expect(messages).toEqual([]);
+  expect(await invocations(page)).toContain('plugin:window|destroy');
+});
+
+test('waits for saved bindings before editing keyboard shortcuts', async ({ page }) => {
+  await mountFixture(page, { holdSettings: true });
+  await page.locator('summary[aria-label="Settings"]').click();
+  await page.getByRole('button', { name: 'Keyboard shortcuts' }).click();
+  const shortcuts = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect(shortcuts).toHaveCount(0);
+  await page.evaluate(() => {
+    const fixture = (window as unknown as { __rowquillFixture: { releaseSettings(value: unknown): void } }).__rowquillFixture;
+    fixture.releaseSettings({ snippets: [], bookmarks: [], keymap: { run: 'Ctrl+Alt+F8' } });
+  });
+  await expect(shortcuts).toBeVisible();
+  await expect(shortcuts.getByLabel('Shortcut for Run statement')).toHaveValue(/F8/);
+  await shortcuts.getByRole('button', { name: 'Save shortcuts' }).click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('rowquill.fixture.productivity'))).toContain('Ctrl+Alt+F8');
 });
