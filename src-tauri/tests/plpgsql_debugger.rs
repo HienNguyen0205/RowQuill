@@ -280,3 +280,92 @@ $body$;
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL server with plugin_debugger preloaded"]
+async fn a_routine_error_ends_the_session_and_keeps_its_message() {
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_DEBUGGER_PG_URL").unwrap()).unwrap();
+    let password = password.as_deref().map(String::as_str);
+    let credentials = ConnectCredentials {
+        database: password,
+        ..Default::default()
+    };
+    let observer = connect(&profile, password).await.unwrap();
+    let schema = format!("rq_dbg_error_{}", uuid::Uuid::new_v4().simple());
+    observer
+        .client
+        .batch_execute(&format!(
+            r#"
+        CREATE SCHEMA {schema};
+        CREATE FUNCTION {schema}.fails(n integer) RETURNS integer LANGUAGE plpgsql AS $body$
+BEGIN
+  n := n + 1;
+  RAISE EXCEPTION 'order % is locked', n USING ERRCODE = '55000';
+END;
+$body$;
+    "#
+        ))
+        .await
+        .unwrap();
+    let object = ObjectRef {
+        connection_id: profile.id.clone(),
+        database: profile.database.clone(),
+        schema: Some(schema.clone()),
+        kind: ObjectKind::Function,
+        name: "fails".into(),
+        relation: None,
+        data_type: Some("n integer".into()),
+    };
+    let prepared = inspect(&profile, credentials, &object).await.unwrap();
+    for step in [false, true] {
+        let (tx, commands) = mpsc::channel(4);
+        let (_stop, cancelled) = watch::channel(false);
+        let (events, mut updates) = mpsc::unbounded_channel();
+        let (end, ()) = tokio::join!(
+            run(
+                &profile,
+                credentials,
+                &prepared,
+                RunRequest {
+                    arguments: vec![Some("7".into())],
+                    breakpoints: vec![]
+                },
+                Controls {
+                    commands,
+                    cancelled
+                },
+                move |event| {
+                    let _ = events.send(event);
+                }
+            ),
+            async {
+                paused(&mut updates).await;
+                if step {
+                    tx.send(Action::StepOver).await.unwrap();
+                    paused(&mut updates).await;
+                    tx.send(Action::StepOver).await.unwrap();
+                } else {
+                    tx.send(Action::Continue).await.unwrap();
+                }
+                while updates.recv().await.is_some() {}
+            }
+        );
+        let error = end.unwrap_err();
+        assert_eq!(error.code, "debug_failed");
+        assert_eq!(error.message, "order 8 is locked");
+        assert!(error.details.unwrap().contains("55000"));
+        timeout(Duration::from_secs(3), async {
+            loop {
+                let leaked: bool = observer.client.query_one("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE usename=$1 AND application_name LIKE 'RowQuill debug%')", &[&profile.user]).await.unwrap().get(0);
+                if !leaked { break; }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.expect("debugger connections closed");
+    }
+    observer
+        .client
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
+}

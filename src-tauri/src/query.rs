@@ -3,11 +3,12 @@ use crate::{
     postgres::connection::{PgConnection, commit_was_rejected},
     sql_span::{editor_position, starts_commit},
 };
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     ops::Range,
+    panic::AssertUnwindSafe,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -246,20 +247,29 @@ impl<'a> ResultBatch<'a> {
     }
 
     pub(crate) async fn row(&mut self, values: impl FnOnce() -> Vec<Option<String>>) {
+        self.try_row(|| Ok::<_, std::convert::Infallible>(values()))
+            .await
+            .unwrap_or_else(|never| match never {});
+    }
+
+    async fn try_row<E>(
+        &mut self,
+        values: impl FnOnce() -> Result<Vec<Option<String>>, E>,
+    ) -> Result<(), E> {
         if self.progress.truncated || self.run.stop_reason() != Stop::None {
-            return;
+            return Ok(());
         }
         if self.progress.displayed as usize + self.rows.len() == ROW_LIMIT {
             self.truncate().await;
-            return;
+            return Ok(());
         }
-        let values = values();
+        let values = values()?;
         // Account for the JSON envelope and separators as well as the values.
         let row_bytes = serde_json::to_vec(&values).map_or(BYTE_LIMIT, |encoded| encoded.len() + 1);
         let envelope = if self.rows.is_empty() { 160 } else { 0 };
         if self.progress.bytes.saturating_add(row_bytes + envelope) > BYTE_LIMIT {
             self.truncate().await;
-            return;
+            return Ok(());
         }
         self.progress.bytes += row_bytes + envelope;
         self.rows.push(values);
@@ -267,6 +277,7 @@ impl<'a> ResultBatch<'a> {
             self.flush().await;
             self.first = false;
         }
+        Ok(())
     }
 
     // Reached once per run: `row` returns early afterwards, across all result sets.
@@ -319,6 +330,14 @@ fn drain_notices(run: &Run, notices: &mut broadcast::Receiver<String>) {
     }
 }
 
+fn cells(
+    row: &tokio_postgres::SimpleQueryRow,
+) -> Result<Vec<Option<String>>, tokio_postgres::Error> {
+    (0..row.len())
+        .map(|index| row.try_get(index).map(|value| value.map(str::to_owned)))
+        .collect()
+}
+
 async fn receive_query(
     connection: &PgConnection,
     run: &Run,
@@ -356,7 +375,11 @@ async fn receive_query(
                         batch.start(columns);
                     }
                     SimpleQueryMessage::Row(row) => {
-                        batch.row(|| (0..row.len()).map(|index| row.get(index).map(str::to_owned)).collect()).await;
+                        if let Err(error) = batch.try_row(|| cells(&row)).await {
+                            batch.flush().await;
+                            drain_notices(run, &mut notices);
+                            return Err(error);
+                        }
                     }
                     SimpleQueryMessage::CommandComplete(affected) => {
                         if !described {
@@ -393,6 +416,24 @@ async fn flush(
 
 fn sql_error(error: &tokio_postgres::Error, sql: &str) -> AppError {
     let Some(database) = error.as_db_error() else {
+        use std::error::Error as _;
+        if error
+            .source()
+            .is_some_and(|cause| cause.is::<std::str::Utf8Error>())
+        {
+            return AppError::new(
+                "result_encoding",
+                "The result contains text that is not UTF-8. Run SET client_encoding = 'UTF8' and try again.",
+                false,
+            );
+        }
+        if !error.is_closed() && error.source().is_none() {
+            return AppError::new(
+                "copy_stream",
+                "The server requested a COPY data stream the console cannot handle. The session was closed.",
+                false,
+            );
+        }
         return AppError::new(
             "network",
             "The PostgreSQL session ended before the query finished.",
@@ -565,8 +606,8 @@ fn outcome(
     range: &Range<usize>,
     closed: bool,
 ) -> (RunStatus, Option<AppError>, bool) {
-    let closed = closed || error.is_closed();
     let mut problem = sql_error(&error, &sql[range.clone()]);
+    let closed = closed || error.is_closed() || problem.code == "copy_stream";
     if let Some(position) = &mut problem.sql_position {
         *position += sql[..range.start].encode_utf16().count() as u32;
     }
@@ -579,6 +620,31 @@ fn outcome(
         Some(problem),
         closed,
     )
+}
+
+pub(crate) async fn contained(
+    run: &Run,
+    work: impl Future<Output = (QueryEvent, bool)>,
+) -> (QueryEvent, bool) {
+    let started = Instant::now();
+    match AssertUnwindSafe(work).catch_unwind().await {
+        Ok(result) => result,
+        Err(_) => (
+            finished(
+                run,
+                RunStatus::Failed,
+                started,
+                &Progress::default(),
+                Some(AppError::new(
+                    "internal",
+                    "RowQuill hit an internal error during this query and closed the session. Verify the database before repeating a write.",
+                    false,
+                )),
+                true,
+            ),
+            true,
+        ),
+    }
 }
 
 pub(crate) fn finished(
@@ -605,6 +671,30 @@ pub(crate) fn finished(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_panic_becomes_a_failed_run_that_closes_the_session() {
+        let run = Run::new(
+            "run".into(),
+            "owner".into(),
+            Duration::from_secs(1),
+            Box::new(|_| true),
+        );
+        let (event, closed) = contained(&run, async { panic!("boom") }).await;
+        assert!(closed);
+        let QueryEvent::Finished {
+            status,
+            error,
+            session_closed,
+            ..
+        } = event
+        else {
+            panic!("expected a finished event");
+        };
+        assert_eq!(status, RunStatus::Failed);
+        assert_eq!(error.unwrap().code, "internal");
+        assert!(session_closed);
+    }
 
     #[test]
     fn drained_notices_report_what_the_buffer_dropped() {

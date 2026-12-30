@@ -183,6 +183,164 @@ fn starts_sqlite_trigger(text: &str) -> bool {
     keyword.eq_ignore_ascii_case("trigger")
 }
 
+#[derive(PartialEq)]
+enum Block {
+    Body,
+    Case,
+}
+
+#[derive(Default)]
+struct Compound {
+    enabled: bool,
+    mysql_routine: bool,
+    postgres_routine: bool,
+    blocks: Vec<Block>,
+    parens: usize,
+    fresh: bool,
+}
+
+impl Compound {
+    fn token(
+        &mut self,
+        engine: Engine,
+        first: bool,
+        token: &str,
+        tail: &str,
+    ) -> Result<usize, AppError> {
+        if first {
+            if engine == Engine::Mysql && token.eq_ignore_ascii_case("delimiter") {
+                return Err(compound_statement());
+            }
+            self.enabled = engine != Engine::Sqlite
+                && (token.eq_ignore_ascii_case("create")
+                    || (engine == Engine::Mysql && token.eq_ignore_ascii_case("alter")));
+            if self.enabled && engine == Engine::Postgres {
+                self.postgres_routine = postgres_creates_routine(tail)?;
+            }
+        }
+        if !self.enabled {
+            return Ok(0);
+        }
+        let word = |name| token.eq_ignore_ascii_case(name);
+        let mut skip = 0;
+        let fresh = std::mem::take(&mut self.fresh);
+        if engine == Engine::Postgres {
+            match token {
+                "(" => self.parens += 1,
+                ")" => self.parens = self.parens.saturating_sub(1),
+                _ => (),
+            }
+        } else if ["procedure", "function", "trigger", "event"]
+            .into_iter()
+            .any(word)
+        {
+            self.mysql_routine = true;
+        }
+        if word("begin") {
+            let (next, rest) = if self.postgres_routine && self.parens == 0 {
+                compound_word(tail, Engine::Postgres)?
+            } else {
+                ("", tail)
+            };
+            if self.mysql_routine || next.eq_ignore_ascii_case("atomic") {
+                self.blocks.push(Block::Body);
+                self.fresh = true;
+                if engine == Engine::Postgres {
+                    skip = tail.len() - rest.len();
+                }
+            }
+        } else if word("case") && !self.blocks.is_empty() {
+            self.blocks.push(Block::Case);
+        } else if word("end") {
+            let (next, rest) = if engine == Engine::Mysql {
+                compound_word(tail, Engine::Mysql)?
+            } else {
+                ("", tail)
+            };
+            if engine == Engine::Mysql
+                && ["if", "loop", "while", "repeat"]
+                    .iter()
+                    .any(|name| next.eq_ignore_ascii_case(name))
+            {
+                return Ok(tail.len() - rest.len());
+            }
+            match self.blocks.last() {
+                Some(Block::Case) => {
+                    self.blocks.pop();
+                    if engine == Engine::Mysql && next.eq_ignore_ascii_case("case") {
+                        skip = tail.len() - rest.len();
+                    }
+                }
+                Some(Block::Body)
+                    if fresh && !(engine == Engine::Mysql && next.eq_ignore_ascii_case("case")) =>
+                {
+                    self.blocks.pop();
+                }
+                _ => (),
+            }
+        } else if self.mysql_routine
+            && self.blocks.is_empty()
+            && ["then", "while", "loop", "repeat"].into_iter().any(word)
+        {
+            return Err(compound_statement());
+        }
+        Ok(skip)
+    }
+
+    fn inside(&self) -> bool {
+        self.parens > 0 || !self.blocks.is_empty()
+    }
+}
+
+fn postgres_creates_routine(text: &str) -> Result<bool, AppError> {
+    let (mut kind, tail) = compound_word(text, Engine::Postgres)?;
+    if kind.eq_ignore_ascii_case("or") {
+        let (replace, tail) = compound_word(tail, Engine::Postgres)?;
+        if !replace.eq_ignore_ascii_case("replace") {
+            return Ok(false);
+        }
+        (kind, _) = compound_word(tail, Engine::Postgres)?;
+    }
+    Ok(kind.eq_ignore_ascii_case("function") || kind.eq_ignore_ascii_case("procedure"))
+}
+
+fn compound_word(mut text: &str, engine: Engine) -> Result<(&str, &str), AppError> {
+    loop {
+        text = text.trim_start_matches(|character: char| character.is_ascii_whitespace());
+        if let Some(comment) = text.strip_prefix("/*") {
+            if engine == Engine::Postgres {
+                text = &text[block_comment_end(text.as_bytes(), 2)?..];
+            } else if comment.starts_with('!') {
+                return Err(compound_statement());
+            } else {
+                text = &comment[comment.find("*/").ok_or_else(incomplete)? + 2..];
+            }
+        } else if (engine == Engine::Mysql && text.starts_with('#'))
+            || text.strip_prefix("--").is_some_and(|tail| {
+                engine != Engine::Mysql || tail.as_bytes().first().is_none_or(|byte| *byte <= b' ')
+            })
+        {
+            text = text
+                .find(['\n', '\r'])
+                .map_or("", |newline| &text[newline..]);
+        } else {
+            let end = text
+                .bytes()
+                .take_while(|&byte| identifier_byte(byte) || byte == b'$')
+                .count();
+            return Ok(text.split_at(end));
+        }
+    }
+}
+
+fn compound_statement() -> AppError {
+    AppError::new(
+        "compound_statement",
+        "Select the whole routine definition to run it. RowQuill cannot tell where this statement ends.",
+        false,
+    )
+}
+
 fn statements(
     text: &str,
     through: Option<usize>,
@@ -193,6 +351,7 @@ fn statements(
     let mut ranges = Vec::new();
     let mut start = None;
     let mut sqlite_trigger_segment = None;
+    let mut compound = Compound::default();
     let mut i = 0;
     while let Some(byte) = bytes.get(i).copied() {
         if start.is_none()
@@ -200,6 +359,14 @@ fn statements(
             && through.is_some_and(|caret| i > caret || (i == caret && byte.is_ascii_whitespace()))
         {
             break;
+        }
+        if start.is_none()
+            && !byte.is_ascii()
+            && let Some(character) = text[i..].chars().next()
+            && character.is_whitespace()
+        {
+            i += character.len_utf8();
+            continue;
         }
         match byte {
             value if value.is_ascii_whitespace() => i += 1,
@@ -225,8 +392,12 @@ fn statements(
                 if engine == Engine::Postgres {
                     i = block_comment_end(bytes, i + 2)?;
                 } else {
-                    if engine == Engine::Mysql && bytes.get(i + 2) == Some(&b'!') {
-                        start.get_or_insert(i);
+                    // An executable comment may supply a routine keyword or part of its body.
+                    if engine == Engine::Mysql
+                        && bytes.get(i + 2) == Some(&b'!')
+                        && (start.is_none() || compound.enabled)
+                    {
+                        return Err(compound_statement());
                     }
                     i += text[i + 2..].find("*/").ok_or_else(incomplete)? + 4;
                 }
@@ -242,6 +413,11 @@ fn statements(
                     }
                     sqlite_trigger_segment = None;
                 }
+                if compound.inside() {
+                    compound.fresh = true;
+                    continue;
+                }
+                compound = Compound::default();
                 if let Some(start) = start.take() {
                     ranges.push(start..i);
                 }
@@ -251,7 +427,10 @@ fn statements(
                 {
                     sqlite_trigger_segment = Some(i);
                 }
+                let token_start = i;
+                let first = start.is_none();
                 start.get_or_insert(i);
+                let mut word = false;
                 i = match byte {
                     b'\'' | b'"' => quote_end(
                         bytes,
@@ -270,6 +449,7 @@ fn statements(
                     }
                     b'$' if engine == Engine::Postgres => dollar_end(text, i)?.unwrap_or(i + 1),
                     value if identifier_start(value) => {
+                        word = true;
                         i += 1;
                         while bytes
                             .get(i)
@@ -281,8 +461,16 @@ fn statements(
                     }
                     _ => i + 1,
                 };
+                if word || matches!(byte, b'(' | b')') {
+                    i += compound.token(engine, first, &text[token_start..i], &text[i..])?;
+                } else {
+                    compound.fresh = false;
+                }
             }
         }
+    }
+    if !compound.blocks.is_empty() {
+        return Err(compound_statement());
     }
     if let Some(start) = start {
         ranges.push(start..text.trim_end().len());
@@ -412,4 +600,29 @@ pub(crate) fn script_ranges(sql: &str) -> Result<Vec<Range<usize>>, AppError> {
         ));
     }
     Ok(ranges)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_keeps_an_atomic_body_whole() {
+        let routine =
+            "CREATE FUNCTION f() RETURNS void BEGIN ATOMIC DELETE FROM a; DELETE FROM b; END;";
+        let script = format!("{routine}\nSELECT 2;");
+        let spans = script_ranges(&script).unwrap();
+        assert_eq!(
+            [&script[spans[0].clone()], &script[spans[1].clone()]],
+            [routine, "SELECT 2;"]
+        );
+        assert_eq!(spans.len(), 2);
+    }
+
+    #[test]
+    fn script_does_not_run_trailing_unicode_whitespace() {
+        let ranges = script_ranges("SELECT 1; \u{a0}").unwrap();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 0..9);
+    }
 }
