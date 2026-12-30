@@ -84,7 +84,12 @@ export function PlpgsqlDebugger({ object, workspaceId, onClose }: {
       setSnapshot(undefined);
       setPhase(event.type);
       if (event.type !== 'running') run.current = undefined;
-      if (event.type === 'failed') setError(errorMessage(event.error));
+      if (event.type === 'failed') {
+        const error = event.error;
+        setError(error.code === 'debug_failed' && error.details
+          ? `${error.message} · ${error.details}`
+          : errorMessage(error));
+      }
     }
   }
 

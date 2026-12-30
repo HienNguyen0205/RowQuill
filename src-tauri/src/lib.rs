@@ -57,6 +57,16 @@ pub fn run() {
     }
     builder
         .plugin(tauri_plugin_dialog::init())
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                if let Some(sessions) = webview.try_state::<Arc<session::Sessions>>() {
+                    sessions.close_owner(webview.label());
+                }
+                if let Some(jobs) = webview.try_state::<ipc_debugger::DebuggerJobs>() {
+                    jobs.close_owner(webview.label());
+                }
+            }
+        })
         .setup(move |app| {
             #[cfg(target_os = "linux")]
             if acceptance.is_some()

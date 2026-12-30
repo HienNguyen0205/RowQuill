@@ -278,11 +278,10 @@ async fn postgres_schema(
     }
     for row in tx.query(r#"
         SELECT tbl.relname, idx.relname, concat_ws(' ', CASE WHEN i.indisunique THEN 'UNIQUE' END,
-            method.amname, '('||array_to_string(ARRAY(SELECT pg_catalog.pg_get_indexdef(i.indexrelid, n.i, false) FROM generate_series(1,i.indnatts) n(i)),', ')||')',
-            'key columns='||i.indnkeyatts::text, NULLIF('tablespace='||ts.spcname,''), NULLIF(array_to_string(idx.reloptions,','),''),
-            CASE WHEN i.indpred IS NOT NULL THEN 'WHERE '||pg_catalog.pg_get_expr(i.indpred,i.indrelid) END)
+            pg_catalog.regexp_replace(pg_catalog.pg_get_indexdef(i.indexrelid), '^CREATE (UNIQUE )?INDEX ("([^"]|"")*"|[^ ]+) ON (ONLY )?("([^"]|"")*"|[^". ]+)(\.("([^"]|"")*"|[^ ]+))? USING ', ''),
+            NULLIF('tablespace='||ts.spcname,''))
         FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class tbl ON tbl.oid=i.indrelid JOIN pg_catalog.pg_namespace n ON n.oid=tbl.relnamespace
-        JOIN pg_catalog.pg_class idx ON idx.oid=i.indexrelid JOIN pg_catalog.pg_am method ON method.oid=idx.relam
+        JOIN pg_catalog.pg_class idx ON idx.oid=i.indexrelid
         LEFT JOIN pg_catalog.pg_tablespace ts ON ts.oid=idx.reltablespace
         WHERE n.nspname=$1 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c WHERE c.conindid=i.indexrelid AND c.contype IN ('p','u','x'))
         ORDER BY tbl.relname,idx.relname
@@ -290,7 +289,9 @@ async fn postgres_schema(
         snapshot.definition(row.get(0), format!("Index · {}", row.get::<_, &str>(1)), row.get(2));
     }
     for row in tx.query(r#"
-        SELECT tbl.relname, t.tgname, pg_catalog.pg_get_triggerdef(t.oid,false) FROM pg_catalog.pg_trigger t
+        SELECT tbl.relname, t.tgname, pg_catalog.pg_get_triggerdef(t.oid,false) ||
+            CASE t.tgenabled WHEN 'D' THEN ' · disabled' WHEN 'R' THEN ' · replica' WHEN 'A' THEN ' · always' ELSE '' END
+        FROM pg_catalog.pg_trigger t
         JOIN pg_catalog.pg_class tbl ON tbl.oid=t.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid=tbl.relnamespace
         WHERE n.nspname=$1 AND NOT t.tgisinternal ORDER BY tbl.relname,t.tgname
     "#, &[schema]).await.map_err(table_error)? {
@@ -464,11 +465,14 @@ async fn mysql_schema(
             ));
         }
     }
-    let checks: Vec<(String, String, String)> = conn.exec(r#"
-        SELECT t.TABLE_NAME,t.CONSTRAINT_NAME,c.CHECK_CLAUSE FROM information_schema.TABLE_CONSTRAINTS t JOIN information_schema.CHECK_CONSTRAINTS c
+    let checks: Vec<(String, String, String, String)> = conn.exec(r#"
+        SELECT t.TABLE_NAME,t.CONSTRAINT_NAME,c.CHECK_CLAUSE,t.ENFORCED FROM information_schema.TABLE_CONSTRAINTS t JOIN information_schema.CHECK_CONSTRAINTS c
           ON c.CONSTRAINT_SCHEMA=t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME=t.CONSTRAINT_NAME WHERE t.TABLE_SCHEMA=? AND t.CONSTRAINT_TYPE='CHECK'
     "#, (schema,)).await.map_err(|error| mysql::query_error(&error))?;
-    for (table, name, definition) in checks {
+    for (table, name, mut definition, enforced) in checks {
+        if enforced == "NO" {
+            definition.push_str(" · NOT ENFORCED");
+        }
         snapshot.definition(&table, format!("Constraint · {name}"), definition);
     }
     let triggers: Vec<(String, String, String, String, String)> = conn.exec("SELECT EVENT_OBJECT_TABLE,TRIGGER_NAME,ACTION_TIMING,EVENT_MANIPULATION,ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=?", (schema,)).await.map_err(|error| mysql::query_error(&error))?;

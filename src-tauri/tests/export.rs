@@ -47,3 +47,30 @@ fn cancelled_export_preserves_existing_target() {
     assert!(export_csv(&data, &spec, Some(&path)).is_err());
     assert_eq!(fs::read_to_string(path).unwrap(), "existing");
 }
+
+#[test]
+fn a_single_empty_field_is_quoted() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("notes.csv");
+    let (mut data, mut spec) = fixture();
+    data.columns = vec!["note".into()];
+    data.rows = ["a", "", "b"].map(|note| vec![Some(note.into())]).to_vec();
+    spec.row_ids = vec![0, 1, 2];
+    spec.column_ids = vec![0];
+    export_csv(&data, &spec, Some(&path)).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(bytes, b"note\r\na\r\n\"\"\r\nb\r\n");
+    assert_eq!(
+        rowquill::data_tools::parse_import(&bytes, "csv")
+            .unwrap()
+            .preview()
+            .rows,
+        3
+    );
+    data.columns.push("other".into());
+    data.rows = vec![vec![Some(String::new()), Some(String::new())]];
+    spec.row_ids = vec![0];
+    spec.column_ids = vec![0, 1];
+    export_csv(&data, &spec, Some(&path)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"note,other\r\n,\r\n");
+}

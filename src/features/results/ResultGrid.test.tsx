@@ -46,3 +46,19 @@ it('does not animate rows that arrived while a previously viewed result was hidd
     else Reflect.deleteProperty(Element.prototype, 'animate');
   }
 });
+
+it('sorts a numeric column exactly and keeps natural ordering for mixed columns', () => {
+  const sorted = (values: (string | null)[]) => {
+    const rows = values.map(value => [value]);
+    return orderedRows(rows, '', { column: 0, ascending: true }, [0]).map(id => rows[id][0]);
+  };
+  expect(sorted(['1.5', '-5', null, '10.5', '0.5', '-10', '1.25', '2', '0.45']))
+    .toEqual(['-10', '-5', '0.45', '0.5', '1.25', '1.5', '2', '10.5', null]);
+  expect(sorted(['9007199254740993', '9007199254740992', '-9007199254740993', '-9007199254740992']))
+    .toEqual(['-9007199254740993', '-9007199254740992', '9007199254740992', '9007199254740993']);
+  expect(sorted(['0.30000000000000000002', '0.30000000000000000001', '1e3', '2E-1']))
+    .toEqual(['2E-1', '0.30000000000000000001', '0.30000000000000000002', '1e3']);
+  expect(sorted(['1e1002', '1e1001', '-1e1001', '-1e1002']))
+    .toEqual(['-1e1002', '-1e1001', '1e1001', '1e1002']);
+  expect(sorted(['item 10', 'item 2', '3'])).toEqual(['3', 'item 2', 'item 10']);
+});

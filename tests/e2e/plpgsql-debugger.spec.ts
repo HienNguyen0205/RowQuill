@@ -45,3 +45,17 @@ test('clears paused values when closing the desktop window reports an error', as
   await expect(panel).toHaveCount(0);
   await expect(page.getByRole('alert').filter({ hasText: 'Debugger transaction closure could not be confirmed.' })).toBeVisible();
 });
+
+test('shows the server message and SQLSTATE when the routine fails', async ({ page }) => {
+  await mountFixture(page, { debuggerFixture: true, debuggerFailure: true });
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'apply_value' }).press(debugShortcut);
+  const panel = page.getByRole('dialog', { name: 'PL/pgSQL debugger' });
+  await expect(panel.getByRole('button', { name: 'Start debugging' })).toBeEnabled();
+  await page.keyboard.press('F5');
+  await expect(panel.getByText('Paused at line 5')).toBeVisible();
+  await page.keyboard.press('F5');
+  await expect(panel.getByRole('alert')).toContainText('order 8 is locked · SQLSTATE 55000');
+  await expect(panel.getByRole('button', { name: 'Start debugging' })).toBeEnabled();
+});

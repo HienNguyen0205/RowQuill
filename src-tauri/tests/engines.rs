@@ -134,6 +134,123 @@ fn sqlite_trigger_body_never_resolves_to_a_standalone_write() {
     );
 }
 
+fn at(engine: Engine, sql: &str, needle: &str) -> Result<String, &'static str> {
+    let cursor = sql[..sql.find(needle).unwrap()].encode_utf16().count() as u32;
+    let span = resolve_for_engine(
+        sql,
+        TextSelection {
+            anchor_utf16: cursor,
+            focus_utf16: cursor,
+        },
+        engine,
+    )
+    .map_err(|error| error.code)?;
+    String::from_utf16(
+        &sql.encode_utf16().collect::<Vec<_>>()[span.start_utf16 as usize..span.end_utf16 as usize],
+    )
+    .map_err(|_| "test_encoding")
+}
+
+#[test]
+fn a_routine_body_never_resolves_to_an_inner_statement() {
+    use Engine::{Mysql, Postgres};
+    for (engine, routine, needle) in [
+        (
+            Postgres,
+            "CREATE FUNCTION f() RETURNS void BEGIN ATOMIC\nDELETE FROM a;\nDELETE FROM b;\nEND;",
+            "DELETE FROM b",
+        ),
+        (
+            Postgres,
+            "CREATE FUNCTION f() RETURNS int BEGIN ATOMIC\nSELECT CASE WHEN true THEN 1 END;\nDELETE FROM b RETURNING 1 AS end;\nEND;",
+            "DELETE FROM b",
+        ),
+        (
+            Postgres,
+            "CREATE RULE r AS ON INSERT TO a DO ALSO (DELETE FROM b; DELETE FROM c);",
+            "DELETE FROM c",
+        ),
+        (
+            Mysql,
+            "CREATE PROCEDURE p() BEGIN DELETE FROM a; DELETE FROM b; END;",
+            "DELETE FROM b",
+        ),
+        (
+            Mysql,
+            "CREATE DEFINER='u'@'%' TRIGGER t BEFORE INSERT ON a FOR EACH ROW BEGIN IF NEW.n < 0 THEN SET NEW.n = 0; END IF; DELETE FROM b; END;",
+            "DELETE FROM b",
+        ),
+        (
+            Mysql,
+            "CREATE PROCEDURE p() BEGIN CASE x WHEN 1 THEN DELETE FROM a; ELSE DELETE FROM b; END CASE; DELETE FROM c; END;",
+            "DELETE FROM c",
+        ),
+        (
+            Mysql,
+            "CREATE PROCEDURE p() BEGIN SELECT start, end FROM a; DELETE FROM b; END;",
+            "DELETE FROM b",
+        ),
+        (
+            Mysql,
+            "CREATE PROCEDURE p() BEGIN IF true THEN SELECT 1; END # comment\n IF; DELETE FROM b; END;",
+            "DELETE FROM b",
+        ),
+        (
+            Mysql,
+            "CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO DELETE FROM b;",
+            "DELETE FROM b",
+        ),
+    ] {
+        let sql = format!("SELECT 1;\n{routine}\nSELECT 2;");
+        assert_eq!(at(engine, &sql, needle).as_deref(), Ok(routine));
+        assert_eq!(at(engine, &sql, "SELECT 2").as_deref(), Ok("SELECT 2;"));
+    }
+}
+
+#[test]
+fn postgres_does_not_mistake_other_ddl_for_an_atomic_body() {
+    let view = "CREATE VIEW v AS SELECT begin atomic FROM (VALUES (1)) AS t(begin);";
+    let sql = format!("{view} DELETE FROM b; END;");
+    assert_eq!(at(Engine::Postgres, &sql, "atomic").as_deref(), Ok(view));
+    assert_eq!(
+        at(Engine::Postgres, &sql, "DELETE FROM").as_deref(),
+        Ok("DELETE FROM b;")
+    );
+}
+
+#[test]
+fn postgres_atomic_body_survives_a_nested_comment() {
+    let sql = "CREATE FUNCTION f() RETURNS void BEGIN /* outer /* inner */ x */ ATOMIC DELETE FROM a; DELETE FROM b; END;";
+    assert_eq!(
+        at(Engine::Postgres, sql, "DELETE FROM b").as_deref(),
+        Ok(sql)
+    );
+}
+
+#[test]
+fn mysql_refuses_the_caret_when_a_body_has_no_clear_end() {
+    for sql in [
+        "CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW IF NEW.n < 0 THEN SET NEW.n = 0; DELETE FROM b; END IF;",
+        "DELIMITER //\nCREATE PROCEDURE p() BEGIN DELETE FROM a; DELETE FROM b; END//",
+        "/*!50003 CREATE*/ PROCEDURE p() BEGIN SELECT 1; DELETE FROM b; END;",
+        "CREATE /*!50003 PROCEDURE p() */ BEGIN SELECT 1; DELETE FROM b; END;",
+    ] {
+        assert_eq!(
+            at(Engine::Mysql, sql, "DELETE FROM b"),
+            Err("compound_statement")
+        );
+    }
+    assert_eq!(
+        at(
+            Engine::Mysql,
+            "SELECT 1;\nDELIMITER //\nSELECT 2//",
+            "SELECT 1"
+        )
+        .as_deref(),
+        Ok("SELECT 1;")
+    );
+}
+
 struct Run {
     id: String,
     events: UnboundedReceiver<QueryEvent>,
@@ -633,7 +750,20 @@ async fn mysql_session_reports_transaction_state() {
         SessionStatus::Idle
     );
     let (begin, _) = finish(&sessions, start(&sessions, &session, "START TRANSACTION")).await;
-    eprintln!("MySQL START TRANSACTION: {begin:?}"); // Spec mục 7: ghi nhận, không assert.
+    assert!(
+        matches!(
+            begin,
+            QueryEvent::Finished {
+                status: RunStatus::Succeeded,
+                ..
+            }
+        ),
+        "{begin:?}"
+    );
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::InTransaction
+    );
     query(&sessions, &session, &format!("DROP TABLE {table}")).await;
 }
 
@@ -1212,4 +1342,181 @@ async fn mysql_call_reports_an_error_after_a_result_set() {
         "{event:?}"
     );
     assert_eq!(status, SessionStatus::InTransaction);
+}
+
+#[tokio::test]
+async fn closing_an_owner_ends_only_its_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owners.db");
+    rusqlite::Connection::open(&path).unwrap();
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "SQLite", "database": "main",
+        "sqlitePath": path, "environment": "local", "saveHistory": false
+    }))
+    .unwrap();
+    let sessions = Arc::new(Sessions::default());
+    let first = sessions.open("test", &profile, None).await.unwrap();
+    let second = sessions.open("test", &profile, None).await.unwrap();
+    let other = sessions.open("other", &profile, None).await.unwrap();
+    let run = start(
+        &sessions,
+        &first,
+        "WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n<100000000) SELECT sum(n) FROM nums",
+    );
+    sessions.close_owner("test");
+    let (finished, _) = finish(&sessions, run).await;
+    assert!(
+        matches!(
+            finished,
+            QueryEvent::Finished {
+                status: RunStatus::Disconnected,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+    assert!(!sessions.alive("test", &first));
+    assert!(!sessions.alive("test", &second));
+    assert!(sessions.alive("other", &other));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_placeholders_keep_the_session() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let table = format!("rq_params_{}", Uuid::new_v4().simple());
+    query(
+        &sessions,
+        &session,
+        &format!("CREATE TABLE {table}(id int) ENGINE=InnoDB"),
+    )
+    .await;
+    query(&sessions, &session, "SET autocommit = 0").await;
+    query(
+        &sessions,
+        &session,
+        &format!("INSERT INTO {table} VALUES (1)"),
+    )
+    .await;
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::InTransaction
+    );
+    for sql in ["SELECT ?", "SELECT :id", "SELECT ?, :id"] {
+        let (finished, _) = finish(&sessions, start(&sessions, &session, sql)).await;
+        let QueryEvent::Finished {
+            status,
+            error,
+            session_closed,
+            ..
+        } = finished
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (status, error.unwrap().code, session_closed),
+            (RunStatus::Failed, "mysql_parameters", false)
+        );
+        assert_eq!(
+            sessions.transaction_status("test", &session).await,
+            SessionStatus::InTransaction,
+            "{sql}"
+        );
+    }
+    query(&sessions, &session, "ROLLBACK").await;
+    query(&sessions, &session, &format!("DROP TABLE {table}")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_runs_statements_that_cannot_be_prepared() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    query(&sessions, &session, "START TRANSACTION").await;
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::InTransaction
+    );
+    query(&sessions, &session, "ROLLBACK").await;
+    let name = format!("rq_fallback_{}", Uuid::new_v4().simple());
+    query(
+        &sessions,
+        &session,
+        &format!("CREATE PROCEDURE {name}() BEGIN SELECT 1 AS a; SELECT 2 AS b; END"),
+    )
+    .await;
+    assert_eq!(
+        query(&sessions, &session, &format!("CALL {name}()")).await,
+        [vec![Some("1".into())], vec![Some("2".into())]]
+    );
+    query(&sessions, &session, &format!("DROP PROCEDURE {name}")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_text_fallback_never_runs_a_second_statement() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let suffix = Uuid::new_v4().simple();
+    let table = format!("rq_one_{suffix}");
+    query(
+        &sessions,
+        &session,
+        &format!("CREATE TABLE {table}(id int)"),
+    )
+    .await;
+    query(
+        &sessions,
+        &session,
+        &format!("INSERT INTO {table} VALUES (1)"),
+    )
+    .await;
+    for first in [
+        "START TRANSACTION".to_owned(),
+        format!("LOCK TABLES {table} WRITE"),
+        format!("CREATE PROCEDURE rq_unsafe_{suffix}() BEGIN SELECT 1; END"),
+    ] {
+        let (finished, _) = finish(
+            &sessions,
+            start(
+                &sessions,
+                &session,
+                &format!("{first}; DELETE FROM {table}"),
+            ),
+        )
+        .await;
+        assert!(
+            matches!(
+                finished,
+                QueryEvent::Finished {
+                    status: RunStatus::Failed,
+                    ..
+                }
+            ),
+            "{finished:?}"
+        );
+    }
+    assert_eq!(
+        query(
+            &sessions,
+            &session,
+            &format!("SELECT COUNT(*) FROM {table}")
+        )
+        .await,
+        [vec![Some("1".into())]]
+    );
+    query(&sessions, &session, &format!("DROP TABLE {table}")).await;
 }

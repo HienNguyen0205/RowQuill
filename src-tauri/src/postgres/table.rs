@@ -3,6 +3,7 @@ use crate::{
     error::AppError,
     profiles::ConnectionProfile,
 };
+use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use tokio_postgres::{GenericClient, error::SqlState, types::ToSql};
@@ -398,12 +399,12 @@ pub async fn browse(
         params.len() + 2
     ));
     params.extend([&limit as &(dyn ToSql + Sync), &offset]);
-    let raw = client.query(&sql, &params).await.map_err(table_error)?;
-    let next_cursor = if raw.len() > request.page_size as usize {
-        start.checked_add(request.page_size)
-    } else {
-        None
-    };
+    let raw = client
+        .query_raw(sql.as_str(), params)
+        .await
+        .map_err(table_error)?;
+    tokio::pin!(raw);
+    let mut next_cursor = None;
     let key_indices: Vec<_> = meta
         .table
         .primary_key
@@ -412,7 +413,11 @@ pub async fn browse(
         .collect();
     let mut size = 0;
     let mut rows = Vec::new();
-    for row in raw.into_iter().take(request.page_size as usize) {
+    while let Some(row) = raw.try_next().await.map_err(table_error)? {
+        if rows.len() == request.page_size as usize {
+            next_cursor = start.checked_add(request.page_size);
+            break;
+        }
         let cells: Vec<Option<String>> = (0..columns.len()).map(|index| row.get(index)).collect();
         size += cells.iter().flatten().map(String::len).sum::<usize>();
         if size > 32 * 1024 * 1024 {

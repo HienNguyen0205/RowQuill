@@ -971,3 +971,272 @@ async fn sqlite_real_values_export_and_compare_as_real_numbers() {
         [Some("2".into()), Some("0.1".into())]
     );
 }
+
+async fn binary_round_trip(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    source: &ObjectRef,
+    target: &ObjectRef,
+    columns: &[&str],
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("binary.csv");
+    export_table(
+        profile,
+        credentials,
+        source,
+        &destination,
+        false,
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    let file = parse_import(&std::fs::read(destination).unwrap(), "csv").unwrap();
+    let mappings = columns
+        .iter()
+        .map(|name| ImportMapping {
+            source: (*name).into(),
+            target: (*name).into(),
+        })
+        .collect();
+    assert_eq!(
+        apply_import(profile, credentials, target, file, mappings)
+            .await
+            .unwrap()
+            .inserted,
+        3
+    );
+    let diff = compare_data(
+        (profile, credentials, source),
+        (profile, credentials, target),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (diff.added, diff.removed, diff.changed, diff.equal),
+        (0, 0, 0, 3)
+    );
+}
+
+#[tokio::test]
+async fn sqlite_binary_and_boolean_values_survive_export_and_import() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("binary.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE source(id INTEGER PRIMARY KEY, payload BLOB, active BOOLEAN);
+        CREATE TABLE target(id INTEGER PRIMARY KEY, payload BLOB, active BOOLEAN);
+        INSERT INTO source VALUES(1, X'6869', 1), (2, X'', 0), (3, NULL, NULL);",
+    )
+    .unwrap();
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": uuid::Uuid::new_v4().to_string(), "label": "SQLite fixture", "engine": "sqlite", "database": "main",
+        "sqlitePath": path, "environment": "local", "saveHistory": false
+    }))
+    .unwrap();
+    let source = object(&profile, "main", "source", ObjectKind::Table);
+    let target = object(&profile, "main", "target", ObjectKind::Table);
+    let credentials = ConnectCredentials::default();
+    binary_round_trip(
+        &profile,
+        credentials,
+        &source,
+        &target,
+        &["id", "payload", "active"],
+    )
+    .await;
+    let blobs: i64 = db
+        .query_row(
+            "SELECT count(*) FROM target WHERE typeof(payload) = 'blob'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(blobs, 2);
+    let file = parse_import(br#"[{"id":9,"active":true}]"#, "json").unwrap();
+    let mappings = ["id", "active"]
+        .iter()
+        .map(|name| ImportMapping {
+            source: (*name).into(),
+            target: (*name).into(),
+        })
+        .collect();
+    apply_import(&profile, credentials, &target, file, mappings)
+        .await
+        .unwrap();
+    assert!(
+        db.query_row(
+            "SELECT active FROM target WHERE id=9 AND active",
+            [],
+            |row| row.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
+
+    let invalid = parse_import(b"id,payload\r\n10,0x11\r\n11,0xxy\r\n", "csv").unwrap();
+    let mappings = ["id", "payload"]
+        .into_iter()
+        .map(|name| ImportMapping {
+            source: name.into(),
+            target: name.into(),
+        })
+        .collect();
+    let error = apply_import(&profile, credentials, &target, invalid, mappings)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("Input row 3"), "{error:?}");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM target WHERE id >= 10", [], |row| row
+            .get::<_, i32>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_binary_boolean_and_timestamps_survive_export_and_import() {
+    use mysql_async::prelude::Queryable;
+    let profile = mysql_profile();
+    let password = std::env::var("ROWQUILL_TEST_MYSQL_PASSWORD").unwrap();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let mut db = mysql_admin(&profile, &password).await;
+    let suffix = uuid::Uuid::new_v4().simple();
+    let from = format!("rq_b_src_{suffix}");
+    let to = format!("rq_b_dst_{suffix}");
+    db.query_drop(format!("CREATE TABLE {from} (id int PRIMARY KEY, payload varbinary(8), active boolean,
+        updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB")).await.unwrap();
+    db.query_drop(format!("CREATE TABLE {to} LIKE {from}"))
+        .await
+        .unwrap();
+    db.query_drop(format!("INSERT INTO {from} VALUES (1,X'6869',true,'2020-01-02 03:04:05'), (2,X'',false,'2020-01-02 03:04:05'), (3,NULL,NULL,'2020-01-02 03:04:05')")).await.unwrap();
+    binary_round_trip(
+        &profile,
+        credentials,
+        &object(&profile, "rowquill", &from, ObjectKind::Table),
+        &object(&profile, "rowquill", &to, ObjectKind::Table),
+        &["id", "payload", "active", "updated_at"],
+    )
+    .await;
+    db.query_drop(format!("DROP TABLE {from}, {to}"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL server"]
+async fn postgres_comparison_reports_index_and_trigger_options() {
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").unwrap()).unwrap();
+    let password = password.as_deref().map(String::as_str);
+    let credentials = ConnectCredentials {
+        database: password,
+        ..Default::default()
+    };
+    let db = connect(&profile, password).await.unwrap();
+    let suffix = uuid::Uuid::new_v4().simple();
+    let source = format!("rq_idx_source_{suffix}");
+    let target = format!("rq_idx_target_{suffix}");
+    for schema in [&source, &target] {
+        db.client.batch_execute(&format!(r#"CREATE SCHEMA {schema};
+            CREATE TABLE {schema}."items USING literal"(id integer, note text);
+            CREATE FUNCTION {schema}.audit_fn() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+            CREATE TRIGGER audit BEFORE INSERT ON {schema}."items USING literal" FOR EACH ROW EXECUTE FUNCTION {schema}.audit_fn();"#)).await.unwrap();
+    }
+    db.client
+        .batch_execute(&format!(
+            r#"
+        CREATE INDEX by_id ON {source}."items USING literal"(id DESC NULLS LAST);
+        CREATE INDEX by_note ON {source}."items USING literal"(note text_pattern_ops);
+        CREATE UNIQUE INDEX one_id ON {source}."items USING literal"(id) NULLS NOT DISTINCT;
+        ALTER TABLE {source}."items USING literal" DISABLE TRIGGER audit;
+        CREATE INDEX by_id ON {target}."items USING literal"(id);
+        CREATE INDEX by_note ON {target}."items USING literal"(note);
+        CREATE UNIQUE INDEX one_id ON {target}."items USING literal"(id);"#
+        ))
+        .await
+        .unwrap();
+    let from = load(
+        &profile,
+        credentials,
+        &object(&profile, &source, &source, ObjectKind::Schema),
+    )
+    .await
+    .unwrap();
+    let to = load(
+        &profile,
+        credentials,
+        &object(&profile, &target, &target, ObjectKind::Schema),
+    )
+    .await
+    .unwrap();
+    let defs = &from.relations[0].definitions;
+    let other = &to.relations[0].definitions;
+    for (name, expected) in [
+        ("Index · by_id", "DESC NULLS LAST"),
+        ("Index · by_note", "text_pattern_ops"),
+        ("Index · one_id", "NULLS NOT DISTINCT"),
+        ("Trigger · audit", " · disabled"),
+    ] {
+        assert!(defs[name].contains(expected), "{}", defs[name]);
+        assert_ne!(defs[name], other[name]);
+    }
+    assert!(defs["Index · by_id"].starts_with("btree"));
+    assert_eq!(
+        compare(&from, &to).unwrap().changes[0].object,
+        "items USING literal"
+    );
+    let from_again = load(
+        &profile,
+        credentials,
+        &object(&profile, &source, &source, ObjectKind::Schema),
+    )
+    .await
+    .unwrap();
+    assert!(compare(&from, &from_again).unwrap().changes.is_empty());
+    db.client
+        .batch_execute(&format!(
+            "DROP SCHEMA {source} CASCADE; DROP SCHEMA {target} CASCADE"
+        ))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_comparison_reports_unenforced_checks() {
+    use mysql_async::prelude::Queryable;
+    let profile = mysql_profile();
+    let password = std::env::var("ROWQUILL_TEST_MYSQL_PASSWORD").unwrap();
+    let credentials = ConnectCredentials {
+        database: Some(&password),
+        ..Default::default()
+    };
+    let mut db = mysql_admin(&profile, &password).await;
+    let suffix = uuid::Uuid::new_v4().simple();
+    let table = format!("rq_check_{suffix}");
+    let positive = format!("positive_{suffix}");
+    let bounded = format!("bounded_{suffix}");
+    db.query_drop(format!("CREATE TABLE {table}(id INT, CONSTRAINT {positive} CHECK(id > 0) NOT ENFORCED, CONSTRAINT {bounded} CHECK(id < 100))")).await.unwrap();
+    let snapshot = load(
+        &profile,
+        credentials,
+        &object(&profile, "rowquill", "rowquill", ObjectKind::Schema),
+    )
+    .await
+    .unwrap();
+    let defs = &snapshot
+        .relations
+        .iter()
+        .find(|relation| relation.object.name == table)
+        .unwrap()
+        .definitions;
+    assert!(defs[&format!("Constraint · {positive}")].ends_with(" · NOT ENFORCED"));
+    assert!(!defs[&format!("Constraint · {bounded}")].ends_with(" · NOT ENFORCED"));
+    db.query_drop(format!("DROP TABLE {table}")).await.unwrap();
+}

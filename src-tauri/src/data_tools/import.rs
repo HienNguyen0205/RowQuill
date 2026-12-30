@@ -424,23 +424,21 @@ pub async fn apply_import(
     let mut used_targets = BTreeSet::new();
     let mut used_sources = BTreeSet::new();
     let mut positions = Vec::new();
+    let mut types = Vec::new();
     let mut columns = Vec::new();
     for mapping in &mappings {
         let source = file.columns.iter().position(|name| name == &mapping.source);
-        let allowed = relation.columns.iter().any(|column| {
+        let target = relation.columns.iter().find(|column| {
             column.name == mapping.target && importable(profile.engine, column.special.as_deref())
         });
-        if !allowed
-            || !used_targets.insert(&mapping.target)
-            || !used_sources.insert(&mapping.source)
-            || source.is_none()
-        {
-            return Err(issue(
-                "import_mapping",
-                "Map each source field to a different writable column on the selected table.",
-            ));
+        let (Some(target), Some(source)) = (target, source) else {
+            return Err(invalid_mapping());
+        };
+        if !used_targets.insert(&mapping.target) || !used_sources.insert(&mapping.source) {
+            return Err(invalid_mapping());
         }
-        positions.push(source.unwrap());
+        positions.push(source);
+        types.push(target.data_type.clone());
         columns.push(identifier(profile.engine, &mapping.target));
     }
 
@@ -525,14 +523,20 @@ pub async fn apply_import(
             for row in file.rows {
                 let values = positions
                     .iter()
-                    .map(|&position| {
-                        row.cells[position]
-                            .as_ref()
-                            .map_or(MysqlValue::NULL, |value| {
-                                MysqlValue::Bytes(value.as_bytes().to_vec())
-                            })
-                    })
-                    .collect();
+                    .zip(&types)
+                    .map(
+                        |(&position, data_type)| match row.cells[position].as_deref() {
+                            None => Ok(MysqlValue::NULL),
+                            Some(value) => encode(Engine::Mysql, data_type, value).map(|value| {
+                                MysqlValue::Bytes(match value {
+                                    Encoded::Text(text) => text.as_bytes().to_vec(),
+                                    Encoded::Bytes(bytes) => bytes,
+                                })
+                            }),
+                        },
+                    )
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| import_row(row.line, error))?;
                 tx.exec_drop(&prepared, Params::Positional(values))
                     .await
                     .map_err(|error| import_row(row.line, mysql::query_error(&error)))?;
@@ -569,11 +573,25 @@ pub async fn apply_import(
                         ))
                         .map_err(sqlite::query_error)?;
                     for row in file.rows {
-                        let values = rusqlite::params_from_iter(
-                            positions.iter().map(|&position| &row.cells[position]),
-                        );
+                        use rusqlite::types::Value;
+                        let values =
+                            positions
+                                .iter()
+                                .zip(&types)
+                                .map(|(&position, data_type)| {
+                                    match row.cells[position].as_deref() {
+                                        None => Ok(Value::Null),
+                                        Some(value) => encode(Engine::Sqlite, data_type, value)
+                                            .map(|value| match value {
+                                                Encoded::Text(text) => Value::Text(text.to_owned()),
+                                                Encoded::Bytes(bytes) => Value::Blob(bytes),
+                                            }),
+                                    }
+                                })
+                                .collect::<Result<Vec<_>, _>>()
+                                .map_err(|error| import_row(row.line, error))?;
                         let count = prepared
-                            .execute(values)
+                            .execute(rusqlite::params_from_iter(values))
                             .map_err(|error| import_row(row.line, sqlite::query_error(error)))?;
                         check_inserted(count as u64, row.line)?;
                     }
@@ -585,6 +603,65 @@ pub async fn apply_import(
         }
     }
     Ok(ImportReport { inserted })
+}
+
+fn invalid_mapping() -> AppError {
+    issue(
+        "import_mapping",
+        "Map each source field to a different writable column on the selected table.",
+    )
+}
+
+#[derive(Debug, PartialEq)]
+enum Encoded<'a> {
+    Text(&'a str),
+    Bytes(Vec<u8>),
+}
+
+fn encode<'a>(engine: Engine, data_type: &str, value: &'a str) -> Result<Encoded<'a>, AppError> {
+    let kind = data_type.to_ascii_lowercase();
+    let base = kind.split('(').next().unwrap_or_default();
+    let (binary, boolean) = match engine {
+        Engine::Mysql => (
+            matches!(base, "binary" | "varbinary" | "bit") || base.ends_with("blob"),
+            kind.starts_with("tinyint(1)"),
+        ),
+        Engine::Sqlite => (
+            kind.is_empty() || kind.contains("blob"),
+            kind.contains("bool") || kind.contains("int"),
+        ),
+        Engine::Postgres => (false, false),
+    };
+    // shortcut: SQLite BLOB-affinity columns interpret a 0x prefix as binary on import.
+    if binary && let Some(hex) = value.strip_prefix("0x") {
+        let invalid = || {
+            issue(
+                "import_value",
+                "Expected an even number of hexadecimal digits after 0x.",
+            )
+        };
+        if !hex.len().is_multiple_of(2) || !hex.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+            return Err(invalid());
+        }
+        let bytes = hex
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("ASCII"), 16))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid())?;
+        return Ok(Encoded::Bytes(bytes));
+    }
+    Ok(Encoded::Text(
+        if boolean && value.eq_ignore_ascii_case("true") {
+            "1"
+        } else if boolean && value.eq_ignore_ascii_case("false") {
+            "0"
+        } else {
+            value
+        },
+    ))
 }
 
 fn check_inserted(count: u64, line: usize) -> Result<(), AppError> {
@@ -604,9 +681,75 @@ pub fn importable(engine: Engine, special: Option<&str>) -> bool {
     match engine {
         Engine::Postgres => special.is_none_or(|value| value == "identity=d"),
         Engine::Mysql => special.is_none_or(|value| {
-            !value.to_ascii_lowercase().contains("generated")
-                || value.eq_ignore_ascii_case("DEFAULT_GENERATED")
+            let value = value.to_ascii_lowercase();
+            !value.contains("virtual generated") && !value.contains("stored generated")
         }),
         Engine::Sqlite => special.is_none(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_follow_the_target_column_type() {
+        use Engine::{Mysql, Sqlite};
+        let encoded = |engine, kind, value| encode(engine, kind, value).unwrap();
+        for (engine, kind) in [
+            (Mysql, "varbinary(16)"),
+            (Mysql, "longblob"),
+            (Mysql, "bit(8)"),
+            (Sqlite, "BLOB"),
+            (Sqlite, ""),
+        ] {
+            assert_eq!(
+                encoded(engine, kind, "0x6869"),
+                Encoded::Bytes(b"hi".to_vec()),
+                "{kind}"
+            );
+            assert_eq!(
+                encoded(engine, kind, "0x"),
+                Encoded::Bytes(vec![]),
+                "{kind}"
+            );
+            assert_eq!(
+                encoded(engine, kind, "plain"),
+                Encoded::Text("plain"),
+                "{kind}"
+            );
+            for value in ["0x123", "0xzz", "0x+1"] {
+                assert_eq!(
+                    encode(engine, kind, value).unwrap_err().code,
+                    "import_value",
+                    "{kind}"
+                );
+            }
+        }
+        assert_eq!(encoded(Mysql, "tinyint(1)", "true"), Encoded::Text("1"));
+        assert_eq!(encoded(Sqlite, "BOOLEAN", "FALSE"), Encoded::Text("0"));
+        assert_eq!(encoded(Sqlite, "INTEGER", "true"), Encoded::Text("1"));
+        for (engine, kind) in [(Mysql, "varchar(80)"), (Sqlite, "TEXT")] {
+            assert_eq!(encoded(engine, kind, "true"), Encoded::Text("true"));
+            assert_eq!(encoded(engine, kind, "0x6869"), Encoded::Text("0x6869"));
+        }
+    }
+
+    #[test]
+    fn only_generated_mysql_columns_are_refused() {
+        for extra in [
+            "auto_increment",
+            "DEFAULT_GENERATED",
+            "DEFAULT_GENERATED on update CURRENT_TIMESTAMP",
+            "on update CURRENT_TIMESTAMP",
+        ] {
+            assert!(importable(Engine::Mysql, Some(extra)), "{extra}");
+        }
+        for extra in [
+            "VIRTUAL GENERATED · (`a` + 1)",
+            "STORED GENERATED · (`a` + 1)",
+        ] {
+            assert!(!importable(Engine::Mysql, Some(extra)), "{extra}");
+        }
     }
 }

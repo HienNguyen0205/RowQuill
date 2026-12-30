@@ -12,9 +12,9 @@ use crate::{
     sql_span::starts_commit,
 };
 use mysql_async::{
-    Conn, Error, Opts, OptsBuilder, Params, Row, SslOpts, Value,
+    Conn, DriverError, Error, Opts, OptsBuilder, Params, QueryResult, Row, SslOpts, Value,
     consts::{ColumnType, StatusFlags},
-    prelude::Queryable,
+    prelude::{Protocol, Queryable},
 };
 use rustls::{RootCertStore, pki_types::CertificateDer};
 use std::time::{Duration, Instant};
@@ -114,8 +114,24 @@ async fn connect_read(
     Ok(conn)
 }
 
+fn parameter_error(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Driver(DriverError::StmtParamsMismatch { .. } | DriverError::MixedParams)
+    )
+}
+
+fn fatal_query_error(error: &Error) -> bool {
+    !parameter_error(error) && error.is_fatal()
+}
+
 pub(crate) fn query_error(error: &Error) -> AppError {
     match error {
+        error if parameter_error(error) => AppError::new(
+            "mysql_parameters",
+            "This SQL contains placeholders such as ? or :name. Replace them with values before running it.",
+            false,
+        ),
         Error::Server(server) => {
             let mut problem = AppError::new("mysql_query", server.message.clone(), false);
             problem.details = Some(format!("MySQL {} · SQLSTATE {}", server.code, server.state));
@@ -274,9 +290,9 @@ impl Session {
             };
             match result {
                 Ok((Ok(()), closed)) => (RunStatus::Succeeded, None, closed),
-                Ok((Err(error), _)) if error.is_fatal() && committing => unknown_commit(),
+                Ok((Err(error), _)) if fatal_query_error(&error) && committing => unknown_commit(),
                 Ok((Err(error), closed)) => (
-                    if error.is_fatal() {
+                    if fatal_query_error(&error) {
                         RunStatus::Disconnected
                     } else {
                         RunStatus::Failed
@@ -398,25 +414,55 @@ async fn receive(
     // COM_STMT_PREPARE lets the server enforce a single SQL statement regardless of sql_mode.
     let statement = match conn.prep(sql).await {
         Ok(statement) => statement,
+        Err(Error::Server(error)) if error.code == 1295 => {
+            // COM_STMT_PREPARE already parsed the whole input as a single statement.
+            let result = match conn.query_iter(sql).await {
+                Ok(rows) => receive_rows(rows, run, progress).await,
+                Err(error) => Err(error),
+            };
+            let closed = result.as_ref().err().is_some_and(Error::is_fatal);
+            return (result, closed);
+        }
         Err(error) => {
-            let closed = error.is_fatal();
+            let closed = fatal_query_error(&error);
             return (Err(error), closed);
         }
     };
-    let result = receive_prepared(conn, &statement, run, progress).await;
+    let required = statement.num_params();
+    if required > 0 {
+        let restored = async {
+            conn.close(statement).await?;
+            // PREPARE's metadata can overwrite the transaction flags. Read the
+            // server's current flags without executing the user's statement.
+            conn.ping().await
+        }
+        .await;
+        return match restored {
+            Ok(()) => (
+                Err(Error::Driver(DriverError::StmtParamsMismatch {
+                    required,
+                    supplied: 0,
+                })),
+                false,
+            ),
+            Err(error) => (Err(error), true),
+        };
+    }
+    let result = match conn.exec_iter(&statement, ()).await {
+        Ok(rows) => receive_rows(rows, run, progress).await,
+        Err(error) => Err(error),
+    };
     // Statements must be prepared using the current session's sql_mode and default database.
-    let closed =
-        result.as_ref().err().is_some_and(Error::is_fatal) || conn.close(statement).await.is_err();
+    let closed = result.as_ref().err().is_some_and(fatal_query_error)
+        || conn.close(statement).await.is_err();
     (result, closed)
 }
 
-async fn receive_prepared(
-    conn: &mut Conn,
-    statement: &mysql_async::Statement,
+async fn receive_rows<P: Protocol>(
+    mut result: QueryResult<'_, '_, P>,
     run: &Run,
     progress: &mut Progress,
 ) -> Result<(), Error> {
-    let mut result = conn.exec_iter(statement, ()).await?;
     let mut index = 0;
     loop {
         let columns = result

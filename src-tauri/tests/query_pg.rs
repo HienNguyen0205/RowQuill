@@ -292,3 +292,90 @@ async fn a_connection_sets_its_own_query_time_limit() {
         "The query exceeded its 10-second time limit."
     );
 }
+
+async fn terminal(sessions: &Arc<Sessions>, session: &str, sql: &str) -> QueryEvent {
+    let (id, mut events) = start(sessions, session, sql);
+    timeout(Duration::from_secs(10), async {
+        while let Some(event) = events.recv().await {
+            match event {
+                QueryEvent::Rows { batch_seq, .. } => sessions.ack(OWNER, &id, batch_seq),
+                QueryEvent::Finished { .. } => return event,
+                _ => (),
+            }
+        }
+        panic!("missing finished event");
+    })
+    .await
+    .expect("query finishes")
+}
+
+#[tokio::test]
+async fn text_outside_utf8_fails_without_ending_the_session() {
+    let sessions = Arc::new(Sessions::default());
+    let session = connect(&sessions).await;
+    assert_eq!(
+        execute(&sessions, &session, "BEGIN").await.0,
+        RunStatus::Succeeded
+    );
+    assert_eq!(
+        execute(&sessions, &session, "SET client_encoding = 'LATIN1'")
+            .await
+            .0,
+        RunStatus::Succeeded
+    );
+    let QueryEvent::Finished {
+        status,
+        error,
+        session_closed,
+        ..
+    } = terminal(&sessions, &session, "SELECT chr(233)").await
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (status, error.unwrap().code, session_closed),
+        (RunStatus::Failed, "result_encoding", false)
+    );
+    assert_eq!(
+        execute(&sessions, &session, "SET client_encoding = 'UTF8'")
+            .await
+            .0,
+        RunStatus::Succeeded
+    );
+    assert_eq!(
+        execute(&sessions, &session, "SELECT chr(233)").await.1,
+        vec![vec![Some("é".into())]]
+    );
+    assert_eq!(
+        sessions.transaction_status(OWNER, &session).await,
+        rowquill::query::SessionStatus::InTransaction
+    );
+}
+
+#[tokio::test]
+async fn copy_streams_are_refused_and_close_the_session() {
+    let sessions = Arc::new(Sessions::default());
+    for sql in [
+        "COPY (SELECT 1) TO STDOUT",
+        "COPY pg_temp.copied FROM STDIN",
+    ] {
+        let session = connect(&sessions).await;
+        assert_eq!(
+            execute(&sessions, &session, "CREATE TEMP TABLE copied(n integer)")
+                .await
+                .0,
+            RunStatus::Succeeded
+        );
+        let QueryEvent::Finished {
+            error,
+            session_closed,
+            ..
+        } = terminal(&sessions, &session, sql).await
+        else {
+            panic!()
+        };
+        assert_eq!(error.unwrap().code, "copy_stream");
+        assert!(session_closed);
+        assert!(!sessions.alive(OWNER, &session));
+    }
+}

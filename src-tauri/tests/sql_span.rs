@@ -61,3 +61,24 @@ fn refuses_a_span_that_can_be_two_statements_with_legacy_backslash_escapes() {
     );
     assert!(validate_single_query("SELECT 'C:\\';").is_ok());
 }
+
+#[test]
+fn trailing_unicode_whitespace_does_not_invert_the_range() {
+    for sql in [
+        "SELECT 1;\u{a0}",
+        "SELECT 1; \u{a0}",
+        "SELECT 1; \u{3000}\n",
+    ] {
+        let end = sql.encode_utf16().count() as u32;
+        for caret in [0, end] {
+            let span = resolve_statement(sql, selection(caret, caret)).unwrap();
+            assert_eq!(
+                (span.start_utf16, span.end_utf16),
+                (0, 9),
+                "{sql:?} at {caret}"
+            );
+        }
+    }
+    let span = resolve_statement("SELECT 1\u{a0}", selection(9, 9)).unwrap();
+    assert_eq!((span.start_utf16, span.end_utf16), (0, 8));
+}

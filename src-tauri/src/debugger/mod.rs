@@ -85,6 +85,16 @@ pub(super) fn issue(code: &'static str, message: &str) -> AppError {
     AppError::new(code, message, true)
 }
 
+fn routine_error(error: tokio_postgres::Error) -> AppError {
+    if let Some(database) = error.as_db_error() {
+        let mut failure = issue("debug_failed", database.message());
+        failure.details = Some(format!("SQLSTATE {}", database.code().code()));
+        failure
+    } else {
+        server_error(error)
+    }
+}
+
 pub(super) fn server_error(error: tokio_postgres::Error) -> AppError {
     let Some(code) = error.code() else {
         return issue(
@@ -288,7 +298,7 @@ async fn paused_action(
 }
 
 enum Wait<T> {
-    TargetDone,
+    TargetDone(Result<(), AppError>),
     Data(T),
 }
 
@@ -303,7 +313,7 @@ async fn wait_for<T>(
     bounded(duration, signal, async {
         tokio::select! {
             biased;
-            result = execution => { result.map_err(server_error)?; Ok(Wait::TargetDone) }
+            result = execution => Ok(Wait::TargetDone(result.map(|_| ()).map_err(routine_error))),
             data = operation => data.map(Wait::Data),
         }
     })
@@ -422,7 +432,8 @@ async fn drive(
     .await?
     {
         Wait::Data(address) => address,
-        Wait::TargetDone => {
+        Wait::TargetDone(result) => {
+            result?;
             return Err(issue(
                 "debug_extension",
                 "The routine completed without reaching the debugger. Check that plugin_debugger is loaded.",
@@ -514,7 +525,8 @@ async fn drive(
             .await?
             {
                 Wait::Data(command) => command,
-                Wait::TargetDone => {
+                Wait::TargetDone(result) => {
+                    result?;
                     return Err(issue(
                         "debug_connection",
                         "The PostgreSQL debugger connection closed.",
@@ -554,14 +566,14 @@ async fn drive(
         .await;
         match stepped {
             Ok(Wait::Data(next)) => location = next,
-            Ok(Wait::TargetDone) => return Ok(()),
+            Ok(Wait::TargetDone(result)) => return result,
             Err(error) if !matches!(error.code, "debug_timeout" | "debug_cancelled") => {
                 // At end-of-invocation the extension can close its socket before the CALL reports completion.
                 return timeout(CONTROL_TIMEOUT, execution.as_mut())
                     .await
                     .map_err(|_| error)?
                     .map(|_| ())
-                    .map_err(server_error);
+                    .map_err(routine_error);
             }
             Err(error) => return Err(error),
         }
@@ -738,5 +750,24 @@ pub async fn run(
         Ok(()) => Ok(DebugEnd::Finished),
         Err(error) if error.code == "debug_cancelled" => Ok(DebugEnd::Stopped),
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_finished_target_is_reported_without_polling_it_again() {
+        let (_cancel, mut cancelled) = watch::channel(false);
+        let mut execution = std::pin::pin!(std::future::ready(Ok(1)));
+        let result = wait_for::<()>(
+            Duration::from_secs(1),
+            &mut cancelled,
+            execution.as_mut(),
+            std::future::pending(),
+        )
+        .await;
+        assert!(matches!(result, Ok(Wait::TargetDone(Ok(())))));
     }
 }

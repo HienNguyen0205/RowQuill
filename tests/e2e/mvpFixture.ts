@@ -1,8 +1,8 @@
 import type { AppError, Environment, SessionStatus } from '../../src/ipc/contracts';
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean; environment?: Environment; extraLocal?: boolean; holdProfiles?: boolean; multipleResults?: boolean } = {}) {
-  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport, holdRemoval, holdQuery, ignoreCancel, environment, extraLocal, holdProfiles, multipleResults }) => {
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean; environment?: Environment; extraLocal?: boolean; holdProfiles?: boolean; multipleResults?: boolean; failRestore?: boolean; holdSettings?: boolean; debuggerFailure?: boolean } = {}) {
+  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport, holdRemoval, holdQuery, ignoreCancel, environment, extraLocal, holdProfiles, multipleResults, failRestore, holdSettings, debuggerFailure }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
     const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: environment ?? 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
@@ -46,6 +46,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let sessionAlive = true;
     let releaseProfiles: (() => void) | undefined;
     const profilesReady = holdProfiles ? new Promise<void>(resolve => { releaseProfiles = resolve; }) : Promise.resolve();
+    let releaseSettings: (() => void) | undefined;
+    const settingsReady = holdSettings ? new Promise<void>(resolve => { releaseSettings = resolve; }) : Promise.resolve();
     const secondLocal = { ...example, id: 'b045ca8f-8d23-4e33-8f11-0878c1c223af', label: 'Second Local', environment: 'local' };
     let joinTarget = '/fixtures/orders.sqlite';
     let joinPreview: { id: string; target: string } | undefined;
@@ -56,8 +58,13 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : crossSource ? [example, sqlite] : entraTransaction ? [azure] : extraLocal ? [example, secondLocal] : [example]));
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
-    host.__rowquillFixture = { exports, invocations, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
-      disconnectSession: () => { sessionAlive = false; }, releaseProfiles: () => releaseProfiles?.(), failSaves: () => { saveUnavailable = true; }, stageGitFile: () => { externallyStaged = true; },
+    let gitFileText = 'SELECT 30;';
+    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, exports, invocations, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
+      disconnectSession: () => { sessionAlive = false; }, releaseProfiles: () => releaseProfiles?.(),
+      releaseSettings: (settings: unknown) => {
+        localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(settings));
+        releaseSettings?.();
+      }, failSaves: () => { saveUnavailable = true; }, stageGitFile: () => { externallyStaged = true; },
       retargetJoin: () => { joinTarget = '/fixtures/replacement.sqlite'; },
       failActivity: () => { activityUnavailable = true; }, failDebuggerClose: () => { debuggerCloseUnavailable = true; }, close: () => {
       const id = events.get('tauri://close-requested');
@@ -88,6 +95,11 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             if ((args.action as { kind: string }).kind === 'toggleBreakpoint') {
               await new Promise(resolve => setTimeout(resolve, 150));
               deliver?.({ type: 'paused', line: 5, variables: debugVariables, variablesLimited: false, breakpoints: [] });
+              return;
+            }
+            if (debuggerFailure) {
+              debugRuns.delete(String(args.runId));
+              deliver?.({ type: 'failed', error: { code: 'debug_failed', message: 'order 8 is locked', details: 'SQLSTATE 55000', retryable: false } });
               return;
             }
             deliver?.({ type: 'paused', line: 6, variables: debugVariables, variablesLimited: false, breakpoints: [5] });
@@ -142,7 +154,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'choose_git_workspace': return git;
           case 'git_workspace_status': return externallyStaged ? { ...git, files: [{ ...git.files[0], working: null }, git.files[1]] } : git;
           case 'git_workspace_diff': return { text: args.layer === 'staged' ? "-SELECT 10;\n+SELECT 20;\n" : "-SELECT 20;\n+SELECT 30;\n", truncated: false };
-          case 'open_git_sql': return { name: 'orders.sql', text: 'SELECT 30;', path: 'C:\\fixtures\\sql\\reports\\orders.sql' };
+          case 'open_git_sql': return { name: 'orders.sql', text: gitFileText, path: 'C:\\fixtures\\sql\\reports\\orders.sql' };
           case 'inspect_server_activity': {
             if (activityUnavailable) throw new Error('The activity connection closed.');
             return { lockCoverage: 'postgres', truncated: false, sessions: [
@@ -162,8 +174,12 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             return { database: profile.database, serverVersion: profile.engine === 'mysql' ? '8.4.13' : profile.engine === 'sqlite' ? '3.50.2' : '16.16' };
           }
           case 'choose_sqlite_file': return 'C:\\fixtures\\orders.sqlite';
-          case 'restore_workspace': return JSON.parse(localStorage.getItem('rowquill.fixture.workspace') ?? 'null');
-          case 'productivity_settings': return JSON.parse(localStorage.getItem('rowquill.fixture.productivity') ?? '{"snippets":[],"bookmarks":[],"keymap":{}}');
+          case 'restore_workspace':
+            if (failRestore) throw { code: 'workspace', message: 'The workspace could not be read.', retryable: false };
+            return JSON.parse(localStorage.getItem('rowquill.fixture.workspace') ?? 'null');
+          case 'productivity_settings':
+            await settingsReady;
+            return JSON.parse(localStorage.getItem('rowquill.fixture.productivity') ?? '{"snippets":[],"bookmarks":[],"keymap":{}}');
           case 'save_productivity_settings': localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(args.settings)); return null;
           case 'save_workspace':
             if (saveUnavailable) throw new Error('The workspace could not be saved.');

@@ -30,6 +30,8 @@ export function registerCompletion(monaco: typeof Monaco, getConnection: () => s
           kind: item.kind === 'column' ? monaco.languages.CompletionItemKind.Field : monaco.languages.CompletionItemKind.Reference,
           detail: item.kind, sortText: `0${item.label}` });
       }
+      // The SQL completion backend caps results at 150 in sql_assist.rs.
+      return { suggestions, incomplete: items.length >= 150 };
     } catch { if (token.isCancellationRequested || model.isDisposed() || model.getVersionId() !== version || id !== getConnection() || engine !== getEngine() || !ownsModel(model)) return { suggestions: [] }; }
     return { suggestions };
   } });

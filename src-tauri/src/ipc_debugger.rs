@@ -7,7 +7,9 @@ use crate::{
     ipc::credentials,
     profiles::{ConnectionProfile, Profiles},
 };
+use futures_util::FutureExt;
 use std::{
+    panic::AssertUnwindSafe,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -101,6 +103,17 @@ impl DebuggerJobs {
         true
     }
 
+    pub(crate) fn close_owner(&self, owner: &str) {
+        let id = self
+            .state()
+            .as_ref()
+            .filter(|entry| entry.owner == owner)
+            .map(|entry| entry.id);
+        if let Some(id) = id {
+            self.close(owner, id);
+        }
+    }
+
     fn close(&self, owner: &str, id: Uuid) -> Option<CloseStatus> {
         let mut slot = self.state();
         let workspace = slot
@@ -183,6 +196,7 @@ pub(crate) fn start_plpgsql_debugger(
     let profiles = profiles.inner().clone();
     let owner = window.label().to_owned();
     tauri::async_runtime::spawn(async move {
+        let end = AssertUnwindSafe(async {
         let resolved = tokio::select! {
             biased;
             _ = cancelled.changed() => None,
@@ -196,7 +210,7 @@ pub(crate) fn start_plpgsql_debugger(
                 Ok::<_, AppError>((profile, password, ssh))
             } => Some(result),
         };
-        let end = match resolved {
+        match resolved {
             Some(Ok((profile, password, ssh))) => {
                 debugger::run(
                     &profile,
@@ -215,7 +229,10 @@ pub(crate) fn start_plpgsql_debugger(
             }
             Some(Err(error)) => Err(error),
             None => Ok(DebugEnd::Stopped),
-        };
+        }
+        }).catch_unwind().await.unwrap_or_else(|_| Err(AppError::new(
+            "internal", "RowQuill hit an internal error while debugging. Reopen the debugger.", false,
+        )));
         let visible = jobs.finish(&owner, workspace_id, run_id);
         let cleanup = match &end {
             Err(error) if error.code == "debug_cleanup" => Err(error.clone()),

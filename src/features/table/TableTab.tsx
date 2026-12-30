@@ -19,7 +19,14 @@ function CellEditor({ column, initial, onClose, onSave }: { column: TableColumn;
   const [isNull, setNull] = useState(initial === null);
   const [value, setValue] = useState(initial ?? '');
   return <TableDialog title={`Edit ${column.name}`} description={column.dataType} onClose={onClose}>
-    <form onSubmit={event => { event.preventDefault(); onSave(isNull ? null : value); }}>
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (isNull) onSave(null);
+      else if (initial?.includes('\r\n')) {
+        const normalized = value.replace(/\r?\n/g, '\r\n');
+        onSave(normalized === initial.replace(/\r?\n/g, '\r\n') ? initial : normalized);
+      } else onSave(value);
+    }}>
       <div className="table-dialog-content input-stack">{!isNull && <ValueInput column={column} value={value} onChange={setValue} />}
         {column.nullable && <label><input type="checkbox" checked={isNull} onChange={event => setNull(event.target.checked)} /> Set NULL</label>}</div>
       <footer className="dialog-footer"><button type="button" className="quiet-button" onClick={onClose}>{t('Cancel')}</button><button className="primary-button" disabled={!isNull && column.inputType === 'bool' && !value}>{t('Stage change')}</button></footer>

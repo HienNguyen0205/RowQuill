@@ -25,6 +25,7 @@ pub struct Sessions(Mutex<Registry>);
 struct Registry {
     sessions: HashMap<String, Session>,
     runs: HashMap<String, Arc<Run>>,
+    owner_generations: HashMap<String, u64>,
 }
 
 struct Session {
@@ -184,9 +185,35 @@ impl Sessions {
         .await
     }
 
+    pub(crate) fn owner_generation(&self, owner: &str) -> u64 {
+        self.registry()
+            .owner_generations
+            .get(owner)
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub async fn open_with_credentials(
         &self,
         owner: &str,
+        profile: &ConnectionProfile,
+        credentials: ConnectCredentials<'_>,
+        preview: bool,
+    ) -> Result<String, AppError> {
+        self.open_for_generation(
+            owner,
+            self.owner_generation(owner),
+            profile,
+            credentials,
+            preview,
+        )
+        .await
+    }
+
+    pub(crate) async fn open_for_generation(
+        &self,
+        owner: &str,
+        generation: u64,
         profile: &ConnectionProfile,
         credentials: ConnectCredentials<'_>,
         preview: bool,
@@ -202,7 +229,17 @@ impl Sessions {
             )),
         };
         let id = Uuid::new_v4().to_string();
-        self.registry().sessions.insert(
+        let mut registry = self.registry();
+        if registry
+            .owner_generations
+            .get(owner)
+            .copied()
+            .unwrap_or_default()
+            != generation
+        {
+            return Err(session_missing());
+        }
+        registry.sessions.insert(
             id.clone(),
             Session {
                 owner: owner.into(),
@@ -340,13 +377,16 @@ impl Sessions {
         let session_id = session_id.to_owned();
         let sessions = self.clone();
         tokio::spawn(async move {
-            let (mut finished, close) = match &driver {
-                SessionDriver::Postgres { connection, .. } => {
-                    query::execute(connection, &run, &sql, &ranges).await
+            let (mut finished, close) = query::contained(&run, async {
+                match &driver {
+                    SessionDriver::Postgres { connection, .. } => {
+                        query::execute(connection, &run, &sql, &ranges).await
+                    }
+                    SessionDriver::Mysql(connection) => connection.execute(&run, &sql).await,
+                    SessionDriver::Sqlite(connection) => connection.execute(run.clone(), sql).await,
                 }
-                SessionDriver::Mysql(connection) => connection.execute(&run, &sql).await,
-                SessionDriver::Sqlite(connection) => connection.execute(run.clone(), sql).await,
-            };
+            })
+            .await;
             let state = if matches!(&finished, QueryEvent::Finished { error: Some(error), .. } if error.code == "commit_unknown")
             {
                 SessionStatus::Unknown
@@ -588,6 +628,24 @@ impl Sessions {
         Ok(())
     }
 
+    pub fn close_owner(&self, owner: &str) {
+        let mut registry = self.registry();
+        let registry = &mut *registry;
+        *registry
+            .owner_generations
+            .entry(owner.to_owned())
+            .or_default() += 1;
+        registry.sessions.retain(|_, session| {
+            if session.owner != owner {
+                return true;
+            }
+            if let Some(run) = session.active.as_ref().and_then(|id| registry.runs.get(id)) {
+                run.stop(Stop::Close);
+            }
+            false
+        });
+    }
+
     pub fn close(&self, owner: &str, id: &str) -> Result<(), AppError> {
         let mut registry = self.registry();
         if registry
@@ -606,5 +664,31 @@ impl Sessions {
             run.stop(Stop::Close);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_previous_page_cannot_register_a_session_after_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reload.sqlite");
+        rusqlite::Connection::open(&path).unwrap();
+        let profile: ConnectionProfile = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4().to_string(), "label": "SQLite", "engine": "sqlite",
+            "database": "main", "sqlitePath": path, "environment": "local", "saveHistory": false
+        }))
+        .unwrap();
+        let sessions = Sessions::default();
+        let generation = sessions.owner_generation("window");
+        sessions.close_owner("window");
+        let stale = sessions
+            .open_for_generation("window", generation, &profile, Default::default(), false)
+            .await;
+        assert_eq!(stale.unwrap_err().code, "session_closed");
+        let fresh = sessions.open("window", &profile, None).await.unwrap();
+        assert!(sessions.alive("window", &fresh));
     }
 }
