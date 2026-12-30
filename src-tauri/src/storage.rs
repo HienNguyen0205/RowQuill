@@ -5,7 +5,7 @@ use std::path::Path;
 pub fn sqlite_error(_: rusqlite::Error) -> AppError {
     AppError::new(
         "storage",
-        "Rowquill could not read or update local storage.",
+        "RowQuill could not read or update local storage.",
         true,
     )
 }
@@ -22,7 +22,7 @@ pub fn open(path: &Path) -> Result<Connection, AppError> {
     if version > 3 {
         return Err(AppError::new(
             "storage_version",
-            "This workspace was created by a newer version of Rowquill.",
+            "This workspace was created by a newer version of RowQuill.",
             false,
         ));
     }

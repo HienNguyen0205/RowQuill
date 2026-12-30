@@ -36,7 +36,7 @@ try {
     throw new Error(`The app exited early (${app.signalCode ?? app.exitCode}). Last value: ${value}. Last error: ${error?.message}`);
   }
   if (value !== '1:0') throw new Error(`Timed out waiting for workspace 1:0. Last value: ${value}. Last error: ${error?.message}`);
-  console.log('Rowquill started and saved its workspace.');
+  console.log('RowQuill started and saved its workspace.');
 } finally {
   if (app?.pid && app.exitCode === null && app.signalCode === null) {
     const exited = once(app, 'exit');

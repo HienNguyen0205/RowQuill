@@ -1,4 +1,4 @@
-# Rowquill v1 · Windows acceptance
+# RowQuill v1 · Windows acceptance
 
 Target Windows 11 x64 and PostgreSQL 16, 17 and 18. The [product specification](../superpowers/specs/2026-12-26-rowquill-product-spec.md) defines release sign-off. The candidate version is 1.0.0.
 
@@ -15,7 +15,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --test workspace --test
 npm run tauri build -- --bundles msi -- --locked
 ```
 
-Seed `tests/fixtures/postgres/acceptance.sql` in a disposable database. Run `npm run test:pg` separately against PostgreSQL 16, 17 and 18. Supply the loopback TLS URL and fixture CA to include the SSH tests. CI archives the MSI and SHA-256 digest, the Playwright JUnit report and one Rust test log per PostgreSQL version. [Rowquill CI runs](https://github.com/HienNguyen0205/RowQuill/actions/workflows/ci.yml)
+Seed `tests/fixtures/postgres/acceptance.sql` in a disposable database. Run `npm run test:pg` separately against PostgreSQL 16, 17 and 18. Supply the loopback TLS URL and fixture CA to include the SSH tests. CI archives the MSI and SHA-256 digest, the Playwright JUnit report and one Rust test log per PostgreSQL version. [RowQuill CI runs](https://github.com/HienNguyen0205/RowQuill/actions/workflows/ci.yml)
 
 The Windows smoke script takes the executable extracted from the candidate MSI, a disposable localhost fixture URL, its CA file and the `psql.exe` path. It creates its own workspace, seeds the fixture and exercises real WebView2 and Tauri IPC. Add `--csv-picker` to open the native Save dialog. Save to the isolated path printed by the script so it can verify the actual file.
 
@@ -73,5 +73,22 @@ Each sample launched a new process using a seeded version 3 workspace. The fixtu
 | Created for each process | 20 | 982.2 ms | 38.1 ms | 17.0 ms |
 
 Both configurations met the numerical budgets on the development host. The local `.superpowers/v1-t13/` directory holds the full samples in `benchmark-persistent.log` and `benchmark-fresh.log`, the packaged desktop log in `native-final.log`, the PostgreSQL matrix log in `postgres-final.log` and the Playwright report in `desktop.xml`. [CI run for the packaged source](https://github.com/HienNguyen0205/RowQuill/actions/runs/51979424501)
+
+## Dòng mực UI verification
+
+The UI implementation is on `ui-refresh`. Edge rendered 48 screenshots across two themes, two languages and viewports of 1024 × 700 and 1360 × 900. The captures are in the local `.superpowers/ui-refresh-screenshots/` directory.
+
+| Criterion | Result |
+| --- | --- |
+| U1 · Windows icon | The generated ICO contains 16, 24, 32, 48, 64 and 256 px frames. Installer, Start menu, taskbar and DPI checks are open. The MSI build stopped in `libz-sys` because the local MinGW compiler could not find `fcntl.h`. The required MSVC build environment was unavailable. |
+| U2 · Environment | Edge verified Production, Local and no selected connection across consoles. Native macOS and Ubuntu checks for CSS anchor support and the static indicator are open. |
+| U3 · Ink line | Edge and unit tests covered timeout, cancellation with a closed session, idle disconnect, rerun and separate tool state. |
+| U4 · Results | Edge verified mouse and keyboard access during the decoration, two result sets, the 12-row limit, the readability mark and no replay after filtering or switching views. Unit tests covered rows that arrived while a viewed result was hidden. |
+| U5 · Reduced motion | Edge verified query and save feedback with reduced motion and canceled running row animations when the preference changed. |
+| U6 · Commands | Edge verified keyboard navigation, the Enter target, language changes in both directions and layout at the minimum window size. Windows Narrator verification is open. |
+| U7 · Saved cells | Edge fixture and unit tests covered confirmation, the correct cell after reload, the static mark with reduced motion, a changed primary key and a reload error. A packaged run against PostgreSQL is open. |
+| U8 · A10 | `firstRowReadable` is recorded separately from A10. The 20-run Windows release benchmark is open. The development machine has 4 physical cores and 23.8 GiB of RAM. |
+| U9 · Checks | TypeScript, Vite build, 38 unit tests and 46 Edge end-to-end tests passed. |
+| U10 · Contrast | The Run label and shortcut passed 4.5:1 in all 16 combinations of environment, theme and hover state in Edge. |
 
 Release sign-off remains open for the clean Windows 11 installation, the native CSV destination check, the first-use study, the reference-host benchmarks and the Windows IME, Narrator and display-scaling checks.

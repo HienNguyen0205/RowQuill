@@ -8,6 +8,7 @@ import { useMessage } from '../../app/strings';
 
 interface Props {
   profile: ConnectionProfile | null;
+  initialEngine?: Engine;
   credentialStorage?: CredentialStorage;
   onClose: () => void;
   onSave: (profile: ConnectionProfile, credential: CredentialChange, sshCredential?: CredentialChange, entraReceipt?: string) => Promise<unknown>;
@@ -23,10 +24,10 @@ const guid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export const removeConfirmation = 'Remove this connection and its saved credentials? Query history is kept.';
 
-export function ConnectionDialog({ profile, credentialStorage = 'windows', onClose, onSave, onTest, onOpenCa, onChooseSsh, onChooseSqlite, onForgetEntra, onRemove }: Props) {
+export function ConnectionDialog({ profile, initialEngine, credentialStorage = 'windows', onClose, onSave, onTest, onOpenCa, onChooseSsh, onChooseSqlite, onForgetEntra, onRemove }: Props) {
   const t = useMessage();
   const copy = Object.fromEntries(Object.entries(connectionCopy).map(([key, text]) => [key, t(text)])) as Record<keyof typeof connectionCopy, string>;
-  const [draft, setDraft] = useState(() => profile ? { ...profile } : newConnection());
+  const [draft, setDraft] = useState(() => profile ? { ...profile } : newConnection(initialEngine));
   const engine = engineOf(draft);
   const localFile = engine === 'sqlite';
   const entra = engine === 'postgres' && draft.entra;

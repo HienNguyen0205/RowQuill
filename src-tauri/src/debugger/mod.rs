@@ -184,7 +184,7 @@ impl Pair {
             connect_with_credentials(profile, credentials),
             connect_with_credentials(profile, credentials)
         )?;
-        let tag = format!("Rowquill debug target {}", uuid::Uuid::new_v4());
+        let tag = format!("RowQuill debug target {}", uuid::Uuid::new_v4());
         let row = target.client.query_one(
             &format!("SELECT pg_catalog.pg_backend_pid(), {SERVER_ID} WHERE pg_catalog.set_config('application_name', $1, false) = $1"),
             &[&tag],
@@ -195,7 +195,7 @@ impl Pair {
             .client
             // The extension looks up its own composite types with unqualified names.
             .batch_execute(&format!(
-                "SET application_name = 'Rowquill debug controller'; SET search_path = pg_catalog, {}",
+                "SET application_name = 'RowQuill debug controller'; SET search_path = pg_catalog, {}",
                 prepared.adapter
             ))
             .await
@@ -656,7 +656,7 @@ async fn shutdown(
         ).await.map_err(server_error)?.get(0);
         if closed { Ok(()) } else { Err(timed_out()) }
     }).await.unwrap_or_else(|_| Err(timed_out())).map_err(|_| issue(
-        "debug_cleanup", "Rowquill could not confirm that its debugger session closed. Check PostgreSQL server activity before retrying.",
+        "debug_cleanup", "RowQuill could not confirm that its debugger session closed. Check PostgreSQL server activity before retrying.",
     ))
 }
 

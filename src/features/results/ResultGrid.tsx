@@ -1,6 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, Columns3, Copy, Download, PanelRight, Search } from 'lucide-react';
-import { useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useMessage } from '../../app/strings';
 import { primaryShortcut, shortcutLabel } from '../../app/actions';
 import * as ipc from '../../ipc/client';
@@ -19,13 +19,14 @@ interface Props {
   rows: Row[]; columns: string[]; runId?: string; firstBatchSentAt?: number; truncated: boolean; running: boolean;
   density: Density; onDensity: (density: Density) => void;
   resultIndex?: number;
+  entrances?: Map<string, number>;
   table?: { id: string; sort?: SortOrder; onSort: (sort: SortOrder) => void; onEdit: (row: number, column: number) => void;
-    onDelete: (row: number) => void; marks: ReadonlyMap<number, { kind: 'insert' | 'update' | 'delete'; columns: string[] }> };
+    onDelete: (row: number) => void; marks: ReadonlyMap<number, { kind: 'insert' | 'update' | 'delete' | 'saved'; columns: string[]; savedAt?: number }> };
 }
 
 function displayCell(value: string | null) { return value == null ? 'NULL' : value === '' ? "''" : value.length > 1000 ? `${value.slice(0, 1000)}…` : value; }
 
-export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, running, density, onDensity, resultIndex = 0, table }: Props) {
+export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, running, density, onDensity, resultIndex = 0, table, entrances }: Props) {
   const t = useMessage();
   const scroll = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState('');
@@ -67,6 +68,79 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
     });
     return () => { window.cancelAnimationFrame(frame); if (next) window.cancelAnimationFrame(next); };
   }, [didRenderRows, firstBatchSentAt, runId]);
+  const rowAnimations = useRef(new Set<Animation>());
+  const mountedResult = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const cancel = () => {
+      for (const animation of rowAnimations.current) animation.cancel();
+      rowAnimations.current.clear();
+    };
+    const onChange = (event: MediaQueryListEvent) => { if (event.matches) cancel(); };
+    media?.addEventListener('change', onChange);
+    return () => { media?.removeEventListener('change', onChange); cancel(); };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!entrances || !runId || serverMode) return;
+    const key = `${runId}:${resultIndex}`;
+    const returning = mountedResult.current !== key && entrances.has(key);
+    mountedResult.current = key;
+    const from = entrances.get(key) ?? 0;
+    const to = Math.min(rows.length, 12);
+    if (to <= from) return;
+    entrances.set(key, to);
+    if (returning || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    for (const item of rowItems) {
+      const index = rowIds[item.index];
+      if (index < from || index >= to) continue;
+      const layer = scroll.current?.querySelector(`[data-source-row="${index}"] .row-ink`);
+      const animation = layer?.animate?.(
+        [{ transform: 'scaleX(0)', opacity: .55 }, { transform: 'scaleX(1)', opacity: 0 }],
+        { duration: 190, delay: (index - from) * 8, easing: 'cubic-bezier(.2,.8,.2,1)' },
+      );
+      if (!animation) continue;
+      rowAnimations.current.add(animation);
+      const remove = () => rowAnimations.current.delete(animation);
+      void animation.finished.then(remove, remove);
+    }
+  }, [entrances, runId, resultIndex, serverMode, rows.length, rowIds, rowItems]);
+
+  useEffect(() => {
+    if (firstBatchSentAt === undefined || !runId || resultIndex !== 0) return;
+    const emittedAt = firstBatchSentAt;
+    const name = 'rowquill.firstRowReadable';
+    if (performance.getEntriesByName(name).some(entry => (entry as PerformanceMark).detail?.runId === runId)) return;
+    const deadline = performance.now() + 1000;
+    let frame = requestAnimationFrame(check);
+    function check() {
+      const viewport = scroll.current;
+      const row = viewport?.querySelector<HTMLElement>('[data-source-row="0"]');
+      if (viewport && row) {
+        const visibleWidth = viewport.clientWidth + viewport.scrollLeft;
+        const visibleLeft = viewport.scrollLeft + rowNumberWidth;
+        const headers = Array.from(viewport.querySelectorAll<HTMLElement>('.grid-column'))
+          .filter(column => column.offsetLeft < visibleWidth && column.offsetLeft + column.offsetWidth > visibleLeft);
+        const cellsReady = getComputedStyle(row).clipPath === 'none' && getComputedStyle(row).opacity === '1'
+          && headers.length > 0 && headers.every(header => {
+            const cell = row.querySelector<HTMLElement>(`[aria-colindex="${header.getAttribute('aria-colindex')}"]`);
+            if (!cell || !cell.offsetWidth || !cell.offsetHeight) return false;
+            const style = getComputedStyle(cell);
+            return style.clipPath === 'none' && style.opacity === '1' && style.visibility === 'visible';
+          });
+        if (cellsReady) {
+          frame = requestAnimationFrame(() => {
+            performance.clearMarks(name);
+            performance.mark(name, { detail: { runId, elapsedMs: performance.timeOrigin + performance.now() - emittedAt } });
+          });
+          return;
+        }
+      }
+      if (performance.now() < deadline) frame = requestAnimationFrame(check);
+    }
+    return () => cancelAnimationFrame(frame);
+  }, [firstBatchSentAt, runId, resultIndex]);
+
   const clamp = (point: GridPoint) => ({ row: Math.min(Math.max(0, point.row), Math.max(0, rowIds.length - 1)),
     column: Math.min(Math.max(0, point.column), Math.max(0, visibleColumns.length - 1)) });
   const active = clamp(selection.active);
@@ -159,15 +233,16 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
               <span>{columns[id] || '(unnamed)'}</span>{displaySort?.column === id && (displaySort.ascending ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
             </button>; })}
           </div>
-          {rowItems.map(item => <div className="grid-row" role="row" key={rowIds[item.index]} aria-rowindex={item.index + 2} style={{ transform: `translateY(${item.start}px)`, height: item.size }}>
-            <div className="grid-number" role="rowheader" style={{ width: rowNumberWidth }}>{item.index + 1}{table?.marks.get(rowIds[item.index]) && <span className="table-mark" title={table.marks.get(rowIds[item.index])!.kind}>●</span>}</div>
+          {rowItems.map(item => <div className="grid-row" role="row" key={rowIds[item.index]} aria-rowindex={item.index + 2} data-source-row={rowIds[item.index]} style={{ transform: `translateY(${item.start}px)`, height: item.size }}>
+            <div className="grid-number" role="rowheader" style={{ width: rowNumberWidth }}>{item.index + 1}{table?.marks.get(rowIds[item.index]) && table.marks.get(rowIds[item.index])?.kind !== 'saved' && <span className="table-mark" title={table.marks.get(rowIds[item.index])!.kind}>●</span>}</div>
             {columnItems.map(column => {
               const value = rows[rowIds[item.index]]?.[visibleColumns[column.index]] ?? null;
               const chosen = item.index >= selected.top && item.index <= selected.bottom && column.index >= selected.left && column.index <= selected.right;
               const mark = table?.marks.get(rowIds[item.index]);
-              const pending = mark && (mark.kind !== 'update' || mark.columns.includes(columns[visibleColumns[column.index]])) ? mark.kind : undefined;
-              return <div className={`grid-cell${chosen ? ' grid-selected' : ''}${item.index === active.row && column.index === active.column ? ' grid-active' : ''}${value == null || value === '' ? ' null-cell' : numberText.test(value) ? ' numeric-cell' : ''}`} key={column.key} role="gridcell" data-edit={pending} id={cellId(item.index, column.index)} aria-colindex={column.index + 2} aria-selected={chosen} style={{ left: column.start, width: column.size }} onClick={event => { scroll.current?.focus({ preventScroll: true }); choose({ row: item.index, column: column.index }, event.shiftKey, false); }} onDoubleClick={() => table ? table.onEdit(rowIds[item.index], visibleColumns[column.index]) : setInspect(true)}>{displayCell(value)}</div>;
+              const pending = mark && (!['update', 'saved'].includes(mark.kind) || mark.columns.includes(columns[visibleColumns[column.index]])) ? mark.kind : undefined;
+              return <div className={`grid-cell${chosen ? ' grid-selected' : ''}${item.index === active.row && column.index === active.column ? ' grid-active' : ''}${value == null || value === '' ? ' null-cell' : numberText.test(value) ? ' numeric-cell' : ''}`} key={column.key} role="gridcell" data-edit={pending} id={cellId(item.index, column.index)} aria-colindex={column.index + 2} aria-selected={chosen} style={{ left: column.start, width: column.size }} onClick={event => { scroll.current?.focus({ preventScroll: true }); choose({ row: item.index, column: column.index }, event.shiftKey, false); }} onDoubleClick={() => table ? table.onEdit(rowIds[item.index], visibleColumns[column.index]) : setInspect(true)}>{displayCell(value)}{pending === 'saved' && mark?.savedAt !== undefined && <SavedTick key={mark.savedAt} savedAt={mark.savedAt} />}</div>;
             })}
+            {entrances && rowIds[item.index] < 12 && <span className="row-ink" aria-hidden="true" />}
           </div>)}
         </div>
         {!rowIds.length && <p className="table-no-rows">{running ? 'Waiting for rows…' : filter ? 'No loaded rows match this filter.' : 'No rows returned.'}</p>}
@@ -187,4 +262,8 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
       </div><footer className="dialog-footer"><button className="quiet-button" disabled={exporting} onClick={() => setExportDraft(undefined)}>Cancel</button><button className="primary-button" disabled={exporting} onClick={() => void exportCsv()}>{exporting ? 'Saving…' : 'Choose file…'}</button></footer>
     </TableDialog>}
   </div>;
+}
+function SavedTick({ savedAt }: { savedAt: number }) {
+  const [elapsed] = useState(() => Math.max(0, Date.now() - savedAt));
+  return <span className="saved-tick" style={{ animationDelay: `-${elapsed}ms` }} aria-hidden="true">✓</span>;
 }

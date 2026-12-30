@@ -217,7 +217,7 @@ pub async fn open_tunnel(
         let mut handle = client::connect(options, (config.host.as_str(), config.port), handler).await.map_err(|_| match verification.load(Ordering::Relaxed) {
             2 => AppError::new("ssh_host_unknown", "The SSH host key is not trusted. Verify the key and update known_hosts.", false),
             3 => AppError::new("ssh_host_key_changed", "The SSH host key changed. Verify the server before updating known_hosts.", false),
-            4 => AppError::new("ssh_known_hosts", "Rowquill could not read the SSH known_hosts file.", false),
+            4 => AppError::new("ssh_known_hosts", "RowQuill could not read the SSH known_hosts file.", false),
             _ => AppError::new("ssh_connect", "Could not establish an SSH connection. Check the host and port.", true),
         })?;
         let result = match &config.auth {

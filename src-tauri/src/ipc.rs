@@ -36,7 +36,7 @@ pub(crate) struct AppInfo {
 #[tauri::command]
 pub(crate) fn app_info() -> AppInfo {
     AppInfo {
-        name: "Rowquill",
+        name: "RowQuill",
         version: env!("CARGO_PKG_VERSION"),
         credential_storage: if cfg!(windows) {
             "windows"
@@ -428,7 +428,7 @@ pub(crate) async fn pick_file(
 async fn read_text(path: &std::path::Path, limit: u64) -> Result<String, AppError> {
     let metadata = tokio::fs::metadata(path)
         .await
-        .map_err(|_| file_error("Rowquill could not read the selected file."))?;
+        .map_err(|_| file_error("RowQuill could not read the selected file."))?;
     if !metadata.is_file() || metadata.len() > limit {
         return Err(file_error(
             "The selected file is too large or is not a regular file.",
@@ -563,8 +563,8 @@ pub(crate) async fn save_sql_file(
     let display_path = path.to_string_lossy().into_owned();
     tokio::task::spawn_blocking(move || write_sql_file(&path, &text))
         .await
-        .map_err(|_| file_error("Rowquill could not save the selected file."))?
-        .map_err(|_| file_error("Rowquill could not save the selected file."))?;
+        .map_err(|_| file_error("RowQuill could not save the selected file."))?
+        .map_err(|_| file_error("RowQuill could not save the selected file."))?;
     Ok(Some(SavedSqlFile {
         name,
         path: display_path,
@@ -683,7 +683,7 @@ pub(crate) async fn start_query(
     } else if let Some(sql) = history_sql
         && workspace.record(&profile, &sql).is_err()
     {
-        eprintln!("Rowquill could not write query history.");
+        eprintln!("RowQuill could not write query history.");
     }
     started
 }

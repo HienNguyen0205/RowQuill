@@ -7,7 +7,7 @@ final class InstalledAppTests: XCTestCase {
         continueAfterFailure = false
         let appURL = URL(fileURLWithPath: workspaceRoot)
             .appendingPathComponent("Applications")
-            .appendingPathComponent("Rowquill.app")
+            .appendingPathComponent("RowQuill.app")
         let app = XCUIApplication(url: appURL)
         app.launchEnvironment["ROWQUILL_ACCEPTANCE_WORKSPACE"] = workspaceRoot
         app.launch()

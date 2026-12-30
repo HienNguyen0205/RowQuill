@@ -3,7 +3,9 @@ import { mountFixture } from './mvpFixture';
 
 test('vietnamese_palette_matches_and_preserves_ime', async ({ page }) => {
   await mountFixture(page);
+  await page.locator('summary[aria-label="Settings"]').click();
   await page.getByRole('combobox', { name: 'Interface language' }).selectOption('vi-VN');
+  await page.keyboard.press('Escape');
   await expect(page.locator('html')).toHaveAttribute('lang', 'vi-VN');
   await page.keyboard.press('ControlOrMeta+Shift+p');
   const palette = page.getByRole('dialog', { name: 'Bảng lệnh' });
@@ -23,7 +25,9 @@ test('vietnamese_panels_are_translated', async ({ page }) => {
   await page.getByRole('treeitem', { name: 'orders' }).press('Shift+F10');
   await page.getByRole('button', { name: 'Open data preview' }).press('Enter');
   await expect(page.getByRole('gridcell', { name: 'Sài Gòn' })).toBeVisible();
+  await page.locator('summary[aria-label="Settings"]').click();
   await page.getByRole('combobox', { name: 'Interface language' }).selectOption('vi-VN');
+  await page.keyboard.press('Escape');
 
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+h' : 'Control+Alt+h');
   const history = page.getByRole('dialog', { name: 'Lịch sử truy vấn' });

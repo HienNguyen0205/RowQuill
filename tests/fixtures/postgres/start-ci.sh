@@ -3,7 +3,7 @@ set -euo pipefail
 
 version="${1:?PostgreSQL version required}"
 fixture="$(mktemp -d)"
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$fixture/ca.key" -out "$fixture/ca.pem" -days 2 -subj '/CN=Rowquill CI CA'
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$fixture/ca.key" -out "$fixture/ca.pem" -days 2 -subj '/CN=RowQuill CI CA'
 openssl req -newkey rsa:2048 -nodes -keyout "$fixture/server.key" -out "$fixture/server.csr" -subj '/CN=localhost'
 printf '%s\n' 'subjectAltName=DNS:localhost' > "$fixture/server.ext"
 openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.pem" -CAkey "$fixture/ca.key" -CAcreateserial -out "$fixture/server.crt" -days 2 -extfile "$fixture/server.ext"

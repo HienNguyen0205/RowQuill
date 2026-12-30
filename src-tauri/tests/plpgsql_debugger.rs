@@ -163,7 +163,7 @@ $body$;
             if scenario == Scenario::LoseController {
                 let closed = observer.client.query_one(
                     "SELECT pg_catalog.pg_terminate_backend(pid, 1000) FROM pg_catalog.pg_stat_activity
-                     WHERE usename=$1 AND application_name='Rowquill debug controller'",
+                     WHERE usename=$1 AND application_name='RowQuill debug controller'",
                     &[&owner],
                 ).await.unwrap().get::<_, bool>(0);
                 assert!(closed, "fixture controller disconnected");
@@ -175,7 +175,7 @@ $body$;
                     loop {
                         let sleeping = observer.client.query_one(
                             "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity
-                             WHERE usename=$1 AND application_name LIKE 'Rowquill debug target %' AND wait_event = 'PgSleep')",
+                             WHERE usename=$1 AND application_name LIKE 'RowQuill debug target %' AND wait_event = 'PgSleep')",
                             &[&owner],
                         ).await.unwrap().get::<_, bool>(0);
                         if sleeping {
@@ -214,7 +214,7 @@ $body$;
         assert_eq!(count, 0, "fixture execution must roll back");
         timeout(Duration::from_secs(3), async {
             loop {
-                let leaked = observer.client.query_one("SELECT count(*) FROM pg_stat_activity WHERE usename=$1 AND application_name LIKE 'Rowquill debug%'", &[&owner]).await.unwrap().get::<_, i64>(0);
+                let leaked = observer.client.query_one("SELECT count(*) FROM pg_stat_activity WHERE usename=$1 AND application_name LIKE 'RowQuill debug%'", &[&owner]).await.unwrap().get::<_, i64>(0);
                 if leaked == 0 {
                     break;
                 }

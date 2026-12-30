@@ -172,5 +172,5 @@ pub fn run() {
             ipc::clear_history,
         ])
         .run(tauri::generate_context!())
-        .expect("run Rowquill desktop application");
+        .expect("run RowQuill desktop application");
 }

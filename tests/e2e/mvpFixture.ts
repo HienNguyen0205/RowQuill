@@ -1,9 +1,10 @@
+import type { AppError, Environment, SessionStatus } from '../../src/ipc/contracts';
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean } = {}) {
-  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport, holdRemoval, holdQuery, ignoreCancel }) => {
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean; environment?: Environment; extraLocal?: boolean; holdProfiles?: boolean; multipleResults?: boolean } = {}) {
+  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport, holdRemoval, holdQuery, ignoreCancel, environment, extraLocal, holdProfiles, multipleResults }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
-    const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
+    const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: environment ?? 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
     const schema = { ...database, name: 'public', kind: 'schema', schema: 'public' };
     const table = { ...schema, name: 'orders', kind: 'table' };
@@ -40,17 +41,23 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let activityUnavailable = false;
     let debuggerCloseUnavailable = false;
     let saveUnavailable = false;
-    let finishQuery: ((status: string) => void) | undefined;
+    type FinishOptions = { error?: AppError; sessionClosed?: boolean; sessionStatus?: SessionStatus };
+    let finishQuery: ((status: string, options?: FinishOptions) => void) | undefined;
+    let sessionAlive = true;
+    let releaseProfiles: (() => void) | undefined;
+    const profilesReady = holdProfiles ? new Promise<void>(resolve => { releaseProfiles = resolve; }) : Promise.resolve();
+    const secondLocal = { ...example, id: 'b045ca8f-8d23-4e33-8f11-0878c1c223af', label: 'Second Local', environment: 'local' };
     let joinTarget = '/fixtures/orders.sqlite';
     let joinPreview: { id: string; target: string } | undefined;
     const sqlite = { ...example, id: '7d4fa964-b519-4cc2-9c7d-caf8dd2391e1', label: 'Local SQLite', engine: 'sqlite', database: 'main' };
     const azure = { ...example, host: 'qa.postgres.database.azure.com', user: 'reader@example.com', entra: {
       tenantId: 'ddddd9a8-715b-461a-b010-9cfeec4abea9', clientId: '444449a8-715b-461a-b010-9cfeec4abea9',
     } };
-    let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : crossSource ? [example, sqlite] : entraTransaction ? [azure] : [example]));
+    let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : crossSource ? [example, sqlite] : entraTransaction ? [azure] : extraLocal ? [example, secondLocal] : [example]));
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
-    host.__rowquillFixture = { exports, invocations, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string) => finishQuery?.(status), failSaves: () => { saveUnavailable = true; }, stageGitFile: () => { externallyStaged = true; },
+    host.__rowquillFixture = { exports, invocations, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
+      disconnectSession: () => { sessionAlive = false; }, releaseProfiles: () => releaseProfiles?.(), failSaves: () => { saveUnavailable = true; }, stageGitFile: () => { externallyStaged = true; },
       retargetJoin: () => { joinTarget = '/fixtures/replacement.sqlite'; },
       failActivity: () => { activityUnavailable = true; }, failDebuggerClose: () => { debuggerCloseUnavailable = true; }, close: () => {
       const id = events.get('tauri://close-requested');
@@ -66,7 +73,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
         switch (command) {
           case 'plugin:event|listen': events.set(String(args.event), Number(args.handler)); return Number(args.handler);
           case 'plugin:event|unlisten': case 'plugin:window|destroy': return;
-          case 'app_info': return { name: 'Rowquill', version: '1.0.0', credentialStorage: 'windows' };
+          case 'app_info': return { name: 'RowQuill', version: '1.0.0', credentialStorage: 'windows' };
           case 'prepare_plpgsql_debugger': return { signature: '"public"."apply_value"(IN n integer)',
             callSql: 'CALL "public"."apply_value"($1::pg_catalog.text::"pg_catalog"."int4")', arguments: [{ name: 'n', dataType: 'integer' }],
             source: '\nDECLARE total integer;\nBEGIN\n  total := n + 1;\n  PERFORM total;\n  RAISE NOTICE \'ok\';\nEND;\n' };
@@ -143,7 +150,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             { id: '42', user: 'postgres', state: 'idle in transaction', stateSeconds: 25, transactionSeconds: 31, waitType: 'Client', waitEvent: 'ClientRead', blockers: [] },
             ] };
           }
-          case 'list_profiles': return profiles;
+          case 'list_profiles': await profilesReady; return profiles;
           case 'save_profile': {
             const { profile } = args.request as { profile: typeof example };
             profiles = [...profiles.filter((item: typeof example) => item.id !== profile.id), profile];
@@ -233,11 +240,11 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             return { status: 'committed', operationIndex: null, error: null };
           }
           case 'resolve_statement': return { startUtf16: 0, endUtf16: String(args.text).length };
-          case 'open_session': return crypto.randomUUID();
+          case 'open_session': sessionAlive = true; return crypto.randomUUID();
           case 'close_session': case 'release_result': return;
           case 'cancel_query': if (!ignoreCancel) window.setTimeout(() => finishQuery?.('cancelled'), 200); return;
           case 'explain_query': return new Promise(() => {});
-          case 'session_alive': return true;
+          case 'session_alive': return sessionAlive;
           case 'transaction_status': return entraTransaction ? 'inTransaction' : 'idle';
           case 'ack_rows': pending.get(String(args.runId))?.(); return;
           case 'start_query': {
@@ -255,12 +262,40 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
               return;
             }
             if (holdQuery) {
-              finishQuery = status => {
+              finishQuery = (status, options) => {
                 finishQuery = undefined;
                 invocations.push(`query ${status}`);
-                deliver({ type: 'finished', runId, status, elapsedMs: 12, displayedRows: 0, truncated: false, affectedRows: null, error: null, sessionClosed: false, sessionStatus: 'idle' });
+                deliver({ type: 'finished', runId, status, elapsedMs: 12, displayedRows: 0, truncated: false, affectedRows: null, error: null, sessionClosed: false, sessionStatus: 'idle', ...options });
               };
               deliver({ type: 'resultStarted', runId, resultIndex: 0, columns: ['n'] });
+              return;
+            }
+            if (multipleResults) {
+              let resultIndex = 0;
+              let batchSeq = 0;
+              let offset = 0;
+              const emit = () => {
+                if (offset === 0) deliver({ type: 'resultStarted', runId, resultIndex, columns: ['n', 'customer'] });
+                const count = offset === 0 ? 1 : 29;
+                const rows = Array.from({ length: count }, (_, index) => [String(offset + index + 1), `Customer ${resultIndex + 1}`]);
+                offset += count;
+                const emittedAtMs = Date.now();
+                pending.set(runId, () => {
+                  if (offset === 30) {
+                    deliver({ type: 'resultCompleted', runId, resultIndex });
+                    if (++resultIndex === 2) {
+                      pending.delete(runId);
+                      deliver({ type: 'finished', runId, status: 'succeeded', elapsedMs: 25, displayedRows: 60,
+                        truncated: false, error: null, sessionClosed: false, sessionStatus: 'idle' });
+                      return;
+                    }
+                    offset = 0;
+                  }
+                  window.setTimeout(emit, 30);
+                });
+                deliver({ type: 'rows', runId, resultIndex, rows, batchSeq: batchSeq++, emittedAtMs });
+              };
+              emit();
               return;
             }
             const columns = large ? ['n', 'customer', ...Array.from({ length: 10 }, (_, index) => `column_${index + 3}`)] : ['n', 'customer'];
@@ -281,7 +316,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
                 return [n === 0 ? '9223372036854775807' : String(n + 1), n === 0 ? 'Sài Gòn' : 'Đà Nẵng', ...columns.slice(2).map(name => `${name}:${n}`)];
               });
               offset += size;
-              deliver({ type: 'rows', runId, resultIndex: 0, batchSeq: batchSeq++, rows });
+              deliver({ type: 'rows', runId, resultIndex: 0, batchSeq: batchSeq++, rows, emittedAtMs: Date.now() });
             }
             pending.set(runId, next);
             window.setTimeout(next, 20);

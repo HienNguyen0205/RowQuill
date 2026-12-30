@@ -69,5 +69,5 @@ fn main() {
             "clear_history",
         ]),
     ))
-    .expect("build Rowquill desktop permissions");
+    .expect("build RowQuill desktop permissions");
 }

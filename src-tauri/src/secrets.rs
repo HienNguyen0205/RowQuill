@@ -10,7 +10,7 @@ pub trait CredentialStore: Send + Sync {
 fn credential_error() -> AppError {
     AppError::new(
         "credentials",
-        "Rowquill could not access the operating system credential store.",
+        "RowQuill could not access the operating system credential store.",
         true,
     )
 }

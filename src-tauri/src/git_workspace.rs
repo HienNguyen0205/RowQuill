@@ -59,7 +59,7 @@ fn path_error() -> AppError {
 fn diff_error() -> AppError {
     failure(
         "git_diff",
-        "Rowquill could not read the diff for this SQL file.",
+        "RowQuill could not read the diff for this SQL file.",
     )
 }
 

@@ -11,7 +11,7 @@ export function HelpPanel({ actions, onClose }: { actions: Action[]; onClose: ()
     return action?.shortcut ? [[action.shortcut, strings[action.labelKey]]] : [];
   });
   shortcuts.push(['F6', t('Switch panel')], ['F2', t('Edit the selected table cell')], [paletteShortcut(), strings.palette]);
-  return <TableDialog title={strings.help} description={`Rowquill ${version}`} onClose={onClose}>
+  return <TableDialog title={strings.help} description={`RowQuill ${version}`} onClose={onClose}>
     <div className="table-dialog-content">
       <p>Windows · macOS · Ubuntu</p>
       <p>PostgreSQL 16–18 · MySQL 8.4 · SQLite 3</p>

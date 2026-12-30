@@ -1,5 +1,5 @@
 import { Braces, CircleAlert, CircleCheck, Grid2X2, LoaderCircle, MessageSquareText, Terminal, Workflow } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { errorMessage, type ExplainPlan } from '../../ipc/contracts';
 import { useMessage } from '../../app/strings';
 import { ExplainPanel } from '../explain/ExplainPanel';
@@ -8,7 +8,7 @@ import type { ResultState } from './results';
 import { ResultGrid } from './ResultGrid';
 import type { Density } from './gridModel';
 
-export function ResultsPreview({ result, source, runId, plan, runShortcut, density = 'normal', onDensity = () => {} }: { result: ResultState; source?: string; runId?: string; plan?: ExplainPlan; runShortcut?: string; density?: Density; onDensity?: (density: Density) => void }) {
+export function ResultsPreview({ result, source, runId, plan, runShortcut, entrances, welcome, density = 'normal', onDensity = () => {} }: { result: ResultState; source?: string; runId?: string; plan?: ExplainPlan; runShortcut?: string; entrances?: Map<string, number>; welcome?: ReactNode; density?: Density; onDensity?: (density: Density) => void }) {
   const t = useMessage();
   const [view, setView] = useState<'rows' | 'messages' | 'plan'>(plan ? 'plan' : 'rows');
   const [index, setIndex] = useState(0);
@@ -29,7 +29,11 @@ export function ResultsPreview({ result, source, runId, plan, runShortcut, densi
       <div className="result-meta">{source && <span className="result-source">{source}</span>}{result.truncated && <span title="Only the retained preview rows are shown" className="notice-warning">Truncated</span>}{result.elapsedMs !== undefined && <span>{result.elapsedMs.toLocaleString()} ms</span>}</div>
     </div>
     {result.error && <div role="alert" className="result-alert"><CircleAlert size={15} /><span>{errorMessage(result.error)}</span>{result.error.details && <small>{result.error.details}</small>}</div>}
-    {view === 'rows' && current.columns.length > 0 && result.status === 'cancelled' &&
+    {!result.error && (result.status === 'failed' || result.status === 'disconnected') && current.columns.length > 0 &&
+      <div role="alert" className="result-alert"><CircleAlert size={15} />{t(result.status === 'failed' ? 'Query failed' : 'Session disconnected')}</div>}
+    {working && (view !== 'rows' || current.columns.length > 0) &&
+      <span className="query-progress" role="status"><LoaderCircle size={13} className="spin" aria-hidden="true" />{t(result.status === 'cancelling' ? 'Cancelling query' : 'Running query')}</span>}
+    {current.columns.length > 0 && result.status === 'cancelled' && !result.error &&
       <div role="status" className="result-warning"><CircleAlert size={15} /> {t('Query cancelled')}</div>}
     {result.truncated && result.status === 'running' &&
       <div role="status" className="result-warning"><CircleAlert size={15} /> {t('The preview limit is reached. The query is still running; cancel it if you do not need the remaining rows.')}</div>}
@@ -38,10 +42,10 @@ export function ResultsPreview({ result, source, runId, plan, runShortcut, densi
       {result.error && <p className="notice-error">{errorMessage(result.error)}</p>}
       {result.messages.map((message, index) => <p key={index}>{message}</p>)}
       {!messagesAvailable && <p>{t('No database messages.')}</p>}
-    </div> : current.columns.length > 0 ? <ResultGrid key={index} rows={current.rows} columns={current.columns} runId={runId} resultIndex={index} firstBatchSentAt={current.firstBatchSentAt} truncated={!!result.truncated} running={working} density={density} onDensity={onDensity} /> : <div className="results-empty" role="status">
+    </div> : current.columns.length > 0 ? <ResultGrid key={index} entrances={entrances} rows={current.rows} columns={current.columns} runId={runId} resultIndex={index} firstBatchSentAt={current.firstBatchSentAt} truncated={!!result.truncated} running={working} density={density} onDensity={onDensity} /> : result.status === 'idle' && welcome ? welcome : <div className="results-empty" role="status">
       {working ? <><span className="section-icon"><LoaderCircle size={22} className="spin" /></span><strong>{t(result.status === 'cancelling' ? 'Cancelling query' : 'Running query')}</strong><span>{t('Waiting for the database')}</span></> :
         result.status === 'succeeded' || current.affectedRows !== undefined ? <><span className="section-icon"><CircleCheck size={22} /></span><strong>{t('Statement completed')}</strong><span>{current.affectedRows ?? '0'} {t('affected rows')}</span></> :
-          result.status === 'failed' || result.status === 'disconnected' || result.status === 'cancelled' ? <><span className="section-icon"><Terminal size={21} /></span><strong>{t(result.status === 'cancelled' ? 'Query cancelled' : result.status === 'disconnected' ? 'Session disconnected' : 'Query failed')}</strong><span>{t('SQL is still available in the editor.')}</span></> :
+          result.status === 'failed' || result.status === 'disconnected' || result.status === 'cancelled' ? <><span className="section-icon"><Terminal size={21} /></span><strong>{t(result.status === 'cancelled' && !result.error ? 'Query cancelled' : result.status === 'disconnected' ? 'Session disconnected' : 'Query failed')}</strong><span>{t('SQL is still available in the editor.')}</span></> :
             <><span className="section-icon"><Braces size={22} /></span><strong>{t('Query results appear here')}</strong>{runShortcut && <span>{t('Run the current statement with')} <kbd>{runShortcut}</kbd></span>}</>}
     </div>}
   </div>;

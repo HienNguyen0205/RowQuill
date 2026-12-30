@@ -1,4 +1,4 @@
--- Run in a disposable Rowquill acceptance database.
+-- Run in a disposable RowQuill acceptance database.
 CREATE SCHEMA IF NOT EXISTS rowquill_demo;
 CREATE TABLE IF NOT EXISTS rowquill_demo.orders (
     id bigint PRIMARY KEY,

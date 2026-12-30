@@ -7,6 +7,7 @@ test('restores draft, pane size and theme after a reload', async ({ page }) => {
   const editor = page.getByRole('textbox', { name: 'SQL editor input' });
   await editor.press('ControlOrMeta+a');
   await page.keyboard.insertText('SELECT 42 -- restored draft');
+  await page.locator('summary[aria-label="Settings"]').click();
   await page.getByRole('button', { name: 'Toggle light / dark theme' }).click();
   const splitter = page.getByRole('separator', { name: 'Connections width' });
   await splitter.press('ArrowRight');
@@ -33,7 +34,7 @@ async function openTransaction(page: Page) {
 const invocations = (page: Page) => page.evaluate(() => (window as unknown as { __rowquillFixture: { invocations: string[] } }).__rowquillFixture.invocations);
 const closeWindow = (page: Page) => page.evaluate(() => (window as unknown as { __rowquillFixture: { close(): unknown } }).__rowquillFixture.close());
 
-const closeQuestion = 'Some consoles have a running query or an open transaction. Close Rowquill and lose uncommitted work?';
+const closeQuestion = 'Some consoles have a running query or an open transaction. Close RowQuill and lose uncommitted work?';
 
 function answerPrompts(page: Page, accept: boolean) {
   const messages: string[] = [];

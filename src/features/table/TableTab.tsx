@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Filter, Plus, RefreshCw, Shield, Table2 } from 'lucide-react';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useMessage } from '../../app/strings';
 import * as ipc from '../../ipc/client';
 import { errorMessage, type EditOperation, type EditReport, type EditValues, type ObjectRef, type TableBrowseRequest, type TableColumn, type TablePage } from '../../ipc/contracts';
@@ -56,6 +56,9 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState('');
   const [report, setReport] = useState<EditReport>();
+  const [savedCount, setSavedCount] = useState(0);
+  const [saved, setSaved] = useState<{ page: TablePage; request: TableBrowseRequest; revision: number; columns: Map<string, string[]>; at: number }>();
+  const pendingSaved = useRef<{ revision: number; request: TableBrowseRequest; columns: Map<string, string[]> } | undefined>(undefined);
   const [changes, setChanges] = useState<PendingEdit[]>([]);
   const [cell, setCell] = useState<{ index: number; column: TableColumn; value: string | null }>();
   const [insert, setInsert] = useState(false);
@@ -68,17 +71,37 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
     let live = true;
     setLoading(true);
     setError('');
-    void ipc.browseTable(request).then(result => { if (live) setPage(result); })
-      .catch(problem => { if (live) { setPage(undefined); setError(errorMessage(problem)); } })
+    const pending = pendingSaved.current;
+    void ipc.browseTable(request).then(result => {
+      if (!live) return;
+      setPage(result);
+      if (pending?.revision === revision && pending.request === request) {
+        setSaved({ page: result, request, revision, columns: pending.columns, at: Date.now() });
+      } else setSaved(undefined);
+      pendingSaved.current = undefined;
+    })
+      .catch(problem => { if (live) { setPage(undefined); setSaved(undefined); pendingSaved.current = undefined; setError(errorMessage(problem)); } })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [request, revision]);
 
+  useEffect(() => {
+    if (!saved) return;
+    const timer = window.setTimeout(() => setSaved(undefined), Math.max(0, 900 - (Date.now() - saved.at)));
+    return () => window.clearTimeout(timer);
+  }, [saved]);
+
   const display = useMemo(() => {
     const rows = page?.rows.map(row => [...row.cells]) ?? [];
     const displayIds = rows.map((_, index) => index);
-    const marks = new Map<number, { kind: EditOperation['kind']; columns: string[] }>();
+    const marks = new Map<number, { kind: EditOperation['kind'] | 'saved'; columns: string[]; savedAt?: number }>();
     if (!page) return { rows, marks, displayIds };
+    if (!loading && !changes.length && saved?.page === page && saved.request === request && saved.revision === revision) {
+      page.rows.forEach((row, index) => {
+        const columns = row.identity && saved.columns.get(JSON.stringify(row.identity.originalPk));
+        if (columns) marks.set(index, { kind: 'saved', columns, savedAt: saved.at });
+      });
+    }
     for (const { row, operation } of changes) {
       const values = operation.kind === 'delete' ? {} : operation.values;
       const displayRow = operation.kind === 'insert' ? rows.length : row;
@@ -91,9 +114,11 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
       }
     }
     return { rows, marks, displayIds };
-  }, [page, changes]);
+  }, [page, changes, loading, saved, request, revision]);
 
   function stage(next: PendingEdit[]) {
+    setSaved(undefined);
+    setSavedCount(0);
     setChanges(next);
     onDirty(next.length > 0);
     if (report?.status !== 'unknown' && report?.status !== 'conflict') setReport(undefined);
@@ -151,12 +176,27 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
 
   async function apply() {
     if (!page || !mutable || !changes.length) return;
+    setSavedCount(0);
+    setSaved(undefined);
     setApplying(true);
     onApplying?.(true);
     try {
       const outcome = await ipc.applyTableEdits({ table: page.table, operations: changes.map(change => change.operation) });
       setReport(outcome);
-      if (outcome.status === 'committed') { discard(); setRevision(value => value + 1); }
+      if (outcome.status === 'committed') {
+        const columns = new Map<string, string[]>();
+        for (const { operation } of changes) {
+          if (operation.kind !== 'update') continue;
+          const names = Object.keys(operation.values);
+          if (names.some(name => page.table.primaryKey.includes(name))) continue;
+          columns.set(JSON.stringify(operation.identity.originalPk), names);
+        }
+        pendingSaved.current = { request, revision: revision + 1, columns };
+        discard();
+        setSavedCount(changes.length);
+        setLoading(true);
+        setRevision(revision + 1);
+      }
     } catch (problem) {
       setReport({ status: 'unknown', operationIndex: null, error: { code: 'edit_ipc', message: `${errorMessage(problem)} Verify the database before retrying.`, retryable: false } });
     } finally { setApplying(false); onApplying?.(false); }
@@ -183,6 +223,7 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
     </form>
     {error && <p className="table-banner notice-error" role="alert">{error}</p>}
     {(locked || page?.readOnlyReason) && <p className="table-banner"><Shield size={14} />{t(locked ? 'Grid edits are disabled for this connection.' : page?.readOnlyReason ?? '')}</p>}
+    <div role="status" className={savedCount ? 'table-banner' : 'sr-only'}>{savedCount > 0 && t(savedCount === 1 ? 'Saved 1 change' : 'Saved {count} changes').replace('{count}', String(savedCount))}</div>
     {loading && <p className="table-banner" role="status">{t('Loading table page…')}</p>}
     {page && <ResultGrid key={`${revision}:${request.cursor}:${selectedSort?.column}:${selectedSort?.descending}:${JSON.stringify(request.filters)}`} rows={display.rows} columns={columns.map(column => column.name)} truncated={false} running={loading} density={density} onDensity={onDensity}
       table={{ id, marks: display.marks, onSort: updateSort, onEdit: editCell, onDelete: stageDelete,

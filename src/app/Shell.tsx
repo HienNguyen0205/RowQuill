@@ -1,13 +1,18 @@
-import { ChevronRight, Feather, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ActionRegistry, keyboardShortcut, paletteShortcut, shortcutLabel } from './actions';
 import { searchKey, useStrings } from './strings';
 import { CommandPalette } from './CommandPalette';
+import logo from './logo.svg';
+import { InkLine, type InkState } from './InkLine';
+import type { Environment } from '../ipc/contracts';
 
 interface Dimensions { explorerWidth: number; resultsHeight: number }
 
 interface Props {
   activeTabId: string;
+  environment?: Environment;
+  ink?: InkState;
   actions: ActionRegistry;
   explorer: ReactNode;
   editor: ReactNode;
@@ -104,9 +109,9 @@ export function WorkspaceShell(props: Props) {
 
   const layout = { '--explorer-width': `${explorerWidth}px`, '--results-height': `${resultsHeight}px` } as CSSProperties;
 
-  return <div className="workspace-shell" style={layout}>
+  return <div className="workspace-shell" data-env={props.environment} style={layout}>
     <header className="topbar">
-      <div className="brand"><span className="brand-mark"><Feather size={19} /></span><strong>{strings.brand}</strong><ChevronRight size={14} className="brand-divider" /><span className="workspace-label">{strings.workspace}</span></div>
+      <div className="brand"><img className="brand-mark" src={logo} alt="" width={28} height={28} /><strong>{strings.brand}</strong></div>
       <button className="command-button" onClick={openPalette}><Search size={15} /><span>{strings.search}</span><kbd>{shortcutLabel(paletteShortcut())}</kbd></button>
       <div className="topbar-controls">{props.context}{props.controls}</div>
     </header>
@@ -125,7 +130,7 @@ export function WorkspaceShell(props: Props) {
           onFocus={event => { if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLTextAreaElement>('.monaco-editor textarea')?.focus(); }}>{props.editor}</section>
         <div className="splitter horizontal" role="separator" aria-label="Results height" aria-orientation="horizontal" aria-valuemin={155} aria-valuemax={480} aria-valuenow={resultsHeight} tabIndex={0}
           onKeyDown={event => { if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); resize({ resultsHeight: Math.min(480, Math.max(155, resultsHeight + (event.key === 'ArrowUp' ? 12 : -12))) }); } }}
-          onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resize({ resultsHeight: Math.min(480, Math.max(155, window.innerHeight - event.clientY - 28)) }); }} />
+          onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resize({ resultsHeight: Math.min(480, Math.max(155, window.innerHeight - event.clientY - 28)) }); }}><InkLine state={props.ink ?? 'idle'} /></div>
         <section className="results-panel" ref={results} tabIndex={-1} aria-label={strings.results}
           onFocus={event => { if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus(); }}>{props.results}</section>
         </div>

@@ -817,7 +817,7 @@ pub fn rename(text: &str, cursor: u32, new_name: &str) -> Result<Rename, AppErro
     if !graph.supported || graph.duplicate {
         return Err(error(
             "rename_scope",
-            "This query has a source or scope that Rowquill cannot rename safely.",
+            "This query has a source or scope that RowQuill cannot rename safely.",
         ));
     }
     let at_cursor = |span: Span| {

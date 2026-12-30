@@ -1,4 +1,4 @@
-name: Rowquill CI
+name: RowQuill CI
 
 on: [push, pull_request]
 
@@ -120,7 +120,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           mkdir -p "$RUNNER_TEMP/rowquill-bundle"
-          tar -czf "$RUNNER_TEMP/rowquill-bundle/Rowquill.app.tar.gz" -C src-tauri/target/release/bundle/macos Rowquill.app
+          tar -czf "$RUNNER_TEMP/rowquill-bundle/RowQuill.app.tar.gz" -C src-tauri/target/release/bundle/macos RowQuill.app
       - name: Install and exercise the Linux package in WebKitGTK
         if: runner.os == 'Linux'
         timeout-minutes: 4
@@ -133,12 +133,12 @@ jobs:
         timeout-minutes: 6
         env:
           ROWQUILL_EXPECT_MACOS_ARCH: ${{ matrix.arch }}
-        run: bash tests/fixtures/desktop/smoke-installed.sh "$RUNNER_TEMP/rowquill-bundle/Rowquill.app.tar.gz"
+        run: bash tests/fixtures/desktop/smoke-installed.sh "$RUNNER_TEMP/rowquill-bundle/RowQuill.app.tar.gz"
       - name: Reject the preview in the Developer ID release check
         if: runner.os == 'macOS'
         run: |
           if ROWQUILL_EXPECT_APPLE_TEAM_ID=AAAAAAAAAA bash tests/fixtures/desktop/smoke-installed.sh \
-            "$RUNNER_TEMP/rowquill-bundle/Rowquill.app.tar.gz" > "$RUNNER_TEMP/release-check.log" 2>&1; then
+            "$RUNNER_TEMP/rowquill-bundle/RowQuill.app.tar.gz" > "$RUNNER_TEMP/release-check.log" 2>&1; then
             echo 'The signed package check accepted a preview.' >&2
             exit 1
           fi

@@ -14,14 +14,15 @@ environment.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
 monaco.editor.defineTheme('rowquill-dark', {
   base: 'vs-dark', inherit: true,
-  rules: [{ token: 'keyword', foreground: '7FCFEA' }, { token: 'string', foreground: 'D8BD82' }, { token: 'comment', foreground: '8399AC' }],
-  colors: { 'editor.background': '#12171e', 'editor.foreground': '#e8edf2', 'editor.lineHighlightBackground': '#1b252f', 'editorLineNumber.foreground': '#788a9e', 'editorLineNumber.activeForeground': '#a9bbcd', 'editorCursor.foreground': '#5ee0ca', 'editor.selectionBackground': '#244c53' },
+  rules: [{ token: 'keyword', foreground: '7FCFEA' }, { token: 'string', foreground: 'D8BD82' }, { token: 'comment', foreground: 'a9bbcd' }],
+  colors: { 'editor.background': '#0e171b', 'editor.foreground': '#e6f0f0', 'editor.lineHighlightBackground': '#16232a', 'editorLineNumber.foreground': '#788a9e', 'editorLineNumber.activeForeground': '#a9bbcd', 'editorCursor.foreground': '#5ee0ca', 'editor.selectionBackground': '#1f4a4d' },
 });
 
 monaco.editor.defineTheme('rowquill-light', {
   base: 'vs', inherit: true,
-  rules: [{ token: 'keyword', foreground: '095b89' }, { token: 'string', foreground: '85581b' }],
-  colors: { 'editor.background': '#ffffff', 'editor.lineHighlightBackground': '#edf3f7', 'editorCursor.foreground': '#066a60', 'editor.selectionBackground': '#c8ece8' },
+  rules: [{ token: 'keyword', foreground: '095b89' }, { token: 'string', foreground: '85581b' },
+    { token: 'comment', foreground: '006800' }, { token: 'number', foreground: '09653c' }],
+  colors: { 'editor.background': '#ffffff', 'editor.foreground': '#132227', 'editor.lineHighlightBackground': '#edf3f3', 'editorCursor.foreground': '#066a60', 'editor.selectionBackground': '#c8ece8' },
 });
 
 interface ModelState { model: monaco.editor.ITextModel; view: monaco.editor.ICodeEditorViewState | null }

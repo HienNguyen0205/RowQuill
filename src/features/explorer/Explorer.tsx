@@ -1,5 +1,5 @@
-import { Braces, ChevronDown, ChevronRight, Columns3, Copy, Database, Eye, Folder, ListOrdered, LoaderCircle, MoreHorizontal, Plus, RefreshCw, Search, Table2 } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { Braces, ChevronRight, Columns3, Copy, Database, Eye, Folder, ListOrdered, LoaderCircle, MoreHorizontal, Plus, RefreshCw, Search, Table2 } from 'lucide-react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useMessage } from '../../app/strings';
 import { debuggerShortcut, ignoreShortcut, keyboardShortcut, shortcutLabel } from '../../app/actions';
 import * as ipc from '../../ipc/client';
@@ -64,6 +64,25 @@ export function Explorer(props: Props) {
     }
     return flat.filter(row => visible.has(row.key));
   }, [nodes, props.profiles, filter]);
+
+  const previousNodes = useRef(nodes);
+  useLayoutEffect(() => {
+    const previous = previousNodes.current;
+    previousNodes.current = nodes;
+    const wrappers = tree.current?.querySelectorAll<HTMLElement>('.tree-node');
+    if (!wrappers?.length) return;
+    if (filter.trim()) {
+      wrappers.forEach(wrapper => wrapper.classList.remove('tree-enter'));
+      return;
+    }
+    const opened = new Set(Object.entries(nodes).filter(([key, node]) =>
+      node.expanded && node.page && node.page.objects.length <= 50 &&
+      (!previous[key]?.expanded || !previous[key]?.page)).map(([key]) => key));
+    if (!opened.size) return;
+    wrappers.forEach(wrapper => {
+      if (opened.has(wrapper.dataset.parent ?? '')) wrapper.classList.add('tree-enter');
+    });
+  }, [nodes, filter]);
 
   function load(object: ObjectRef, refresh = false) {
     const key = objectKey(object);
@@ -156,11 +175,12 @@ export function Explorer(props: Props) {
           const showGroup = row.level === 1 && props.profiles.some(profile => profile.group) && (index === 0 || groupName(rows[index - 1].profile) !== groupName(row.profile));
           return <Fragment key={row.key}>
             {showGroup && <div aria-hidden="true" className="tree-feedback">{groupName(row.profile)}</div>}
-            <div className="tree-node">
+            <div className="tree-node" data-parent={row.parent}
+              onAnimationEnd={event => { if (event.target === event.currentTarget) event.currentTarget.classList.remove('tree-enter'); }}>
             <div className={`tree-item${row.key === current ? ' tree-current' : ''}${row.level === 1 && row.profile.id === props.activeId ? ' tree-source' : ''}`} role="treeitem" aria-level={row.level} aria-selected={row.key === roving} aria-expanded={expands(row.object) ? !!node?.expanded : undefined} tabIndex={row.key === roving ? 0 : -1} data-tree-key={row.key}
               aria-label={row.title} title={row.level === 1 ? (row.profile.sqlitePath ?? `${row.object.database} · ${row.profile.host}`) : qualifiedName(row.object, engineOf(row.profile))} style={{ paddingInlineStart: 7 + (row.level - 1) * 15 }}
               onFocus={() => setCurrent(row.key)} onKeyDown={event => keyDown(event, row, index)} onDoubleClick={() => { if (canPreview(row.object)) (props.onBrowse ?? props.onPreview)(row.object); }} onContextMenu={event => { event.preventDefault(); focus(row.key); setMenu(row.key); }}>
-              <button type="button" tabIndex={-1} aria-hidden="true" className="tree-chevron" disabled={!expands(row.object)} onClick={() => { focus(row.key); toggle(row.object); }}>{expands(row.object) && (node?.expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}</button>
+              <button type="button" tabIndex={-1} aria-hidden="true" className="tree-chevron" disabled={!expands(row.object)} onClick={() => { focus(row.key); toggle(row.object); }}>{expands(row.object) && <ChevronRight size={13} />}</button>
               <Icon size={15} className={`object-icon ${row.object.kind}`} />
               <span className="tree-label" onClick={() => { focus(row.key); if (row.level === 1) { props.onActivate(row.profile.id); if (!node?.expanded) toggle(row.object); } }}>
                 {row.title}{row.level === 1 && <small>{engineNames[engineOf(row.profile)]} · {row.object.database}</small>}{row.object.dataType && <small>{row.object.dataType}</small>}
