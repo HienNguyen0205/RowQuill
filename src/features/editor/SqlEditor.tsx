@@ -9,6 +9,8 @@ import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import type { Engine, SqlDiagnostic, StatementSpan, TextSelection } from '../../ipc/contracts';
 import { registerCompletion } from './completion';
 
+const revealedIssues = new WeakSet<object>();
+
 const environment = globalThis as typeof globalThis & { MonacoEnvironment?: { getWorker: () => Worker } };
 environment.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
@@ -154,8 +156,11 @@ export default function SqlEditor(props: Props) {
       ...monaco.Range.fromPositions(position, model.getPositionAt(props.issue.offset + 1)),
       message: props.issue.message, severity: monaco.MarkerSeverity.Error,
     }]);
-    widget.setPosition(position);
-    widget.revealPositionInCenterIfOutsideViewport(position);
+    if (!revealedIssues.has(props.issue)) {
+      revealedIssues.add(props.issue);
+      widget.setPosition(position);
+      widget.revealPositionInCenterIfOutsideViewport(position);
+    }
   }, [props.issue, props.tabId]);
 
   useEffect(() => {
