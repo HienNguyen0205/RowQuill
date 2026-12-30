@@ -200,14 +200,16 @@ pub(crate) fn write_row<'a>(
     fields: impl Iterator<Item = &'a str>,
     neutralize: bool,
 ) -> io::Result<()> {
-    for (index, value) in fields.enumerate() {
+    let mut fields = fields.enumerate().peekable();
+    while let Some((index, value)) = fields.next() {
         if index > 0 {
             output.write_all(b",")?;
         }
         let prefix = neutralize
             && (value.starts_with(['\t', '\r', '\n'])
                 || value.trim_start().starts_with(['=', '+', '-', '@']));
-        let quote = value.contains([',', '"', '\r', '\n']);
+        let quote = value.contains([',', '"', '\r', '\n'])
+            || (index == 0 && value.is_empty() && fields.peek().is_none());
         if quote {
             output.write_all(b"\"")?;
         }
