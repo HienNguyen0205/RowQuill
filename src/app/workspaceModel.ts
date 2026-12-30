@@ -17,8 +17,8 @@ export interface ConsoleTab extends WorkspaceDraft {
 export const defaultLayout: WorkspaceLayout = { explorerWidth: 260, resultsHeight: 265, explorerHidden: false, theme: 'dark', density: 'normal' };
 
 export function draftOf(tab: WorkspaceDraft): WorkspaceDraft {
-  const { id, title, connectionId, savedText, text, eol, selection, path, preview, table } = tab;
-  return { id, title, connectionId, savedText, text, eol, selection, path, preview, table };
+  const { id, title, connectionId, savedText, text, eol, selection, path, preview, readOnly, table } = tab;
+  return { id, title, connectionId, savedText, text, eol, selection, path, preview, readOnly, table };
 }
 
 export function holdsWork(status: SessionStatus | undefined, hasSession: boolean, running: boolean) {
@@ -32,6 +32,7 @@ export function sameWorkspace(a: WorkspaceSnapshot | undefined, b: WorkspaceSnap
       const left = a.tabs[index];
       return left.id === right.id && left.title === right.title && left.connectionId === right.connectionId &&
         left.text === right.text && left.savedText === right.savedText && left.path === right.path && left.eol === right.eol && left.preview === right.preview && left.table === right.table &&
+        !!left.readOnly === !!right.readOnly &&
         left.selection.anchorUtf16 === right.selection.anchorUtf16 && left.selection.focusUtf16 === right.selection.focusUtf16;
     });
 }

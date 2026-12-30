@@ -1,4 +1,4 @@
-import { CircleAlert, Clock3, Database, FileCode2, FolderOpen, PanelLeft, Play, Plus, Save, Square, Table2, X } from 'lucide-react';
+import { CircleAlert, Clock3, Database, FileCode2, FolderOpen, PanelLeft, Play, Plus, Save, Shield, Square, Table2, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ConnectionDialog, removeConfirmation } from '../features/connections/ConnectionDialog';
 import { Welcome } from '../features/connections/Welcome';
@@ -246,10 +246,19 @@ export function App() {
     changeTab(tab.id, item => ({ ...item, connectionId, result: emptyResult, resultId: undefined, resultSource: undefined, issue: undefined, plan: undefined }));
   }
 
+  function toggleConsoleReadOnly() {
+    if (tab.table || tab.preview || consoles.isBusy(tab.id)) return;
+    if (consoles.holdsWork(tab) && !window.confirm(t('Changing read-only mode closes this session. Lose uncommitted work?'))) return;
+    consoles.close(tab.id);
+    changeTab(tab.id, item => ({ ...item, readOnly: !item.readOnly }));
+  }
+
   async function prepareExplain(mode: ExplainMode) {
     try {
       const requested = tab;
       const span = await ipc.resolveStatement(requested.text, requested.selection);
+      const current = openTabs.current.find(item => item.id === requested.id);
+      if (!current || current.connectionId !== requested.connectionId || current.text !== requested.text || current.readOnly !== requested.readOnly) return;
       const sql = requested.text.slice(span.startUtf16, span.endUtf16);
       if (mode === 'analyze') setExplainConfirm({ tab: requested, sql });
       else consoles.explain(requested, sql, mode);
@@ -468,7 +477,7 @@ export function App() {
   actions.register({ id: 'run', group: 'query', labelKey: 'run', shortcut: 'Mod+Enter', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void consoles.run(tab) });
   actions.register({ id: 'run-script', group: 'query', labelKey: 'runScript', shortcut: 'Mod+Shift+Enter', isEnabled: () => postgresTools && !runReason && !tab.preview, disabledReason: () => !postgresTools ? postgresOnly : runReason || 'Open a regular SQL console to run a script.', run: () => void consoles.run(tab, 'script') });
   actions.register({ id: 'explain', group: 'query', labelKey: 'explain', isEnabled: () => postgresTools && !runReason, disabledReason: () => !postgresTools ? postgresOnly : runReason, run: () => void prepareExplain('plan') });
-  actions.register({ id: 'analyze', group: 'query', labelKey: 'analyze', isEnabled: () => postgresTools && !runReason && !tab.preview, disabledReason: () => !postgresTools ? postgresOnly : runReason, run: () => void prepareExplain('analyze') });
+  actions.register({ id: 'analyze', group: 'query', labelKey: 'analyze', isEnabled: () => postgresTools && !runReason && !tab.preview && !tab.readOnly, disabledReason: () => !postgresTools ? postgresOnly : runReason || t('EXPLAIN ANALYZE is unavailable in a read-only console.'), run: () => void prepareExplain('analyze') });
   actions.register({ id: 'stop', group: 'query', labelKey: 'stop', shortcut: 'Mod+Shift+F2', isEnabled: () => tab.result.status === 'running', disabledReason: () => strings.noRun, run: () => consoles.cancel(tab.id) });
   actions.register({ id: 'console', labelKey: 'newConsole', shortcut: 'Mod+T', isEnabled: () => true, run: () => createConsole() });
   actions.register({ id: 'connection', labelKey: 'newConnection', shortcut: 'Mod+Shift+N', isEnabled: () => ipc.desktopAvailable, run: () => setForm({ profile: null }) });
@@ -565,9 +574,10 @@ export function App() {
       </div>)}<TabInk activeId={tab.id} /></div><button className="icon-button add-tab" aria-label={strings.newConsole} title={`${strings.newConsole} (${shortcut('console')})`} onClick={() => createConsole()}><Plus size={16} /></button></div>}
       toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (${shortcut('run')})`} disabled={!!runReason} onClick={() => void consoles.run(tab)}><Play size={14} fill="currentColor" />{t('Run')} <kbd>{shortcut('run')}</kbd></button><button className="quiet-button stop-button" aria-label={strings.stop} title={`${strings.stop} (${shortcut('stop')})`} disabled={tab.result.status !== 'running'} onClick={() => consoles.cancel(tab.id)}><Square size={14} aria-hidden="true" />{t('Cancel')}</button>
         <div className="run-divider" /><Database size={15} className="toolbar-db" /><select className="profile-select" aria-label={t('Console connection')} value={tab.connectionId} disabled={busy || !profiles.length || tab.preview} onChange={event => assignConnection(event.target.value)}><option value="">{t('Select connection')}</option>{profiles.map(item => <option key={item.id} value={item.id}>{item.label} / {item.database}</option>)}</select>{tab.preview && <span className="preview-label">{t('Read-only preview')}</span>}
-        {postgresTools && !tab.preview && <TransactionControls status={tab.status ?? 'disconnected'} hasSession={consoles.hasSession(tab.id)} disabled={!profile || busy} onAction={action => void consoles.transaction(tab, action)} />}
+        {!tab.preview && <button type="button" className="quiet-button console-read-only" aria-pressed={!!tab.readOnly} aria-label={t('Read-only console')} title={t('Read-only console')} disabled={busy} onClick={toggleConsoleReadOnly}><Shield size={14} /><span>{t('Read only')}</span></button>}
+        {postgresTools && !tab.preview && !tab.readOnly && <TransactionControls status={tab.status ?? 'disconnected'} hasSession={consoles.hasSession(tab.id)} disabled={!profile || busy} onAction={action => void consoles.transaction(tab, action)} />}
         <Menu label={t('SQL tools')}>
-          {postgresTools && <><button disabled={!!runReason || tab.preview} onClick={() => void consoles.run(tab, 'script')}>{t('Run entire script')} <kbd>{shortcut('run-script')}</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>{t('Explain')}</button><button disabled={!!runReason || tab.preview} onClick={() => void prepareExplain('analyze')}>{t('Explain analyze…')}</button></>}
+          {postgresTools && <><button disabled={!!runReason || tab.preview} onClick={() => void consoles.run(tab, 'script')}>{t('Run entire script')} <kbd>{shortcut('run-script')}</kbd></button><button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>{t('Explain')}</button><button disabled={!!runReason || tab.preview || tab.readOnly} onClick={() => void prepareExplain('analyze')}>{t('Explain analyze…')}</button></>}
           <button disabled={!canInspect} onClick={() => openIde('inspect')}>{strings.inspectSql} <kbd>{(settings.keymap['inspect-sql'] ?? 'Alt+Enter').replaceAll('+', ' ')}</kbd></button>
           {postgresTools && <button disabled={!canInspect} onClick={() => openIde('rename')}>{strings.renameSql} <kbd>{shortcut('rename-sql')}</kbd></button>}
         </Menu><div className="run-spacer" />
@@ -630,7 +640,11 @@ export function App() {
       </div>
     </TableDialog>}
     {explainConfirm && <ExplainConfirmation sql={explainConfirm.sql} onCancel={() => setExplainConfirm(undefined)} onConfirm={() => {
-      consoles.explain(explainConfirm.tab, explainConfirm.sql, 'analyze', true); setExplainConfirm(undefined);
+      const current = openTabs.current.find(item => item.id === explainConfirm.tab.id);
+      if (current && current.connectionId === explainConfirm.tab.connectionId && !current.readOnly && !current.preview) {
+        consoles.explain(current, explainConfirm.sql, 'analyze', true);
+      }
+      setExplainConfirm(undefined);
     }} />}
   </LocaleContext.Provider>;
 }

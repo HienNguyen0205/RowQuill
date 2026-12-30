@@ -191,6 +191,9 @@ dialog.connection-dialog::backdrop { background: #080d16a0; }
 .add-tab { align-self: center; }
 .runbar { min-height: 44px; padding: 5px 8px; display: flex; gap: 7px; align-items: center; background: var(--panel); border-bottom: 1px solid var(--line); }
 .runbar .primary-button kbd { padding-block: 1px; border-color: currentColor; color: inherit; }
+.console-read-only { flex: none; white-space: nowrap; }
+.quiet-button.console-read-only[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+@media (max-width: 1050px) { .console-read-only span { display: none; } }
 .run-divider { width: 1px; height: 19px; background: var(--line); margin-inline: 2px; }
 .profile-select { width: auto; max-width: 235px; min-height: 28px; padding-block: 2px; }
 .profile-select:disabled, .toolbar-db { color: var(--muted); }

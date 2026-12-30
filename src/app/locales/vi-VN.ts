@@ -18,6 +18,14 @@ export const viStrings = {
 } as const;
 
 export const viMessages: Record<string, string> = {
+  'Read only': 'Chỉ đọc',
+  'Read-only console': 'Console chỉ đọc',
+  'Run this SQL on production?': 'Chạy SQL này trên production?',
+  'UPDATE without WHERE': 'UPDATE thiếu WHERE',
+  'DELETE without WHERE': 'DELETE thiếu WHERE',
+  'SQL could not be checked for destructive statements': 'Không thể xác định SQL có chứa lệnh nguy hiểm hay không',
+  'Changing read-only mode closes this session. Lose uncommitted work?': 'Đổi chế độ chỉ đọc sẽ đóng phiên. Bỏ các thay đổi chưa commit?',
+  'EXPLAIN ANALYZE is unavailable in a read-only console.': 'EXPLAIN ANALYZE không khả dụng trong console chỉ đọc.',
   'RowQuill hit an internal error during this query and closed the session. Verify the database before repeating a write.': 'RowQuill gặp lỗi nội bộ khi chạy truy vấn và đã đóng phiên. Kiểm tra cơ sở dữ liệu trước khi chạy lại lệnh ghi.',
   'RowQuill hit an internal error while debugging. Reopen the debugger.': 'RowQuill gặp lỗi nội bộ trong khi gỡ lỗi. Hãy mở lại debugger.',
   'RowQuill could not read your saved snippets and shortcuts. Changes in this session will not be saved.': 'RowQuill không đọc được đoạn SQL mẫu và phím tắt đã lưu. Thay đổi trong phiên này sẽ không được lưu.',
@@ -267,6 +275,9 @@ export const viPatterns: [RegExp, string][] = [
 ];
 
 export const viErrors: Record<string, string> = {
+  console_read_only: 'Console này ở chế độ chỉ đọc. Hãy chạy truy vấn đọc dữ liệu.',
+  read_only_session: 'Không thể duy trì giao dịch chỉ đọc. Phiên đã đóng.',
+  production_confirmation_required: 'Hãy xác nhận trước khi chạy SQL có thể làm mất dữ liệu trên production.',
   result_encoding: "Kết quả chứa văn bản không phải UTF-8. Chạy SET client_encoding = 'UTF8' rồi thử lại.",
   copy_stream: 'Máy chủ yêu cầu luồng dữ liệu COPY mà trình chạy SQL không hỗ trợ. Phiên đã đóng.',
   import_value: 'Cần số chữ số hệ thập lục phân chẵn sau tiền tố 0x.',

@@ -572,6 +572,7 @@ pub(crate) async fn open_session(
     profiles: State<'_, Arc<Profiles>>,
     connection_id: String,
     preview: Option<bool>,
+    read_only: Option<bool>,
 ) -> Result<String, AppError> {
     let owner = window.label();
     let generation = sessions.owner_generation(owner);
@@ -584,7 +585,7 @@ pub(crate) async fn open_session(
             generation,
             &profile,
             credentials(&password, &ssh, true),
-            preview.unwrap_or_default(),
+            preview.unwrap_or_default() || read_only.unwrap_or_default(),
         )
         .await
 }
@@ -634,16 +635,26 @@ pub(crate) async fn start_query(
         tab_id,
         sql,
         mode,
+        danger_confirmed,
     } = request;
-    if uuid::Uuid::parse_str(&tab_id).is_err() || uuid::Uuid::parse_str(&run_id).is_err() {
+    if uuid::Uuid::parse_str(&tab_id).is_err()
+        || uuid::Uuid::parse_str(&run_id).is_err()
+        || sql.len() > 8 * 1024 * 1024
+    {
         return Err(AppError::new(
             "invalid_run",
-            "Invalid console or query ID.",
+            "The console ID, run ID or SQL size is invalid.",
             false,
         ));
     }
     let owner = window.label().to_owned();
     let profile = profiles.get(&sessions.profile_id(&owner, &session_id)?)?;
+    crate::console_safety::require_production_confirmation(
+        profile.engine,
+        profile.environment,
+        &sql,
+        danger_confirmed || sessions.read_only(&owner, &session_id)?,
+    )?;
     let history_sql = profile.save_history.then(|| sql.clone());
     let cache = results.inner().clone();
     cache.begin(&owner, &tab_id, &run_id);
@@ -684,6 +695,31 @@ pub(crate) struct QueryStart {
     sql: String,
     #[serde(default)]
     mode: QueryMode,
+    #[serde(default)]
+    danger_confirmed: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn production_query_risks(
+    profiles: State<'_, Arc<Profiles>>,
+    connection_id: String,
+    sql: String,
+) -> Result<Vec<crate::console_safety::Risk>, AppError> {
+    if sql.len() > 8 * 1024 * 1024 {
+        return Err(AppError::new(
+            "invalid_run",
+            "The run ID or SQL size is invalid.",
+            false,
+        ));
+    }
+    let profile = profiles.get(&connection_id)?;
+    Ok(
+        if profile.environment == crate::profiles::Environment::Production {
+            crate::console_safety::risks(profile.engine, &sql)
+        } else {
+            Vec::new()
+        },
+    )
 }
 
 #[tauri::command]
@@ -703,14 +739,47 @@ pub(crate) async fn transaction_action(
 pub(crate) async fn explain_query(
     window: WebviewWindow,
     sessions: State<'_, Arc<Sessions>>,
+    profiles: State<'_, Arc<Profiles>>,
+    request: ExplainStart,
+) -> Result<ExplainPlan, AppError> {
+    let ExplainStart {
+        session_id,
+        sql,
+        mode,
+        analyze_confirmed,
+        danger_confirmed,
+    } = request;
+    if sql.len() > 8 * 1024 * 1024 {
+        return Err(AppError::new(
+            "explain_sql",
+            "The SQL statement exceeds 8 MiB.",
+            false,
+        ));
+    }
+    if mode == ExplainMode::Analyze {
+        let owner = window.label();
+        let profile = profiles.get(&sessions.profile_id(owner, &session_id)?)?;
+        crate::console_safety::require_production_confirmation(
+            profile.engine,
+            profile.environment,
+            &sql,
+            danger_confirmed || sessions.read_only(owner, &session_id)?,
+        )?;
+    }
+    sessions
+        .explain(window.label(), &session_id, &sql, mode, analyze_confirmed)
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExplainStart {
     session_id: String,
     sql: String,
     mode: ExplainMode,
     analyze_confirmed: bool,
-) -> Result<ExplainPlan, AppError> {
-    sessions
-        .explain(window.label(), &session_id, &sql, mode, analyze_confirmed)
-        .await
+    #[serde(default)]
+    danger_confirmed: bool,
 }
 
 #[tauri::command]

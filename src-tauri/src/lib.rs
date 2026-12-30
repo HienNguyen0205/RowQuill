@@ -1,4 +1,5 @@
 pub mod catalog;
+mod console_safety;
 pub mod data_tools;
 pub mod debugger;
 pub mod driver;
@@ -149,6 +150,7 @@ pub fn run() {
             ipc::session_alive,
             ipc::transaction_status,
             ipc::start_query,
+            ipc::production_query_risks,
             ipc::transaction_action,
             ipc::explain_query,
             ipc::ack_rows,

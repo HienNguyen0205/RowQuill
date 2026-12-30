@@ -274,13 +274,32 @@ impl Session {
         kill_query(self.cancel_opts.clone(), self.id).await
     }
 
-    pub(crate) async fn execute(&self, run: &Run, sql: &str) -> (query::QueryEvent, bool) {
+    pub(crate) async fn execute(
+        &self,
+        run: &Run,
+        sql: &str,
+        read_only: bool,
+    ) -> (query::QueryEvent, bool) {
         let started = Instant::now();
         let committing = starts_mysql_commit(sql);
         let mut progress = Progress::default();
         let mut conn = self.conn.lock().await;
         let (status, problem, closed) = if run.stop_reason() == Stop::None {
-            let stream = receive(&mut conn, run, sql, &mut progress);
+            let stream = async {
+                if read_only
+                    && let Err(error) = conn.query_drop("START TRANSACTION READ ONLY").await
+                {
+                    return (Err(error), true);
+                }
+                let (result, closed) = receive(&mut conn, run, sql, &mut progress).await;
+                if read_only
+                    && !closed
+                    && let Err(error) = conn.query_drop("ROLLBACK").await
+                {
+                    return (result.and(Err(error)), true);
+                }
+                (result, closed)
+            };
             tokio::pin!(stream);
             let result = tokio::select! {
                 biased;

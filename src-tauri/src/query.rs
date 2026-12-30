@@ -455,7 +455,19 @@ async fn receive_script(
     ranges: &[Range<usize>],
     progress: &mut Progress,
     dispatch: &Dispatch,
+    read_only: bool,
 ) -> Result<bool, (tokio_postgres::Error, usize)> {
+    if read_only {
+        if *run.stop.borrow() != Stop::None {
+            return Ok(false);
+        }
+        dispatch.started.store(true, Ordering::Relaxed);
+        connection
+            .client
+            .batch_execute("BEGIN READ ONLY")
+            .await
+            .map_err(|error| (error, 0))?;
+    }
     for (index, range) in ranges.iter().enumerate() {
         if *run.stop.borrow() != Stop::None {
             return Ok(false);
@@ -484,13 +496,22 @@ pub(crate) async fn execute(
     run: &Run,
     sql: &str,
     ranges: &[Range<usize>],
+    read_only: bool,
 ) -> (QueryEvent, bool) {
     let started = Instant::now();
     let mut progress = Progress::default();
     let mut signal = run.stop.subscribe();
     let dispatch = Dispatch::default();
-    let (status, error, closed) = {
-        let query = receive_script(connection, run, sql, ranges, &mut progress, &dispatch);
+    let (mut status, mut error, mut closed) = {
+        let query = receive_script(
+            connection,
+            run,
+            sql,
+            ranges,
+            &mut progress,
+            &dispatch,
+            read_only,
+        );
         tokio::pin!(query);
         let event = tokio::select! {
             biased;
@@ -571,6 +592,18 @@ pub(crate) async fn execute(
             }
         }
     };
+    if read_only
+        && !closed
+        && dispatch.started.load(Ordering::Relaxed)
+        && !matches!(
+            timeout(CANCEL_TIMEOUT, connection.client.batch_execute("ROLLBACK")).await,
+            Ok(Ok(()))
+        )
+    {
+        status = RunStatus::Disconnected;
+        error.get_or_insert_with(crate::console_safety::read_only_session_error);
+        closed = true;
+    }
     (
         finished(run, status, started, &progress, error, closed),
         closed,

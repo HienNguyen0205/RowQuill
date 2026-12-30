@@ -1,7 +1,7 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
-import type { EditBatch, EditReport, ExplainMode, ExplainPlan, QueryMode, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
+import type { EditBatch, EditReport, ExplainMode, ExplainPlan, ProductionQueryRisk, QueryMode, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
 import type { CompletionItem, CompletionRequest, Engine, GitLayer, GitPatch, GitSelection, GitSnapshot, ObjectDetails, ProductivitySettings, ServerActivity, SqlInspection, SqlRename } from './contracts';
 import type { DataDiff, ImportMapping, ImportPreview, ImportReport, SchemaDiff, SchemaSnapshot } from './contracts';
 import type { JoinPreview, JoinRequest, JoinResult } from './contracts';
@@ -66,18 +66,20 @@ export const actPlpgsqlDebugger = (workspaceId: string, runId: string, action: D
 export const stopPlpgsqlDebugger = (workspaceId: string, runId: string) => invoke<void>('stop_plpgsql_debugger', { workspaceId, runId });
 export const closePlpgsqlDebugger = (workspaceId: string) => invoke<void>('close_plpgsql_debugger', { workspaceId });
 export const saveSqlFile = (name: string, text: string) => invoke<SavedSqlFile | null>('save_sql_file', { name, text });
-export const openSession = (connectionId: string, preview = false) => invoke<SessionId>('open_session', { connectionId, preview });
+export const openSession = (connectionId: string, preview = false, readOnly = false) => invoke<SessionId>('open_session', { connectionId, preview, readOnly });
 export const closeSession = (sessionId: SessionId) => invoke<void>('close_session', { sessionId });
 export const sessionAlive = (sessionId: SessionId) => invoke<boolean>('session_alive', { sessionId });
 export const transactionStatus = (sessionId: SessionId) => invoke<SessionStatus>('transaction_status', { sessionId });
 export const cancelQuery = (runId: RunId) => invoke<void>('cancel_query', { runId });
 export const ackRows = (runId: RunId, batchSeq: number) => invoke<void>('ack_rows', { runId, batchSeq });
-export const startQuery = (sessionId: SessionId, runId: RunId, tabId: string, sql: string, onEvent: (event: QueryEvent) => void, mode: QueryMode = 'statement') =>
-  invoke<void>('start_query', { request: { sessionId, runId, tabId, sql, mode }, channel: new Channel<QueryEvent>(onEvent) });
+export const productionQueryRisks = (connectionId: string, sql: string) =>
+  invoke<ProductionQueryRisk[]>('production_query_risks', { connectionId, sql });
+export const startQuery = (sessionId: SessionId, runId: RunId, tabId: string, sql: string, onEvent: (event: QueryEvent) => void, mode: QueryMode = 'statement', dangerConfirmed = false) =>
+  invoke<void>('start_query', { request: { sessionId, runId, tabId, sql, mode, dangerConfirmed }, channel: new Channel<QueryEvent>(onEvent) });
 export const transactionAction = (sessionId: SessionId, action: TransactionAction, confirmUnknown = false) =>
   invoke<TransactionReport>('transaction_action', { sessionId, action, confirmUnknown });
-export const explainQuery = (sessionId: SessionId, sql: string, mode: ExplainMode, analyzeConfirmed = false) =>
-  invoke<ExplainPlan>('explain_query', { sessionId, sql, mode, analyzeConfirmed });
+export const explainQuery = (sessionId: SessionId, sql: string, mode: ExplainMode, analyzeConfirmed = false, dangerConfirmed = false) =>
+  invoke<ExplainPlan>('explain_query', { request: { sessionId, sql, mode, analyzeConfirmed, dangerConfirmed } });
 export const releaseResult = (tabId: string) => invoke<void>('release_result', { tabId });
 export const exportResult = (spec: ExportSpec) => invoke<ExportReport | null>('export_result_csv', { spec });
 export const restoreWorkspace = () => invoke<WorkspaceSnapshot | null>('restore_workspace');

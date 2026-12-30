@@ -79,6 +79,83 @@ async fn execute(
 }
 
 #[tokio::test]
+async fn read_only_console_blocks_writes_and_uses_a_server_read_only_transaction() {
+    let sessions = Arc::new(Sessions::default());
+    let writable = connect(&sessions).await;
+    let url = std::env::var("ROWQUILL_TEST_PG_URL").expect("test PostgreSQL URL");
+    let (profile, password) = profile_from_url(&url).unwrap();
+    let readonly = sessions
+        .open_with_mode(
+            OWNER,
+            &profile,
+            password.as_deref().map(String::as_str),
+            true,
+        )
+        .await
+        .unwrap();
+    let schema = format!("rq_readonly_{}", Uuid::new_v4().simple());
+    for sql in [
+        format!("CREATE SCHEMA {schema}"),
+        format!("CREATE TABLE {schema}.items(n integer)"),
+        format!(
+            "CREATE FUNCTION {schema}.write_item() RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO {schema}.items VALUES (7); RETURN 7; END; $$"
+        ),
+    ] {
+        assert_eq!(
+            execute(&sessions, &writable, &sql).await.0,
+            RunStatus::Succeeded
+        );
+    }
+    for sql in [
+        format!("INSERT INTO {schema}.items VALUES (9)"),
+        "SET default_transaction_read_only = off".into(),
+        "BEGIN READ WRITE".into(),
+    ] {
+        let (status, _, closed) = execute(&sessions, &readonly, &sql).await;
+        assert_eq!((status, closed), (RunStatus::Failed, false), "{sql}");
+    }
+    let write_from_select = terminal(
+        &sessions,
+        &readonly,
+        &format!("SELECT {schema}.write_item()"),
+    )
+    .await;
+    assert!(matches!(write_from_select, QueryEvent::Finished {
+        status: RunStatus::Failed, error: Some(error), session_closed: false, ..
+    } if error.details.as_deref() == Some("SQLSTATE 25006")));
+    assert_eq!(
+        execute(
+            &sessions,
+            &readonly,
+            "SELECT current_setting('transaction_read_only')"
+        )
+        .await
+        .1,
+        [vec![Some("on".into())]],
+    );
+    assert_eq!(
+        execute(
+            &sessions,
+            &writable,
+            &format!("SELECT count(*) FROM {schema}.items")
+        )
+        .await
+        .1,
+        [vec![Some("0".into())]],
+    );
+    assert_eq!(
+        execute(
+            &sessions,
+            &writable,
+            &format!("DROP SCHEMA {schema} CASCADE")
+        )
+        .await
+        .0,
+        RunStatus::Succeeded
+    );
+}
+
+#[tokio::test]
 async fn console_sessions_keep_temp_tables_isolated() {
     let sessions = Arc::new(Sessions::default());
     let a = connect(&sessions).await;

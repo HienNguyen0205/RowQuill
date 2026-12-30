@@ -38,6 +38,7 @@ fn main() {
             "transaction_action",
             "explain_query",
             "start_query",
+            "production_query_risks",
             "ack_rows",
             "cancel_query",
             "list_children",

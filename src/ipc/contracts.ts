@@ -134,8 +134,9 @@ export interface SqlFile { name: string; text: string; path?: string }
 export interface SavedSqlFile { name: string; path: string }
 export interface WorkspaceDraft {
   id: string; title: string; text: string; savedText: string; connectionId: string;
-  selection: TextSelection; eol: '\n' | '\r\n'; path?: string | null; preview?: boolean; table?: ObjectRef;
+  selection: TextSelection; eol: '\n' | '\r\n'; path?: string | null; preview?: boolean; readOnly?: boolean; table?: ObjectRef;
 }
+export type ProductionQueryRisk = 'updateWithoutWhere' | 'deleteWithoutWhere' | 'drop' | 'truncate' | 'unverified';
 export interface WorkspaceLayout { explorerWidth: number; resultsHeight: number; explorerHidden: boolean; theme: 'light' | 'dark'; density: 'compact' | 'normal' | 'comfortable' }
 export interface WorkspaceSnapshot { activeId: string; tabs: WorkspaceDraft[]; layout: WorkspaceLayout }
 export interface HistoryItem { id: number; connectionId: string; connectionLabel: string; sql: string; startedAt: number }

@@ -34,6 +34,8 @@ pub struct Draft {
     pub path: Option<String>,
     #[serde(default)]
     pub preview: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<crate::catalog::ObjectRef>,
 }

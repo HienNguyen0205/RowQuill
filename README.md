@@ -28,6 +28,10 @@ The MySQL console runs one statement at a time, including `START TRANSACTION` an
 
 PostgreSQL and MySQL cancellations close the affected session. The next execution opens a fresh session. SQLite interrupts the running query and normally keeps the session open.
 
+On production connections, RowQuill asks before running `UPDATE` or `DELETE` without a `WHERE` clause, `DROP`, `TRUNCATE`, or SQL it cannot reliably check. The confirmation covers the selected statement or the entire script, depending on the run command.
+
+Use **Read only** in the console toolbar to restrict that tab to read queries while keeping the editor editable. Switching modes reconnects the console on its next run. RowQuill saves the mode with the tab and manages read-only transactions for PostgreSQL and MySQL.
+
 | Shortcut | Action |
 | --- | --- |
 | `F1` | Open RowQuill help |

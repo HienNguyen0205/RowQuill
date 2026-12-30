@@ -28,6 +28,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const history: unknown[] = [];
     let releaseRemoval: (() => void) | undefined;
     const invocations: string[] = [];
+    const openedReadOnly: boolean[] = [];
+    const queryRequests: { sql: string; dangerConfirmed?: boolean }[] = [];
     const debugRuns = new Map<string, (message: unknown) => void>();
     const debugVariables = [{ name: 'total', dataType: 'integer', declarationLine: 2, value: '8', truncated: false }];
     const entraFlows = new Map<string, { finish(value: unknown): void; cancel(): void }>();
@@ -59,7 +61,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
     let gitFileText = 'SELECT 30;';
-    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, exports, invocations, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
+    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, exports, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
       disconnectSession: () => { sessionAlive = false; }, releaseProfiles: () => releaseProfiles?.(),
       releaseSettings: (settings: unknown) => {
         localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(settings));
@@ -255,8 +257,13 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             customer = operations[0].values.customer ?? customer;
             return { status: 'committed', operationIndex: null, error: null };
           }
-          case 'resolve_statement': return { startUtf16: 0, endUtf16: String(args.text).length };
-          case 'open_session': sessionAlive = true; return crypto.randomUUID();
+          case 'resolve_statement': {
+            const { anchorUtf16, focusUtf16 } = args.selection as { anchorUtf16: number; focusUtf16: number };
+            return anchorUtf16 === focusUtf16 ? { startUtf16: 0, endUtf16: String(args.text).length }
+              : { startUtf16: Math.min(anchorUtf16, focusUtf16), endUtf16: Math.max(anchorUtf16, focusUtf16) };
+          }
+          case 'production_query_risks': return /\bDELETE\b/i.test(String(args.sql)) && !/\bWHERE\b/i.test(String(args.sql)) ? ['deleteWithoutWhere'] : [];
+          case 'open_session': sessionAlive = true; openedReadOnly.push(args.readOnly === true); return crypto.randomUUID();
           case 'close_session': case 'release_result': return;
           case 'cancel_query': if (!ignoreCancel) window.setTimeout(() => finishQuery?.('cancelled'), 200); return;
           case 'explain_query': return new Promise(() => {});
@@ -264,7 +271,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'transaction_status': return entraTransaction ? 'inTransaction' : 'idle';
           case 'ack_rows': pending.get(String(args.runId))?.(); return;
           case 'start_query': {
-            const { runId, sql, mode } = args.request as { runId: string; sql: string; mode?: string };
+            const { runId, sql, mode, dangerConfirmed } = args.request as { runId: string; sql: string; mode?: string; dangerConfirmed?: boolean };
+            queryRequests.push({ sql, dangerConfirmed });
             const deliver = (args.channel as { onmessage: (message: unknown) => void }).onmessage;
             if (failScript && mode === 'script') {
               pending.set(runId, () => {

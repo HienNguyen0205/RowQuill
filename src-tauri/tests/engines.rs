@@ -327,6 +327,49 @@ fn mysql_fixture() -> (ConnectionProfile, String) {
 
 #[tokio::test]
 #[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_read_only_console_keeps_reads_available_and_blocks_writes() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let writable = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let readonly = sessions
+        .open_with_mode("test", &profile, Some(&password), true)
+        .await
+        .unwrap();
+    let table = format!("rq_readonly_{}", Uuid::new_v4().simple());
+    query(
+        &sessions,
+        &writable,
+        &format!("CREATE TABLE {table}(n int) ENGINE=InnoDB"),
+    )
+    .await;
+    query(
+        &sessions,
+        &writable,
+        &format!("INSERT INTO {table} VALUES (1)"),
+    )
+    .await;
+    for sql in [
+        format!("UPDATE {table} SET n=2 WHERE n=1"),
+        "SET SESSION TRANSACTION READ WRITE".into(),
+    ] {
+        let (result, _) = finish(&sessions, start(&sessions, &readonly, &sql)).await;
+        assert!(
+            matches!(result, QueryEvent::Finished { status: RunStatus::Failed, error: Some(error), session_closed: false, .. } if error.code == "console_read_only"),
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        query(&sessions, &readonly, &format!("SELECT n FROM {table}")).await,
+        [vec![Some("1".into())]]
+    );
+    query(&sessions, &writable, &format!("DROP TABLE {table}")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
 async fn mysql_activity_uses_visible_sessions_and_reports_lock_coverage() {
     use mysql_async::{Conn, OptsBuilder, SslOpts, prelude::Queryable};
 

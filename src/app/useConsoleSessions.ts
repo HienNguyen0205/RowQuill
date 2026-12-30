@@ -2,10 +2,18 @@ import { useEffect, useRef } from 'react';
 import { updateResult, emptyResult } from '../features/results/results';
 import * as ipc from '../ipc/client';
 import { engineOf } from '../features/connections/connections';
-import { errorMessage, type AppError, type ConnectionProfile, type ExplainMode, type QueryEvent, type QueryMode, type SessionStatus, type StatementSpan, type TransactionAction } from '../ipc/contracts';
+import { errorMessage, type AppError, type ConnectionProfile, type ExplainMode, type ProductionQueryRisk, type QueryEvent, type QueryMode, type SessionStatus, type StatementSpan, type TransactionAction } from '../ipc/contracts';
 import { holdsWork as statusHoldsWork, type ConsoleTab } from './workspaceModel';
 
 interface ActiveRun { id: string; started: boolean; cancelled: boolean; closed?: boolean }
+
+const riskLabels: Record<ProductionQueryRisk, string> = {
+  updateWithoutWhere: 'UPDATE without WHERE',
+  deleteWithoutWhere: 'DELETE without WHERE',
+  drop: 'DROP',
+  truncate: 'TRUNCATE',
+  unverified: 'SQL could not be checked for destructive statements',
+};
 
 export function useConsoleSessions({ profiles, changeTab, notify, t }: {
   profiles: ConnectionProfile[];
@@ -83,9 +91,7 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     const context: ActiveRun = { id: crypto.randomUUID(), started: false, cancelled: false };
     const snapshot = { ...requested };
     const source = `${profile.label} / ${profile.database}`;
-    acknowledgements.current.delete(snapshot.id);
     runs.current.set(snapshot.id, context);
-    changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, closedByCancel: false, resultId: context.id, resultSource: source, issue: undefined, plan: undefined }));
 
     function handle(event: QueryEvent, span: StatementSpan) {
       if (event.runId !== context.id || runs.current.get(snapshot.id) !== context) return;
@@ -106,14 +112,23 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     try {
       const span = mode === 'script' ? { startUtf16: 0, endUtf16: snapshot.text.length } : await ipc.resolveStatement(snapshot.text, snapshot.selection, engineOf(profile));
       if (abandoned()) return;
+      const sql = snapshot.text.slice(span.startUtf16, span.endUtf16);
+      const risks = await queryRisks(profile, snapshot, sql);
+      if (abandoned()) return;
+      if (risks.length && !confirmProduction(source, risks)) {
+        runs.current.delete(snapshot.id);
+        return;
+      }
+      acknowledgements.current.delete(snapshot.id);
+      changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, closedByCancel: false, resultId: context.id, resultSource: source, issue: undefined, plan: undefined }));
       let session = sessions.current.get(snapshot.id);
       if (!session) {
-        session = await ipc.openSession(profile.id, snapshot.preview);
+        session = await ipc.openSession(profile.id, snapshot.preview, snapshot.readOnly);
         if (abandoned()) { await ipc.closeSession(session); return; }
         sessions.current.set(snapshot.id, session);
       }
       context.started = true;
-      await ipc.startQuery(session, context.id, snapshot.id, snapshot.text.slice(span.startUtf16, span.endUtf16), event => handle(event, span), mode);
+      await ipc.startQuery(session, context.id, snapshot.id, sql, event => handle(event, span), mode, risks.length > 0);
       if (context.closed) { await ipc.releaseResult(snapshot.id); return; }
       if (context.cancelled && runs.current.get(snapshot.id) === context) await ipc.cancelQuery(context.id);
     } catch (error) {
@@ -130,6 +145,15 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     }
   }
 
+  function queryRisks(profile: ConnectionProfile, tab: ConsoleTab, sql: string): Promise<ProductionQueryRisk[]> {
+    if (profile.environment === 'production' && !tab.readOnly && !tab.preview) return ipc.productionQueryRisks(profile.id, sql);
+    return Promise.resolve([]);
+  }
+
+  function confirmProduction(source: string, risks: ProductionQueryRisk[]) {
+    return window.confirm(`${t('Run this SQL on production?')}\n\n${source}\n${risks.map(risk => t(riskLabels[risk])).join('\n')}`);
+  }
+
   async function consoleTool(requested: ConsoleTab, useSession: (sessionId: string) => Promise<void>, openIfMissing = true) {
     if (!requested.connectionId || runs.current.has(requested.id) || sessionTools.current.has(requested.id)) return;
     sessionTools.current.add(requested.id);
@@ -139,7 +163,7 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
       let sessionId = sessions.current.get(requested.id);
       if (!sessionId) {
         if (!openIfMissing) { notify(t('This transaction session is no longer available.')); return; }
-        sessionId = await ipc.openSession(requested.connectionId, requested.preview);
+        sessionId = await ipc.openSession(requested.connectionId, requested.preview, requested.readOnly);
         sessions.current.set(requested.id, sessionId);
         changeTab(requested.id, item => ({ ...item, closedByCancel: false }));
       }
@@ -181,7 +205,10 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
   function explain(requested: ConsoleTab, sql: string, mode: ExplainMode, confirmed = false) {
     void consoleTool(requested, async sessionId => {
       try {
-        const plan = await ipc.explainQuery(sessionId, sql, mode, confirmed);
+        const profile = profiles.find(item => item.id === requested.connectionId);
+        const risks = mode === 'analyze' && profile ? await queryRisks(profile, requested, sql) : [];
+        if (risks.length && profile && !confirmProduction(`${profile.label} / ${profile.database}`, risks)) return;
+        const plan = await ipc.explainQuery(sessionId, sql, mode, confirmed, risks.length > 0);
         changeTab(requested.id, item => ({ ...item, plan, status: plan.sessionStatus }));
       } catch (error) {
         const status = await ipc.transactionStatus(sessionId).catch(() => 'unknown' as const);

@@ -1,5 +1,5 @@
 use crate::{
-    driver,
+    console_safety, driver,
     error::AppError,
     postgres::connection::{
         ConnectCredentials, PgConnection, commit_was_rejected, connect_with_credentials,
@@ -34,6 +34,7 @@ struct Session {
     driver: SessionDriver,
     active: Option<String>,
     query_timeout: Duration,
+    read_only: bool,
 }
 
 #[derive(Clone)]
@@ -127,6 +128,7 @@ struct SessionCommand<'a> {
     connection: Arc<PgConnection>,
     observer: Arc<SessionObserver>,
     retire: bool,
+    read_only: bool,
 }
 
 impl Drop for SessionCommand<'_> {
@@ -247,6 +249,7 @@ impl Sessions {
                 driver,
                 active: None,
                 query_timeout: Duration::from_secs(profile.query_timeout_seconds.into()),
+                read_only: preview,
             },
         );
         Ok(id)
@@ -324,7 +327,7 @@ impl Sessions {
                 false,
             ));
         }
-        let (driver, ranges, run) = {
+        let (driver, ranges, run, read_only) = {
             let mut registry = self.registry();
             if registry.runs.contains_key(&run_id) {
                 return Err(AppError::new(
@@ -365,6 +368,7 @@ impl Sessions {
             };
             session.active = Some(run_id.clone());
             let driver = session.driver.clone();
+            let read_only = session.read_only;
             let run = Arc::new(Run::new(
                 run_id.clone(),
                 owner.to_owned(),
@@ -372,17 +376,35 @@ impl Sessions {
                 send,
             ));
             registry.runs.insert(run_id.clone(), run.clone());
-            (driver, ranges, run)
+            (driver, ranges, run, read_only)
         };
         let session_id = session_id.to_owned();
         let sessions = self.clone();
         tokio::spawn(async move {
             let (mut finished, close) = query::contained(&run, async {
+                let engine = match &driver {
+                    SessionDriver::Postgres { .. } => Engine::Postgres,
+                    SessionDriver::Mysql(_) => Engine::Mysql,
+                    SessionDriver::Sqlite(_) => Engine::Sqlite,
+                };
+                if read_only && let Err(error) = console_safety::require_read_only(engine, &sql) {
+                    let finished = query::finished(
+                        &run,
+                        query::RunStatus::Failed,
+                        std::time::Instant::now(),
+                        &query::Progress::default(),
+                        Some(error),
+                        false,
+                    );
+                    return (finished, false);
+                }
                 match &driver {
                     SessionDriver::Postgres { connection, .. } => {
-                        query::execute(connection, &run, &sql, &ranges).await
+                        query::execute(connection, &run, &sql, &ranges, read_only).await
                     }
-                    SessionDriver::Mysql(connection) => connection.execute(&run, &sql).await,
+                    SessionDriver::Mysql(connection) => {
+                        connection.execute(&run, &sql, read_only).await
+                    }
                     SessionDriver::Sqlite(connection) => connection.execute(run.clone(), sql).await,
                 }
             })
@@ -450,6 +472,7 @@ impl Sessions {
             connection: connection.clone(),
             observer: observer.clone(),
             retire: true,
+            read_only: session.read_only,
         })
     }
 
@@ -461,6 +484,10 @@ impl Sessions {
         confirm_unknown: bool,
     ) -> Result<TransactionReport, AppError> {
         let mut command = self.reserve(owner, id)?;
+        if command.read_only {
+            command.retire = false;
+            return Err(console_safety::read_only_error());
+        }
         if matches!(action, TransactionAction::Commit) {
             let error = match command.observer.status(&command.connection).await {
                 SessionStatus::Unknown if !confirm_unknown => Some(AppError::new(
@@ -533,17 +560,42 @@ impl Sessions {
         mode: ExplainMode,
         confirmed: bool,
     ) -> Result<ExplainPlan, AppError> {
-        let sql = explain::explain_sql(sql, mode, confirmed)?;
+        let explain_sql = explain::explain_sql(sql, mode, confirmed)?;
         let mut command = self.reserve(owner, id)?;
+        if command.read_only {
+            let allowed = if mode == ExplainMode::Analyze {
+                Err(console_safety::read_only_error())
+            } else {
+                console_safety::require_read_only(Engine::Postgres, sql)
+            };
+            if let Err(error) = allowed {
+                command.retire = false;
+                return Err(error);
+            }
+        }
         let limit = command.observer.profile.query_timeout_seconds;
-        match tokio::time::timeout(
-            Duration::from_secs(limit.into()),
-            explain::query_plan(&command.connection.client, &sql, mode),
-        )
-        .await
-        {
+        let client = &command.connection.client;
+        let read_only = command.read_only;
+        let plan = async {
+            if read_only {
+                client
+                    .batch_execute("BEGIN READ ONLY")
+                    .await
+                    .map_err(|_| console_safety::read_only_session_error())?;
+            }
+            let result = explain::query_plan(client, &explain_sql, mode).await;
+            if read_only {
+                client
+                    .batch_execute("ROLLBACK")
+                    .await
+                    .map_err(|_| console_safety::read_only_session_error())?;
+            }
+            result
+        };
+        match tokio::time::timeout(Duration::from_secs(limit.into()), plan).await {
             Ok(result) => {
-                command.retire = command.connection.client.is_closed();
+                command.retire = client.is_closed()
+                    || matches!(&result, Err(error) if error.code == "read_only_session");
                 let mut plan = result?;
                 plan.session_status = command.observer.status(&command.connection).await;
                 Ok(plan)
@@ -579,6 +631,16 @@ impl Sessions {
             .get(session_id)
             .filter(|session| session.owner == owner)
             .map(|session| session.profile_id.clone())
+            .ok_or_else(session_missing)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn read_only(&self, owner: &str, session_id: &str) -> Result<bool, AppError> {
+        self.registry()
+            .sessions
+            .get(session_id)
+            .filter(|session| session.owner == owner)
+            .map(|session| session.read_only)
             .ok_or_else(session_missing)
     }
 
