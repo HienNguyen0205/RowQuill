@@ -124,6 +124,26 @@ impl Catalog {
         self.0.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 
+    pub fn relations(&self, connection_id: &str) -> Vec<RelationColumns> {
+        let snapshot = self.snapshot();
+        snapshot
+            .entries
+            .values()
+            .filter_map(|entry| entry.page.as_ref())
+            .filter(|page| page.parent.connection_id == connection_id)
+            .flat_map(|page| &page.objects)
+            .filter(|object| matches!(object.kind, ObjectKind::Table | ObjectKind::View))
+            .filter_map(|object| Some((object.schema.as_ref()?, &object.name)))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|(schema, name)| RelationColumns {
+                schema: schema.clone(),
+                name: name.clone(),
+                columns: Vec::new(),
+            })
+            .collect()
+    }
+
     pub fn clear(&self, connection_id: &str) {
         let mut snapshot = self.snapshot();
         snapshot
@@ -365,6 +385,49 @@ pub fn quote_identifier(identifier: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relations_are_not_cut_like_search_results() {
+        let catalog = Catalog::default();
+        let parent = ObjectRef {
+            connection_id: "a".into(),
+            database: "db".into(),
+            schema: Some("public".into()),
+            kind: ObjectKind::Schema,
+            name: "public".into(),
+            relation: None,
+            data_type: None,
+        };
+        let mut objects = (0..300)
+            .map(|index| ObjectRef {
+                kind: ObjectKind::Table,
+                name: format!("table_{index:03}"),
+                ..parent.clone()
+            })
+            .collect::<Vec<_>>();
+        objects.push(ObjectRef {
+            kind: ObjectKind::Sequence,
+            name: "sequence".into(),
+            ..parent.clone()
+        });
+        objects.push(objects[0].clone());
+        catalog.snapshot().entries.insert(
+            parent.clone(),
+            Entry {
+                generation: 1,
+                page: Some(CatalogPage {
+                    parent,
+                    generation: 1,
+                    objects,
+                }),
+            },
+        );
+        let relations = catalog.relations("a");
+        assert_eq!(relations.len(), 300);
+        assert_eq!(relations[299].name, "table_299");
+        assert!(catalog.relations("b").is_empty());
+        assert_eq!(catalog.search(&["a".into()], "").len(), 100);
+    }
 
     fn resolved(name: &str, columns: &[&str]) -> ResolvedColumns {
         ResolvedColumns {

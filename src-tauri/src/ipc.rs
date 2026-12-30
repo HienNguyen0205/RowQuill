@@ -4,7 +4,7 @@ use crate::postgres::{
     edits::{self, EditBatch, EditReport},
     table::{TableBrowseRequest, TablePage},
 };
-use crate::sql_assist::{self, CompletionItem, CompletionRequest, RelationColumns};
+use crate::sql_assist::{self, CompletionItem, CompletionRequest};
 use crate::sql_span::{self, StatementSpan, TextSelection};
 use crate::workspace::{HistoryPage, ProductivitySettings, Workspace, WorkspaceSnapshot};
 use crate::{
@@ -183,23 +183,7 @@ pub(crate) async fn complete_sql(
         return sql_assist::complete_for_engine(&request, &[], engine.unwrap_or_default());
     }
     let profile = profiles.get(&request.connection_id)?;
-    let objects = catalog.search(std::slice::from_ref(&request.connection_id), "");
-    let mut relations: Vec<_> = objects
-        .iter()
-        .filter(|object| {
-            matches!(
-                object.kind,
-                crate::catalog::ObjectKind::Table | crate::catalog::ObjectKind::View
-            )
-        })
-        .filter_map(|object| {
-            Some(RelationColumns {
-                schema: object.schema.clone()?,
-                name: object.name.clone(),
-                columns: Vec::new(),
-            })
-        })
-        .collect();
+    let mut relations = catalog.relations(&request.connection_id);
     let references = sql_assist::relation_references_for_engine(&request, profile.engine)?;
     if !references.is_empty() {
         let revision = request.catalog_generation;
@@ -589,12 +573,15 @@ pub(crate) async fn open_session(
     connection_id: String,
     preview: Option<bool>,
 ) -> Result<String, AppError> {
+    let owner = window.label();
+    let generation = sessions.owner_generation(owner);
     let profile = profiles.get(&connection_id)?;
     let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
     sessions
-        .open_with_credentials(
-            window.label(),
+        .open_for_generation(
+            owner,
+            generation,
             &profile,
             credentials(&password, &ssh, true),
             preview.unwrap_or_default(),
