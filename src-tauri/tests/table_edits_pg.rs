@@ -265,3 +265,52 @@ async fn unvalidated_not_null_keeps_null_rows_last() {
         .collect();
     assert_eq!(ids, ["3", "1", "2"]);
 }
+
+#[tokio::test]
+async fn a_page_over_the_size_limit_leaves_the_connection_usable() {
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").unwrap()).unwrap();
+    let server = connect(&profile, password.as_deref().map(String::as_str))
+        .await
+        .unwrap();
+    let name = format!("rq_page_{}", uuid::Uuid::new_v4().simple());
+    server.client.batch_execute(&format!("CREATE TABLE public.{name}(n integer PRIMARY KEY, note text); INSERT INTO public.{name} SELECT n, repeat('x', 1000000) FROM generate_series(1,101) n")).await.unwrap();
+    let mut request = TableBrowseRequest {
+        object: ObjectRef {
+            connection_id: profile.id.clone(),
+            database: profile.database.clone(),
+            schema: Some("public".into()),
+            kind: ObjectKind::Table,
+            name: name.clone(),
+            relation: None,
+            data_type: None,
+        },
+        filters: vec![],
+        sort: vec![],
+        cursor: None,
+        page_size: 100,
+    };
+    assert_eq!(
+        browse(&server.client, &profile, &request)
+            .await
+            .unwrap_err()
+            .code,
+        "table_page_size"
+    );
+    request.page_size = 10;
+    let page = browse(&server.client, &profile, &request).await.unwrap();
+    assert_eq!((page.rows.len(), page.next_cursor), (10, Some(10)));
+    server
+        .client
+        .batch_execute(&format!("UPDATE public.{name} SET note='small'"))
+        .await
+        .unwrap();
+    request.page_size = 101;
+    let page = browse(&server.client, &profile, &request).await.unwrap();
+    assert_eq!((page.rows.len(), page.next_cursor), (101, None));
+    server
+        .client
+        .batch_execute(&format!("DROP TABLE public.{name}"))
+        .await
+        .unwrap();
+}
