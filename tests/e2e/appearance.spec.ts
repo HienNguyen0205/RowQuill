@@ -144,7 +144,8 @@ test('changes language from the palette at the minimum window size', async ({ pa
     await search.press('Enter');
     const picker = page.getByRole('combobox', { name });
     await expect(picker).toBeFocused();
-    await picker.press(locale === 'vi-VN' ? 'End' : 'Home');
+    // Chromium on macOS ignores Home/End on a closed select.
+    await picker.selectOption(locale);
     await expect(page.locator('html')).toHaveAttribute('lang', locale);
     await expect.poll(() => page.evaluate(() => localStorage.getItem('rowquill.fixture.productivity'))).toContain(locale);
     await page.locator('.locale-picker').press('Escape');

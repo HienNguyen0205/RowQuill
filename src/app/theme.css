@@ -195,8 +195,8 @@ dialog.connection-dialog::backdrop { background: #080d16a0; }
 .profile-select { width: auto; max-width: 235px; min-height: 28px; padding-block: 2px; }
 .profile-select:disabled, .toolbar-db { color: var(--muted); }
 .run-spacer { flex: 1; }
-.stop-button { min-width: 79px; white-space: nowrap; }
-.stop-button:not(:disabled) { font-weight: 600; border-color: var(--muted); }
+.stop-button { font-weight: 600; white-space: nowrap; }
+.stop-button:not(:disabled) { border-color: var(--muted); }
 .workspace-notice, .result-alert, .result-warning { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); color: var(--danger); border-bottom: 1px solid var(--line); }
 .workspace-notice > button { margin-left: auto; }
 .editor-loading { padding: 14px 12px 0 67px; display: grid; grid-auto-rows: 23px; align-items: center; }

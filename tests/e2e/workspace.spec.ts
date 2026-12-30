@@ -261,10 +261,12 @@ test('returning to a failed console keeps the caret', async ({ page }) => {
     const tab = await savedTab(title);
     return tab?.text.endsWith('SELECT 2;') && tab.selection.focusUtf16 === tab.text.length;
   };
+  // Monaco on macOS binds document start/end to Cmd+Up/Down, not Cmd+Home/End.
+  const [toStart, toEnd] = process.platform === 'darwin' ? ['Meta+ArrowUp', 'Meta+ArrowDown'] : ['Control+Home', 'Control+End'];
   const fail = async (title: string) => {
     await editor.press('ControlOrMeta+a');
     await page.keyboard.insertText(sql);
-    await editor.press('ControlOrMeta+Home');
+    await editor.press(toStart);
     await page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ }).click();
     await expect(page.getByText('Waiting for rows…')).toBeVisible();
     await page.evaluate(() => {
@@ -272,7 +274,7 @@ test('returning to a failed console keeps the caret', async ({ page }) => {
       fixture.finishQuery('failed', { error: { code: 'query', message: 'bad', retryable: false, sqlPosition: 7 } });
     });
     await expect.poll(() => savedOffset(title)).toBe(7);
-    await editor.press('ControlOrMeta+End');
+    await editor.press(toEnd);
     await expect.poll(() => isAtEnd(title)).toBe(true);
   };
   await fail('Console 1');
