@@ -67,7 +67,9 @@ test('only the selected SQL is checked until the entire production script is run
   await mountFixture(page, { environment: 'production' });
   await consoleWithSql(page, 'SELECT 1;\nDELETE FROM orders;');
   const editor = page.getByRole('textbox', { name: 'SQL editor input' });
-  await editor.press('ControlOrMeta+Home');
+  // Collapse Select All to the start on every platform.
+  await editor.press('ControlOrMeta+a');
+  await editor.press('ArrowLeft');
   await editor.press('Shift+End');
   const messages: string[] = [];
   page.on('dialog', dialog => {
