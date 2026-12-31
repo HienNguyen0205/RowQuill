@@ -9,7 +9,7 @@ pub enum ExplainMode {
     Analyze,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all(serialize = "camelCase"))]
 pub struct PlanNode {
     #[serde(rename(deserialize = "Node Type"))]
