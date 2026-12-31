@@ -24,7 +24,7 @@ export function ExplainPanel({ plan }: { plan: ExplainPlan }) {
 
 export function ExplainConfirmation({ sql, onCancel, onConfirm }: { sql: string; onCancel: () => void; onConfirm: () => void }) {
   const t = useMessage();
-  return <TableDialog title={t('Execute EXPLAIN ANALYZE?')} description={t('PostgreSQL will run the statement. Writes and other side effects can take effect.')} onClose={onCancel}>
+  return <TableDialog title={t('Execute EXPLAIN ANALYZE?')} description={t('The database will run the statement. Writes and other side effects can take effect.')} onClose={onCancel}>
     <div className="table-dialog-content"><pre className="plan-sql">{sql}</pre></div>
     <footer className="dialog-footer"><button className="quiet-button" data-autofocus onClick={onCancel}>{t('Cancel')}</button><button className="primary-button" onClick={onConfirm}>{t('Execute with ANALYZE')}</button></footer>
   </TableDialog>;

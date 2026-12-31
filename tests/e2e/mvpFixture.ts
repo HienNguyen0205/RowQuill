@@ -1,4 +1,5 @@
 import type { AppError, Environment, SessionStatus } from '../../src/ipc/contracts';
+import type { NewPlan } from '../../src/ipc/contracts';
 import type { Page } from '@playwright/test';
 
 export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean; environment?: Environment; extraLocal?: boolean; holdProfiles?: boolean; multipleResults?: boolean; failRestore?: boolean; holdSettings?: boolean; debuggerFailure?: boolean } = {}) {
@@ -28,6 +29,10 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let cancelExport: (() => void) | undefined;
     const history: unknown[] = [];
     let releaseRemoval: (() => void) | undefined;
+    const plans: (NewPlan & { id: number; createdAt: number })[] = [];
+    let nextPlan = 1;
+    const sessionEngines = new Map<string, string>();
+    const engineCalls: string[] = [];
     const invocations: string[] = [];
     const openedReadOnly: boolean[] = [];
     const queryRequests: { sql: string; dangerConfirmed?: boolean; parameters?: unknown }[] = [];
@@ -62,7 +67,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
     let gitFileText = 'SELECT 30;';
-    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, exports, textExports, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
+    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, engineCalls, exports, textExports, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
       disconnectSession: () => { sessionAlive = false; }, releaseProfiles: () => releaseProfiles?.(),
       releaseSettings: (settings: unknown) => {
         localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(settings));
@@ -268,6 +273,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             return { status: 'committed', operationIndex: null, error: null };
           }
           case 'resolve_statement': {
+            engineCalls.push('resolve ' + args.engine);
             const { anchorUtf16, focusUtf16 } = args.selection as { anchorUtf16: number; focusUtf16: number };
             return anchorUtf16 === focusUtf16 ? { startUtf16: 0, endUtf16: String(args.text).length }
               : { startUtf16: Math.min(anchorUtf16, focusUtf16), endUtf16: Math.max(anchorUtf16, focusUtf16) };
@@ -277,15 +283,41 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             return [...new Set(Array.from(String(args.sql).matchAll(/(?<!:):([a-z_]\w*)|\?/gi), match => match[1] ?? `?${++position}`))];
           }
           case 'production_query_risks': return /\bDELETE\b/i.test(String(args.sql)) && !/\bWHERE\b/i.test(String(args.sql)) ? ['deleteWithoutWhere'] : [];
-          case 'open_session': sessionAlive = true; openedReadOnly.push(args.readOnly === true); return crypto.randomUUID();
+          case 'open_session': {
+            sessionAlive = true;
+            openedReadOnly.push(args.readOnly === true);
+            const session = crypto.randomUUID();
+            sessionEngines.set(session, profiles.find((item: typeof example) => item.id === args.connectionId)?.engine ?? 'postgres');
+            return session;
+          }
           case 'close_session': case 'release_result': return;
           case 'cancel_query': if (!ignoreCancel) window.setTimeout(() => finishQuery?.('cancelled'), 200); return;
-          case 'explain_query': return new Promise(() => {});
+          case 'list_plans': return plans.filter(p => p.connectionId === args.connectionId && p.engine === args.engine);
+          case 'load_plan': return plans.find(p => p.id === args.id);
+          case 'save_plan': {
+            const entry = { ...args.plan as NewPlan, id: nextPlan++, createdAt: Date.now() };
+            plans.unshift(entry);
+            return entry.id;
+          }
+          case 'delete_plan': {
+            const index = plans.findIndex(p => p.id === args.id);
+            if (index >= 0) plans.splice(index, 1);
+            return;
+          }
+          case 'explain_query': {
+            const { sessionId, mode } = args.request as { sessionId: string; mode: string };
+            const engine = sessionEngines.get(sessionId);
+            if (engine === 'postgres') return new Promise(() => {});
+            return { sessionStatus: 'idle', analyzed: mode === 'analyze', root: {
+              nodeType: 'Query', children: [{ nodeType: engine === 'mysql' ? 'Table scan on orders' : 'SCAN orders', children: [] }],
+            } };
+          }
           case 'session_alive': return sessionAlive;
           case 'transaction_status': return entraTransaction ? 'inTransaction' : 'idle';
           case 'ack_rows': pending.get(String(args.runId))?.(); return;
           case 'start_query': {
             const { runId, sql, mode, dangerConfirmed, parameters } = args.request as { runId: string; sql: string; mode?: string; dangerConfirmed?: boolean; parameters?: unknown };
+            engineCalls.push('run ' + mode);
             queryRequests.push({ sql, dangerConfirmed, ...(parameters && typeof parameters === 'object' ? { parameters } : {}) });
             const deliver = (args.channel as { onmessage: (message: unknown) => void }).onmessage;
             if (failScript && mode === 'script') {
@@ -351,6 +383,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
               const size = Math.min(offset === 0 ? 1 : 256, count - offset);
               const rows = Array.from({ length: size }, (_, index) => {
                 const n = offset + index;
+                if (sql === 'SELECT * FROM changed_orders') return n === 0 ? ['2', 'New city'] : ['3', 'Another city'];
                 return [n === 0 ? '9223372036854775807' : String(n + 1), n === 0 ? 'Sài Gòn' : 'Đà Nẵng', ...columns.slice(2).map(name => `${name}:${n}`)];
               });
               offset += size;

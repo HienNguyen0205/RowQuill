@@ -6,6 +6,8 @@ test('EXPLAIN ANALYZE requires an explicit choice before executing SQL', () => {
   const approve = vi.fn();
   render(<ExplainConfirmation sql="DELETE FROM orders" onCancel={() => {}} onConfirm={approve} />);
   expect(screen.getByText('DELETE FROM orders')).toBeTruthy();
+  expect(screen.getByText(/The database will run the statement\./)).toBeTruthy();
+  expect(screen.queryByText(/PostgreSQL/)).toBeNull();
   expect(approve).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Execute with ANALYZE' }));
   expect(approve).toHaveBeenCalledTimes(1);

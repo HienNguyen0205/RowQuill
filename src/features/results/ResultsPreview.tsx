@@ -23,7 +23,7 @@ export function ResultsPreview({ result, source, runId, plan, runShortcut, entra
         <button className={view === 'messages' ? 'selected' : ''} aria-pressed={view === 'messages'} onClick={() => setView('messages')}><MessageSquareText size={14} /> {t('Messages')}{messagesAvailable && <span className="message-dot" />}</button>
         {plan && <button className={view === 'plan' ? 'selected' : ''} aria-pressed={view === 'plan'} onClick={() => setView('plan')}><Workflow size={14} /> {t('Plan')}</button>}
         {view === 'rows' && result.sets && Object.keys(result.sets).length > 1 && <select className="result-set-picker" aria-label={t('Statement result')} value={index} onChange={event => setIndex(Number(event.target.value))}>
-          {Object.keys(result.sets).map(key => <option key={key} value={key}>{t('Statement {number}').replace('{number}', String(Number(key) + 1))}</option>)}
+          {Object.keys(result.sets).map(key => <option key={key} value={key}>{t('Result {number}').replace('{number}', String(Number(key) + 1))}</option>)}
         </select>}
       </div>
       <div className="result-meta">{source && <span className="result-source">{source}</span>}{result.truncated && <span title="Only the retained preview rows are shown" className="notice-warning">Truncated</span>}{result.elapsedMs !== undefined && <span>{result.elapsedMs.toLocaleString()} ms</span>}</div>
@@ -44,7 +44,7 @@ export function ResultsPreview({ result, source, runId, plan, runShortcut, entra
       {!messagesAvailable && <p>{t('No database messages.')}</p>}
     </div> : current.columns.length > 0 ? <ResultGrid key={index} entrances={entrances} rows={current.rows} binary={current.binary} columns={current.columns} runId={runId} resultIndex={index} firstBatchSentAt={current.firstBatchSentAt} truncated={!!result.truncated} running={working} density={density} onDensity={onDensity} insertDefaults={{ engine }} /> : result.status === 'idle' && welcome ? welcome : <div className="results-empty" role="status">
       {working ? <><span className="section-icon"><LoaderCircle size={22} className="spin" /></span><strong>{t(result.status === 'cancelling' ? 'Cancelling query' : 'Running query')}</strong><span>{t('Waiting for the database')}</span></> :
-        result.status === 'succeeded' || current.affectedRows !== undefined ? <><span className="section-icon"><CircleCheck size={22} /></span><strong>{t('Statement completed')}</strong><span>{current.affectedRows ?? '0'} {t('affected rows')}</span></> :
+        result.status === 'succeeded' ? <><span className="section-icon"><CircleCheck size={22} /></span><strong>{t('Statement completed')}</strong><span>{current.affectedRows ?? '0'} {t('affected rows')}</span></> :
           result.status === 'failed' || result.status === 'disconnected' || result.status === 'cancelled' ? <><span className="section-icon"><Terminal size={21} /></span><strong>{t(result.status === 'cancelled' && !result.error ? 'Query cancelled' : result.status === 'disconnected' ? 'Session disconnected' : 'Query failed')}</strong><span>{t('SQL is still available in the editor.')}</span></> :
             <><span className="section-icon"><Braces size={22} /></span><strong>{t('Query results appear here')}</strong>{runShortcut && <span>{t('Run the current statement with')} <kbd>{runShortcut}</kbd></span>}</>}
     </div>}

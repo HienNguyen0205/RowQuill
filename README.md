@@ -24,7 +24,7 @@ npm run tauri dev
 
 Choose **New connection** and select the engine. Enter server details for PostgreSQL or MySQL, or select an existing database file for SQLite. **Test connection** validates the configuration before you save. Server profiles verify the TLS hostname and trust chain by default. Use **Choose CA certificate** for a private CA and **Remember password** to store the credential in Windows Credential Manager.
 
-The MySQL console runs one statement at a time, including `START TRANSACTION` and `CREATE PROCEDURE`. The `DELIMITER` command belongs to the `mysql` client.
+All three engines can run scripts of up to 200 statements. Execution stops at the first error. Earlier writes may persist unless you manage the transaction explicitly. MySQL supports single statements such as `CREATE PROCEDURE`. Client commands such as `DELIMITER` and `mysqldump` files are unsupported.
 
 PostgreSQL and MySQL cancellations close the affected session. The next execution opens a fresh session. SQLite interrupts the running query and normally keeps the session open.
 
@@ -63,7 +63,7 @@ Use a named value such as `SELECT * FROM orders WHERE customer_id = :customer_id
 
 Use **Copy as** to copy selected cells as SQL INSERT, JSON, or a Markdown table. **Export results** saves the currently shown rows and columns, including the current page in a table tab. Query results also offer CSV. For SQL INSERT, choose a dialect and enter the destination table. JSON and SQL exports preserve the grid's non-NULL values as text. For MySQL and SQLite results, SQL INSERT writes binary values as bytes and refuses values larger than 64 KiB.
 
-Use PostgreSQL **SQL tools** for scripts and execution plans. **Explain analyze** requires confirmation before PostgreSQL runs the statement. The command palette also finds recent SQL and saved snippets. **Keyboard shortcuts** edits the keymap, and **Toggle side-by-side SQL tab** opens a comparison pane. Activate the companion tab to edit or run its SQL.
+Use **SQL tools** for scripts and execution plans on all three engines. SQLite shows a tree without costs. **Explain analyze** requires confirmation before PostgreSQL or MySQL runs the statement. For a single-table MySQL UPDATE or DELETE, use **Explain** to see a flat plan. The command palette also finds recent SQL and saved snippets. **Keyboard shortcuts** edits the keymap, and **Toggle side-by-side SQL tab** opens a comparison pane. Activate the companion tab to edit or run its SQL.
 
 Use **Tools** to review staged and working SQL changes in a Git repository or to follow a session's lock blockers. Both panels support F5 to refresh their snapshot.
 

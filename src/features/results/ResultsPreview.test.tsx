@@ -5,6 +5,17 @@ import type { QueryEvent } from '../../ipc/contracts';
 import { ResultsPreview } from './ResultsPreview';
 import { emptyResult, updateResult } from './results';
 
+it('shows the script outcome when a later query is cancelled after a write', () => {
+  render(<ResultsPreview result={{ ...emptyResult, status: 'cancelled', sets: { 0: { ...emptyResult, affectedRows: '1' } } }} />);
+  expect(screen.getByText('Query cancelled')).toBeTruthy();
+  expect(screen.queryByText('Statement completed')).toBeNull();
+});
+
+it('labels script results by result set', () => {
+  render(<ResultsPreview result={{ ...emptyResult, sets: { 0: emptyResult, 1: emptyResult } }} />);
+  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Result 1', 'Result 2']);
+});
+
 it('renders duplicate columns, exact large integers, nulls and server messages', () => {
   const result = (fixture as QueryEvent[]).reduce(updateResult, emptyResult);
   const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(800);

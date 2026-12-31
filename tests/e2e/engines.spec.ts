@@ -24,9 +24,17 @@ test('keeps MySQL and SQLite consoles and capabilities separate in one workspace
   await expect(page.getByRole('contentinfo')).toContainText('MySQL');
   await page.getByText('SQL tools', { exact: true }).click();
   await expect(page.getByRole('button', { name: /Inspect SQL/ })).toBeEnabled();
-  await expect(page.getByRole('button', { name: 'Explain', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Rename SQL symbol/ })).toHaveCount(0);
+  await page.getByRole('button', { name: /Run entire script/ }).click();
+  const calls = () => page.evaluate(() => (window as unknown as { __rowquillFixture: { engineCalls: string[] } }).__rowquillFixture.engineCalls);
+  await expect.poll(calls).toContain('run script');
   await page.getByText('SQL tools', { exact: true }).click();
+  const explain = page.getByRole('button', { name: 'Explain', exact: true });
+  const analyze = page.getByRole('button', { name: 'Explain analyze…' });
+  await expect(analyze).toBeEnabled();
+  await explain.click();
+  await expect(page.getByRole('region', { name: 'Execution plan' })).toBeVisible();
+  expect((await calls()).at(-1)).toBe('resolve mysql');
 
   await page.keyboard.press('ControlOrMeta+t');
   await page.getByRole('button', { name: 'New connection' }).click();
@@ -41,9 +49,14 @@ test('keeps MySQL and SQLite consoles and capabilities separate in one workspace
   await page.keyboard.insertText('SELECT 2 AS sqlite_result;');
   await editor.press('ControlOrMeta+Enter');
   await expect(results.getByRole('gridcell', { name: '9223372036854775807', exact: true })).toBeVisible();
+  await page.getByText('SQL tools', { exact: true }).click();
+  await expect(analyze).toBeDisabled();
+  await explain.click();
+  await expect(page.getByRole('region', { name: 'Execution plan' })).toBeVisible();
   await page.getByRole('tab', { name: /Console 1/ }).click();
   await expect(page.getByRole('contentinfo')).toContainText('MySQL');
   await expect(editor).toHaveValue(/mysql_result/);
+  await page.getByRole('button', { name: 'Results', exact: true }).click();
   await expect(results.getByRole('gridcell', { name: '9223372036854775807', exact: true })).toBeVisible();
 
   await page.getByRole('treeitem', { name: 'Local MySQL' }).press('ArrowRight');
