@@ -1,4 +1,6 @@
+use super::plan;
 use super::{child, hex_bytes, page_query, qualified, read_only_page, unavailable};
+use crate::postgres::explain::{self, ExplainMode, PlanNode};
 use crate::{
     catalog::{ObjectKind, ObjectRef},
     error::AppError,
@@ -276,6 +278,73 @@ impl Session {
 
     async fn cancel(&self) -> Result<(), Error> {
         kill_query(self.cancel_opts.clone(), self.id).await
+    }
+
+    pub(crate) async fn explain(
+        &self,
+        sql: &str,
+        mode: ExplainMode,
+        limit: Duration,
+    ) -> (Result<PlanNode, AppError>, bool) {
+        let run = async {
+            let mut conn = self.conn.lock().await;
+            let kind = match mode {
+                ExplainMode::Plan => "FORMAT=TREE",
+                ExplainMode::Analyze => "ANALYZE",
+            };
+            let stmt = conn.prep(format!("EXPLAIN {kind}\n{sql}")).await?;
+            let text = conn.exec_first(&stmt, ()).await;
+            conn.close(stmt).await?;
+            let text: Option<String> = text?;
+            let Some(text) = text else {
+                return Ok(Err(plan::unreadable()));
+            };
+            if text.trim() != "-> <not executable by iterator executor>" {
+                return Ok(plan::mysql_tree(&text));
+            }
+            if mode == ExplainMode::Analyze {
+                return Ok(Err(AppError::new(
+                    "explain_analyze",
+                    "MySQL cannot analyze an UPDATE or DELETE on one table. Use Explain instead.",
+                    false,
+                )));
+            }
+            let stmt = conn
+                .prep(format!("EXPLAIN FORMAT=TRADITIONAL\n{sql}"))
+                .await?;
+            let rows = conn.exec(&stmt, ()).await;
+            conn.close(stmt).await?;
+            let rows: Vec<Row> = rows?;
+            let nodes = rows
+                .into_iter()
+                .map(|row| {
+                    let field = |key: &str| row.get_opt::<String, _>(key).and_then(Result::ok);
+                    PlanNode {
+                        node_type: format!(
+                            "{} ({})",
+                            field("select_type").unwrap_or_default(),
+                            field("type").unwrap_or_default()
+                        ),
+                        relation_name: field("table"),
+                        index_name: field("key"),
+                        plan_rows: row
+                            .get_opt::<u64, _>("rows")
+                            .and_then(Result::ok)
+                            .map(|n| n as f64),
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            Ok(plan::root(nodes))
+        };
+        match timeout(limit, run).await {
+            Ok(Ok(result)) => (result, false),
+            Ok(Err(error)) => (Err(query_error(&error)), fatal_query_error(&error)),
+            Err(_) => {
+                let _ = timeout(Duration::from_secs(5), self.cancel()).await;
+                (Err(explain::timed_out(limit)), true)
+            }
+        }
     }
 
     pub(crate) async fn execute(

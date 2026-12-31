@@ -4,6 +4,7 @@ use rowquill::{
     monitor::{self, LockCoverage},
     postgres::{
         connection::ConnectCredentials,
+        explain::ExplainMode,
         table::{Filter, Sort, TableBrowseRequest},
     },
     profiles::Engine,
@@ -324,6 +325,159 @@ async fn query(sessions: &Arc<Sessions>, session: &str, sql: &str) -> Vec<Vec<Op
         "{event:?}"
     );
     rows
+}
+
+#[tokio::test]
+async fn sqlite_explains_queries_without_running_them() {
+    let (_dir, sessions, session) = sqlite_script_session(false).await;
+    query(
+        &sessions,
+        &session,
+        "CREATE TABLE t(id INTEGER PRIMARY KEY,v)",
+    )
+    .await;
+    query(&sessions, &session, "INSERT INTO t VALUES(1, 5)").await;
+    let plan = sessions
+        .explain(
+            "test",
+            &session,
+            "DELETE FROM t WHERE id = 1;",
+            ExplainMode::Plan,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(plan.root.node_type.contains("SEARCH t"));
+    assert!(!plan.analyzed);
+    assert_eq!(
+        query(&sessions, &session, "SELECT count(*) FROM t").await,
+        [[Some("1".into())]]
+    );
+    for sql in [
+        "PRAGMA user_version = 9",
+        "CREATE TABLE z(a)",
+        "SELECT 1; DELETE FROM t",
+        "SELECT 1; PRAGMA user_version = 9",
+    ] {
+        assert!(
+            sessions
+                .explain("test", &session, sql, ExplainMode::Plan, false)
+                .await
+                .is_err(),
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        query(&sessions, &session, "PRAGMA user_version").await,
+        [[Some("0".into())]]
+    );
+    let refused = sessions
+        .explain("test", &session, "SELECT 1", ExplainMode::Analyze, true)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "explain_analyze");
+}
+
+async fn mysql_explain_session() -> (Arc<Sessions>, String) {
+    let (mut profile, password) = mysql_fixture();
+    profile.query_timeout_seconds = 10;
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    (sessions, session)
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_explains_and_analyzes_a_query() {
+    let (sessions, id) = mysql_explain_session().await;
+    query(&sessions, &id, "CREATE TEMPORARY TABLE t(id INT)").await;
+    query(&sessions, &id, "INSERT INTO t VALUES(1),(2)").await;
+    let sql = "SELECT * FROM t";
+    let plan = sessions
+        .explain("test", &id, sql, ExplainMode::Plan, false)
+        .await
+        .unwrap();
+    assert!(plan.root.total_cost.is_some());
+    assert!(plan.root.actual_rows.is_none());
+    assert_eq!(
+        sessions
+            .explain("test", &id, sql, ExplainMode::Analyze, false)
+            .await
+            .unwrap_err()
+            .code,
+        "analyze_confirmation"
+    );
+    let plan = sessions
+        .explain("test", &id, sql, ExplainMode::Analyze, true)
+        .await
+        .unwrap();
+    assert_eq!(plan.root.actual_rows, Some(2.));
+    assert!(
+        sessions
+            .explain("test", &id, "SELECT 1; SELECT 2", ExplainMode::Plan, false)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_explains_a_single_table_write_without_running_it() {
+    let (sessions, id) = mysql_explain_session().await;
+    query(
+        &sessions,
+        &id,
+        "CREATE TEMPORARY TABLE t(id INT PRIMARY KEY,n INT)",
+    )
+    .await;
+    query(&sessions, &id, "INSERT INTO t VALUES(1,1),(2,2),(3,3)").await;
+    let sql = "UPDATE t SET n=5 WHERE id=2";
+    let plan = sessions
+        .explain("test", &id, sql, ExplainMode::Plan, false)
+        .await
+        .unwrap();
+    assert_eq!(plan.root.node_type, "UPDATE (range)");
+    assert_eq!(plan.root.relation_name.as_deref(), Some("t"));
+    assert_eq!(plan.root.index_name.as_deref(), Some("PRIMARY"));
+    assert_eq!(
+        sessions
+            .explain("test", &id, sql, ExplainMode::Analyze, true)
+            .await
+            .unwrap_err()
+            .code,
+        "explain_analyze"
+    );
+    assert_eq!(
+        query(&sessions, &id, "SELECT n FROM t WHERE id=2").await,
+        [[Some("2".into())]]
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_explain_timeout_closes_the_session() {
+    let (sessions, id) = mysql_explain_session().await;
+    let error = sessions
+        .explain("test", &id, "SELECT SLEEP(30)", ExplainMode::Analyze, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "explain_timeout");
+    assert!(sessions.profile_id("test", &id).is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_explain_keeps_an_open_transaction() {
+    let (sessions, id) = mysql_explain_session().await;
+    query(&sessions, &id, "START TRANSACTION").await;
+    let plan = sessions
+        .explain("test", &id, "SELECT 1", ExplainMode::Plan, false)
+        .await
+        .unwrap();
+    assert_eq!(plan.session_status, SessionStatus::InTransaction);
 }
 
 fn mysql_fixture() -> (ConnectionProfile, String) {

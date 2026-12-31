@@ -1,4 +1,6 @@
+use super::plan;
 use super::{charge_page, child, hex_bytes, page_query, qualified, read_only_page, unavailable};
+use crate::postgres::explain::{self, ExplainMode, PlanNode};
 use crate::{
     catalog::{ObjectKind, ObjectRef},
     error::AppError,
@@ -160,6 +162,62 @@ impl Session {
             SessionStatus::Idle
         } else {
             SessionStatus::InTransaction
+        }
+    }
+
+    pub(crate) async fn explain(
+        self: &Arc<Self>,
+        sql: &str,
+        mode: ExplainMode,
+        limit: Duration,
+    ) -> (Result<PlanNode, AppError>, bool) {
+        if mode == ExplainMode::Analyze {
+            return (
+                Err(AppError::new(
+                    "explain_analyze",
+                    "SQLite does not measure query plans. Use Explain instead.",
+                    false,
+                )),
+                false,
+            );
+        }
+        let worker = self.clone();
+        let sql = sql.to_owned();
+        let task = spawn_blocking(move || {
+            let sql = &sql[crate::sql_span::sqlite_query_span(&sql)?];
+            // PRAGMAs may have side effects even at prepare time.
+            match crate::sql_span::sqlite_word(sql)
+                .0
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "SELECT" | "WITH" | "VALUES" | "INSERT" | "REPLACE" | "UPDATE" | "DELETE" => (),
+                _ => return Err(plan::unreadable()),
+            }
+            let conn = worker.conn.lock().map_err(|_| worker_error())?;
+            let text = format!("EXPLAIN QUERY PLAN\n{sql}");
+            let mut statements = Batch::new(&conn, &text);
+            let mut stmt = statements
+                .next()
+                .map_err(query_error)?
+                .ok_or_else(plan::unreadable)?;
+            if statements.next().map_err(query_error)?.is_some() {
+                return Err(query_error(Error::MultipleStatement));
+            }
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(3)?)))
+                .map_err(query_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(query_error)?;
+            plan::sqlite_tree(rows)
+        });
+        match timeout(limit, task).await {
+            Ok(Ok(result)) => (result, false),
+            Ok(Err(_)) => (Err(worker_error()), true),
+            Err(_) => {
+                self.interrupt.interrupt();
+                (Err(explain::timed_out(limit)), true)
+            }
         }
     }
 
