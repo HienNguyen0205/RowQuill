@@ -14,6 +14,7 @@ it('renders duplicate columns, exact large integers, nulls and server messages',
     expect(screen.getAllByRole('columnheader', { name: 'value' })).toHaveLength(2);
     expect(screen.getByText('9223372036854775807')).toBeTruthy();
     expect(screen.getByText('NULL')).toBeTruthy();
+    expect(result.binary).toEqual([[1, 1]]);
     fireEvent.click(screen.getByRole('button', { name: 'Messages' }));
     expect(screen.getByText('fixture notice')).toBeTruthy();
   } finally { width.mockRestore(); height.mockRestore(); }

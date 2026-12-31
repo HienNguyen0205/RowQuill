@@ -15,6 +15,14 @@ it('restores_unsaved_tabs_and_layout_without_restoring_session', async () => {
   expect(calls).toEqual(['select 2', 'select 3']);
 });
 
+it('keeps the foreign key filter of a table tab', () => {
+  const tab = { id: 'c', title: 'customers', text: '', savedText: '', connectionId: 'pg', eol: '\n', selection: { anchorUtf16: 0, focusUtf16: 0 }, referenceFilters: [{ column: 'id', value: '7' }] } as WorkspaceDraft;
+  const snapshot = { activeId: 'c', tabs: [draftOf(tab)], layout: defaultLayout };
+  expect(snapshot.tabs[0]).toHaveProperty('referenceFilters', [{ column: 'id', value: '7' }]);
+  expect(sameWorkspace(snapshot, { ...snapshot, tabs: [draftOf({ ...tab })] })).toBe(true);
+  expect(sameWorkspace(snapshot, { ...snapshot, tabs: [draftOf({ ...tab, referenceFilters: undefined })] })).toBe(false);
+});
+
 it('a console holds work while a query runs or a transaction may be open', () => {
   expect(holdsWork(undefined, false, true)).toBe(true);
   expect(holdsWork('idle', true, false)).toBe(false);

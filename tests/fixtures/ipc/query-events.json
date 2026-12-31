@@ -1,6 +1,7 @@
 [
   { "type": "resultStarted", "runId": "fixture", "resultIndex": 0, "columns": ["value", "value"] },
   { "type": "rows", "runId": "fixture", "resultIndex": 0, "batchSeq": 0, "rows": [["9223372036854775807", null]] },
+  { "type": "rows", "runId": "fixture", "resultIndex": 0, "batchSeq": 1, "rows": [["0x4142", "0x4142"]], "binary": [[0, 1]] },
   { "type": "message", "runId": "fixture", "message": "fixture notice" },
   { "type": "truncated", "runId": "fixture" },
   { "type": "finished", "runId": "fixture", "status": "succeeded", "elapsedMs": 12, "truncated": false, "displayedRows": 1, "affectedRows": "1", "error": null, "sessionClosed": false }

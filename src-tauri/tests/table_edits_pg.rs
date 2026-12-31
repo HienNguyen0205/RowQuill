@@ -314,3 +314,55 @@ async fn a_page_over_the_size_limit_leaves_the_connection_usable() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_key_to_a_partitioned_table_opens_the_table_and_not_its_partitions() {
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))
+            .unwrap();
+    let server = connect(&profile, password.as_deref().map(String::as_str))
+        .await
+        .unwrap();
+    let schema = format!("rq_partitions_{}", uuid::Uuid::new_v4().simple());
+    server
+        .client
+        .batch_execute(&format!(
+            "CREATE SCHEMA {schema}; SET search_path = {schema};
+             CREATE TABLE plain (id integer PRIMARY KEY);
+             CREATE TABLE parent (id integer PRIMARY KEY) PARTITION BY RANGE (id);
+             CREATE TABLE parent_low PARTITION OF parent FOR VALUES FROM (0) TO (100);
+             CREATE TABLE parent_high PARTITION OF parent FOR VALUES FROM (100) TO (200);
+             CREATE TABLE child (k integer, parent_id integer REFERENCES parent, plain_id integer REFERENCES plain) PARTITION BY RANGE (k);
+             CREATE TABLE child_low PARTITION OF child FOR VALUES FROM (0) TO (100);
+             RESET search_path"
+        ))
+        .await
+        .unwrap();
+    for table in ["child", "child_low"] {
+        let request = TableBrowseRequest {
+            object: ObjectRef {
+                schema: Some(schema.clone()),
+                kind: ObjectKind::Table,
+                name: table.into(),
+                ..ObjectRef::database(&profile)
+            },
+            filters: vec![],
+            sort: vec![],
+            cursor: None,
+            page_size: 10,
+        };
+        let page = browse(&server.client, &profile, &request).await.unwrap();
+        let mut targets: Vec<_> = page
+            .foreign_keys
+            .iter()
+            .map(|key| key.target.name.as_str())
+            .collect();
+        targets.sort_unstable();
+        assert_eq!(targets, ["parent", "plain"], "{table}");
+    }
+    server
+        .client
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
+}

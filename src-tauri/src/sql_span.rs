@@ -192,6 +192,15 @@ fn quoted_end(
 }
 
 #[cfg(any(feature = "desktop", test))]
+fn expects_value(word: &str) -> bool {
+    // PostgreSQL keywords that a value can follow, so a ? after them is a parameter.
+    const WORDS: &str = " all and as between by case date default distinct else escape first for from having ilike in \
+         interval like limit next not offset on or password returning select set symmetric then time \
+         timestamp timestamptz to until using when where zone ";
+    WORDS.contains(&format!(" {} ", word.to_ascii_lowercase()))
+}
+
+#[cfg(any(feature = "desktop", test))]
 pub(crate) fn parameter_ranges(
     sql: &str,
     engine: Engine,
@@ -200,6 +209,8 @@ pub(crate) fn parameter_ranges(
     let bytes = sql.as_bytes();
     let mut ranges = Vec::new();
     let mut i = 0;
+    // Whether the last token was a value. PostgreSQL reads a ? after one as an operator.
+    let mut value = false;
     while i < bytes.len() {
         if line_comment(bytes, i, engine) {
             i = sql[i..]
@@ -207,6 +218,18 @@ pub(crate) fn parameter_ranges(
                 .map_or(bytes.len(), |end| i + end);
         } else if bytes[i..].starts_with(b"/*") {
             i = comment_end(sql, i, engine).unwrap_or(bytes.len());
+        } else if bytes[i] == b'?' {
+            // shortcut: the prefix operators ?- and ?| count as parameters, write OPERATOR(pg_catalog.?-) for them.
+            if engine == Engine::Postgres && (value || (i > 0 && bytes[i - 1] == b'@')) {
+                i += bytes[i..].iter().take_while(|byte| **byte == b'?').count();
+                value = false;
+            } else {
+                if !bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+                    ranges.push(i..i + 1);
+                }
+                i += 1;
+                value = true;
+            }
         } else if bytes[i] == b':'
             && (i == 0 || (!identifier_byte(bytes[i - 1]) && !matches!(bytes[i - 1], b':' | b'$')))
             && bytes
@@ -219,22 +242,35 @@ pub(crate) fn parameter_ranges(
                 .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
             {
                 ranges.push(i..end);
-                if ranges.len() > 16_384 {
-                    return Err(AppError::new(
-                        "query_parameters",
-                        "The query has too many parameter references.",
-                        false,
-                    ));
-                }
             }
             i = end;
+            value = true;
         } else {
             i = match quoted_end(sql, i, engine, legacy) {
-                Ok(Some(end)) => end,
+                Ok(Some(end)) => {
+                    value = true;
+                    end
+                }
                 Err(_) => bytes.len(),
-                Ok(None) if identifier_start(bytes[i]) => word_end(bytes, i + 1),
-                Ok(None) => i + 1,
+                Ok(None) if identifier_start(bytes[i]) => {
+                    let end = word_end(bytes, i + 1);
+                    value = (i > 0 && bytes[i - 1] == b'.') || !expects_value(&sql[i..end]);
+                    end
+                }
+                Ok(None) => {
+                    if !bytes[i].is_ascii_whitespace() {
+                        value = matches!(bytes[i], b'0'..=b'9' | b')' | b']' | b'.');
+                    }
+                    i + 1
+                }
             };
+        }
+        if ranges.len() > 16_384 {
+            return Err(AppError::new(
+                "query_parameters",
+                "The query has too many parameter references.",
+                false,
+            ));
         }
     }
     Ok(ranges)

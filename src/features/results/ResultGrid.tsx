@@ -4,7 +4,7 @@ import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { useMessage } from '../../app/strings';
 import { primaryShortcut, shortcutLabel } from '../../app/actions';
 import * as ipc from '../../ipc/client';
-import { errorMessage, type Engine, type Row } from '../../ipc/contracts';
+import { errorMessage, type BinaryCell, type Engine, type Row } from '../../ipc/contracts';
 import { Menu } from '../../app/Menu';
 import { CellInspector } from './CellInspector';
 import { TableDialog } from '../table/EditDiff';
@@ -22,6 +22,7 @@ interface Props {
   resultIndex?: number;
   entrances?: Map<string, number>;
   insertDefaults?: Partial<InsertTarget>;
+  binary?: BinaryCell[];
   table?: { id: string; sort?: SortOrder; onSort: (sort: SortOrder) => void; onEdit: (row: number, column: number) => void;
     reference?: boolean; referenceAt: (row: number, column: number) => { label: string; open: () => void } | undefined;
     onDelete: (row: number) => void; marks: ReadonlyMap<number, { kind: 'insert' | 'update' | 'delete' | 'saved'; columns: string[]; savedAt?: number }> };
@@ -38,7 +39,7 @@ interface TransferDraft extends GridSelectionIds {
 
 function displayCell(value: string | null) { return value == null ? 'NULL' : value === '' ? "''" : value.length > 1000 ? `${value.slice(0, 1000)}…` : value; }
 
-export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, running, density, onDensity, resultIndex = 0, table, entrances, insertDefaults }: Props) {
+export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, running, density, onDensity, resultIndex = 0, table, entrances, insertDefaults, binary }: Props) {
   const t = useMessage();
   const scroll = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -224,7 +225,8 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
   function formatSelection(format: TextResultFormat, ids: GridSelectionIds, target?: InsertTarget) {
     const headers = ids.columnIds.map(column => columns[column]);
     const cells = ids.rowIds.map(row => ids.columnIds.map(column => rows[row]?.[column] ?? null));
-    return formatCells(format, headers, cells, target);
+    const marked = new Set(format === 'insert' ? binary?.map(([row, column]) => `${row}:${column}`) : undefined);
+    return formatCells(format, headers, cells, target, (row, column) => marked.has(`${ids.rowIds[row]}:${ids.columnIds[column]}`));
   }
 
   function openTransfer(action: TransferDraft['action'], format: TransferDraft['format'], ids: GridSelectionIds) {

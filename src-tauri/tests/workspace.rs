@@ -85,6 +85,7 @@ fn restores_unsaved_tabs_and_layout_without_restoring_session() {
             preview: false,
             read_only: true,
             table: None,
+            reference_filters: None,
         }],
         layout: Layout {
             explorer_width: 310,
@@ -104,6 +105,29 @@ fn restores_unsaved_tabs_and_layout_without_restoring_session() {
         !serde_json::to_string(&snapshot)
             .unwrap()
             .contains("sessionId")
+    );
+}
+
+#[test]
+fn restores_the_filter_of_a_tab_opened_from_a_foreign_key() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let saved = serde_json::json!({
+        "activeId": "customers",
+        "tabs": [{
+            "id": "customers", "title": "customers", "text": "", "savedText": "", "connectionId": "profile",
+            "selection": { "anchorUtf16": 0, "focusUtf16": 0 }, "eol": "\n", "path": null, "preview": false,
+            "table": { "connectionId": "profile", "database": "shop", "schema": "public", "name": "customers", "kind": "table" },
+            "referenceFilters": [{ "column": "id", "value": "007" }]
+        }],
+        "layout": { "explorerWidth": 310, "resultsHeight": 355, "explorerHidden": false, "theme": "light", "density": "compact" }
+    });
+    let snapshot: WorkspaceSnapshot = serde_json::from_value(saved.clone()).unwrap();
+    Workspace::open(&path).unwrap().save(&snapshot).unwrap();
+    let restored = Workspace::open(&path).unwrap().restore().unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(restored).unwrap()["tabs"][0]["referenceFilters"],
+        saved["tabs"][0]["referenceFilters"]
     );
 }
 

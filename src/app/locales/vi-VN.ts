@@ -34,11 +34,11 @@ export const viMessages: Record<string, string> = {
   'The query has too many parameter references.': 'Truy vấn có quá nhiều vị trí dùng tham số.',
   'Backslash escaping makes the query parameter positions ambiguous.': 'Không xác định được vị trí tham số do cách xử lý dấu gạch chéo ngược.',
   'Query parameter names may contain up to 128 characters.': 'Tên tham số truy vấn dài tối đa 128 ký tự.',
-  'A query may have up to 100 named parameters.': 'Một truy vấn dùng tối đa 100 tham số có tên.',
+  'A query may have up to 100 parameters.': 'Một truy vấn dùng tối đa 100 tham số.',
   'A query parameter value may contain up to 64 KiB of text.': 'Giá trị tham số có thể chứa tối đa 64 KiB văn bản.',
   'PostgreSQL text parameters cannot contain a NUL character.': 'Tham số văn bản của PostgreSQL không thể chứa ký tự NUL.',
   'The query parameter names or count are invalid.': 'Tên hoặc số lượng tham số truy vấn không hợp lệ.',
-  'Enter a value for each named query parameter.': 'Nhập giá trị cho từng tham số truy vấn có tên.',
+  'Enter a value for each query parameter.': 'Nhập giá trị cho từng tham số truy vấn.',
   'The SQL statement with parameter values exceeds 8 MiB.': 'Câu SQL sau khi điền giá trị tham số vượt quá 8 MiB.',
   'Run this SQL on production?': 'Chạy SQL này trên production?',
   'UPDATE without WHERE': 'UPDATE thiếu WHERE',
@@ -277,6 +277,7 @@ export const viMessages: Record<string, string> = {
   'Empty strings remain empty.': 'Chuỗi trống được giữ nguyên.',
   'Enter a valid destination table.': 'Nhập tên bảng đích hợp lệ.',
   'SQL INSERT needs distinct column names. Alias or hide the affected columns.': 'SQL INSERT cần tên cột riêng biệt. Hãy đặt bí danh hoặc ẩn các cột liên quan.',
+  'SQL INSERT cannot include binary values larger than 64 KiB. Hide the affected columns or select other rows.': 'SQL INSERT không thể chứa giá trị nhị phân lớn hơn 64 KiB. Hãy ẩn các cột liên quan hoặc chọn hàng khác.',
   'SQL INSERT needs at least one row.': 'SQL INSERT cần ít nhất một hàng.',
   'PostgreSQL text cannot contain a zero byte.': 'Văn bản PostgreSQL không thể chứa byte 0.',
   'This export is larger than 128 MiB. Filter the rows and try again.': 'Bản xuất lớn hơn 128 MiB. Hãy lọc hàng rồi thử lại.',
@@ -313,7 +314,7 @@ export const viPatterns: [RegExp, string][] = [
 ];
 
 export const viErrors: Record<string, string> = {
-  console_read_only: 'Console này ở chế độ chỉ đọc. Hãy chạy truy vấn đọc dữ liệu.',
+  console_read_only: 'Console này ở chế độ chỉ đọc. RowQuill không xác nhận được câu lệnh này chỉ đọc dữ liệu nên đã không chạy.',
   read_only_session: 'Không thể duy trì giao dịch chỉ đọc. Phiên đã đóng.',
   production_confirmation_required: 'Hãy xác nhận trước khi chạy SQL có thể làm mất dữ liệu trên production.',
   result_encoding: "Kết quả chứa văn bản không phải UTF-8. Chạy SET client_encoding = 'UTF8' rồi thử lại.",

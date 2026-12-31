@@ -29,3 +29,19 @@ it('rejects INSERT with empty or duplicate columns or a missing destination', ()
   expect(() => formatCells('insert', [''], [['1']], target)).toThrow(/distinct column names/);
   expect(() => formatCells('insert', ['n'], [['1']], { ...target, table: '' })).toThrow(/destination table/);
 });
+
+it('writes binary cells as bytes and leaves text that looks like hex alone', () => {
+  const rows = [['0x4142', '0x4142', '0x']];
+  const binary = (_: number, column: number) => column > 0;
+  for (const engine of ['mysql', 'sqlite'] as const) {
+    expect(formatCells('insert', ['note', 'body', 'empty'], rows, { engine, schema: '', table: 't' }, binary))
+      .toContain("('0x4142', X'4142', X'')");
+  }
+  expect(formatCells('insert', ['note', 'body', 'empty'], rows, { engine: 'postgres', schema: '', table: 't' }, binary))
+    .toContain("('0x4142', decode('4142', 'hex'), decode('', 'hex'))");
+});
+
+it('refuses an INSERT when a binary cell was shortened for display', () => {
+  const target = { engine: 'mysql' as const, schema: '', table: 't' };
+  expect(() => formatCells('insert', ['body'], [['0x4142… (70000 bytes)']], target, () => true)).toThrow(/64 KiB/);
+});

@@ -60,7 +60,8 @@ test('opening a Git file refreshes a clean tab and keeps edits', async ({ page }
     await page.keyboard.press('ControlOrMeta+Alt+g');
     await git.getByRole('button', { name: 'Open in editor' }).press('Enter');
   };
-  await expect(editor).toBeVisible();
+  // The first load on a cold dev server can take longer than an assertion waits.
+  await editor.waitFor();
   await page.keyboard.press('ControlOrMeta+Alt+g');
   await git.getByRole('button', { name: 'Choose repository folder' }).press('Enter');
   await git.getByRole('button', { name: 'Open in editor' }).press('Enter');

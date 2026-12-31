@@ -6,8 +6,16 @@ import { errorMessage, type AppError, type ConnectionProfile, type ExplainMode, 
 import { holdsWork as statusHoldsWork, type ConsoleTab } from './workspaceModel';
 
 interface ActiveRun { id: string; started: boolean; cancelled: boolean; closed?: boolean }
-interface ParameterPrompt { names: string[]; initial: ReadonlyMap<string, QueryParameterValue> }
+interface ParameterPrompt { names: string[]; remember: boolean; initial: ReadonlyMap<string, QueryParameterValue> }
 const parameterKey = (id: string) => `rowquill.query-parameters.${id}`;
+
+/** ?1 means something different in every statement, so its value is stored for this SQL only. */
+function storedName(name: string, sql: string) {
+  if (!name.startsWith('?')) return name;
+  let hash = 0;
+  for (let index = 0; index < sql.length; index++) hash = Math.imul(hash, 31) + sql.charCodeAt(index) | 0;
+  return `${name}#${hash}`;
+}
 
 function rememberedParameters(id: string): Map<string, QueryParameterValue> {
   try {
@@ -35,7 +43,7 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
   const runs = useRef(new Map<string, ActiveRun>());
   const sessionTools = useRef(new Set<string>());
   const [parameterPrompt, setParameterPrompt] = useState<ParameterPrompt>();
-  const pendingParameters = useRef<{ tabId: string; connectionId: string; resolve(values: QueryParameterValues | null): void }>(undefined);
+  const pendingParameters = useRef<{ tabId: string; connectionId: string; sql: string; resolve(values: QueryParameterValues | null): void }>(undefined);
   // Keyed by tab so close(id) can drop the entry.
   const acknowledgements = useRef(new Map<string, { resultId: string; batch: number }>());
 
@@ -99,14 +107,20 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
   }
 
   async function requestParameters(profile: ConnectionProfile, tabId: string, sql: string, active: () => boolean) {
-    if (!/(?:^|[^:]):[a-z_]/i.test(sql)) return undefined;
+    if (!/(?:^|[^:]):[a-z_]|\?/i.test(sql)) return undefined;
     const names = await ipc.queryParameterNames(sql, engineOf(profile));
     if (!active()) return null;
     if (!names.length) return undefined;
     if (pendingParameters.current) return null;
     return new Promise<QueryParameterValues | null>(resolve => {
-      pendingParameters.current = { tabId, connectionId: profile.id, resolve };
-      setParameterPrompt({ names, initial: rememberedParameters(profile.id) });
+      pendingParameters.current = { tabId, connectionId: profile.id, sql, resolve };
+      const stored = rememberedParameters(profile.id);
+      const initial = new Map(names.flatMap(name => {
+        const value = stored.get(storedName(name, sql));
+        return value ? [[name, value] as const] : [];
+      }));
+      // Query history skips SQL that mentions a password, so its values are not stored by default either.
+      setParameterPrompt({ names, remember: !/password|identified/i.test(sql), initial });
     });
   }
 
@@ -118,8 +132,9 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     if (values) {
       const stored = rememberedParameters(prompt.connectionId);
       for (const [name, value] of Object.entries(values)) {
-        stored.delete(name);
-        if (remember) stored.set(name, value);
+        const key = storedName(name, prompt.sql);
+        stored.delete(key);
+        if (remember) stored.set(key, value);
       }
       try {
         // Keep the most recently submitted values if many SQL files share a connection.

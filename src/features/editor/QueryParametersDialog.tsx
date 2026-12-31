@@ -6,16 +6,18 @@ import { TableDialog } from '../table/EditDiff';
 
 type Field = { name: string; kind: QueryParameterValue['kind']; value: string };
 const kinds = { auto: 'Auto', text: 'Text', number: 'Number', null: 'NULL' } as const;
+const label = (name: string) => name.startsWith('?') ? name : `:${name}`;
 const decimal = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/;
 
-export function QueryParametersDialog({ names, initial, onClose, onApply }: {
+export function QueryParametersDialog({ names, initial, remember: rememberByDefault, onClose, onApply }: {
   names: string[];
   initial: ReadonlyMap<string, QueryParameterValue>;
+  remember: boolean;
   onClose(): void;
   onApply(values: QueryParameterValues, remember: boolean): void;
 }) {
   const t = useMessage();
-  const [remember, setRemember] = useState(true);
+  const [remember, setRemember] = useState(rememberByDefault);
   const [fields, setFields] = useState<Field[]>(() => names.map(name => {
     const previous = initial.get(name);
     return { name, kind: previous?.kind ?? 'auto', value: previous && 'value' in previous ? previous.value : '' };
@@ -32,11 +34,11 @@ export function QueryParametersDialog({ names, initial, onClose, onApply }: {
     }}>
       <div className="connection-fields table-dialog-content query-parameter-fields">
         {fields.map(({ name, kind, value }, index) => <div className="query-parameter-row" key={name}>
-          <label><code>:{name}</code><input value={value} maxLength={16_384} disabled={kind === 'null'}
+          <label><code>{label(name)}</code><input value={value} maxLength={16_384} disabled={kind === 'null'}
             data-autofocus={index === 0 && kind !== 'null' ? true : undefined} autoComplete="off" spellCheck={false}
             aria-invalid={kind === 'number' && !decimal.test(value) ? true : undefined}
             onChange={event => update(name, { value: event.target.value })} /></label>
-          <label>{t('Type')}<select value={kind} aria-label={t('Type for {name}').replace('{name}', `:${name}`)}
+          <label>{t('Type')}<select value={kind} aria-label={t('Type for {name}').replace('{name}', label(name))}
             data-autofocus={index === 0 && kind === 'null' ? true : undefined}
             onChange={event => update(name, { kind: event.target.value as Field['kind'] })}>
             {Object.entries(kinds).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
