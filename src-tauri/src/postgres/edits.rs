@@ -1,5 +1,5 @@
 use super::table::{
-    RowIdentity, TableMetadata, TableRef, metadata, parameter, qualified, table_error,
+    Column, RowIdentity, TableMetadata, TableRef, metadata, parameter, qualified, table_error,
 };
 use crate::{catalog::quote_identifier as ident, error::AppError, profiles::ConnectionProfile};
 use serde::{Deserialize, Serialize};
@@ -8,14 +8,14 @@ use tokio_postgres::{Client, Transaction, types::ToSql};
 
 type Values = BTreeMap<String, Option<String>>;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditBatch {
     pub table: TableRef,
     pub operations: Vec<EditOperation>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum EditOperation {
     Insert {
@@ -48,7 +48,7 @@ pub struct EditReport {
 }
 
 impl EditReport {
-    fn failed(index: Option<usize>, error: AppError) -> Self {
+    pub(crate) fn failed(index: Option<usize>, error: AppError) -> Self {
         let status = if error.code == "edit_conflict" {
             EditStatus::Conflict
         } else {
@@ -62,23 +62,34 @@ impl EditReport {
     }
 }
 
-pub(crate) fn reject_retargeted(
-    profile: &ConnectionProfile,
-    batch: &EditBatch,
-) -> Option<EditReport> {
-    (batch.table.endpoint != profile.into()).then(|| {
-        EditReport::failed(
+pub(crate) fn check_batch(profile: &ConnectionProfile, batch: &EditBatch) -> Option<EditReport> {
+    if batch.table.endpoint != profile.into() {
+        return Some(EditReport::failed(
             None,
             AppError::new(
                 "edit_conflict",
                 "The connection target changed. Reload the table before applying edits.",
                 true,
             ),
-        )
-    })
+        ));
+    }
+    if profile.grid_read_only {
+        return Some(EditReport::failed(None, read_only()));
+    }
+    if !(1..=200).contains(&batch.operations.len()) {
+        return Some(EditReport::failed(
+            None,
+            AppError::new(
+                "edit_batch",
+                "Apply between one and 200 grid changes at a time.",
+                false,
+            ),
+        ));
+    }
+    None
 }
 
-fn read_only() -> AppError {
+pub(crate) fn read_only() -> AppError {
     AppError::new(
         "grid_read_only",
         "This connection or table does not allow this grid edit.",
@@ -86,7 +97,7 @@ fn read_only() -> AppError {
     )
 }
 
-fn conflict() -> AppError {
+pub(crate) fn conflict() -> AppError {
     AppError::new(
         "edit_conflict",
         "The row or table changed since it was loaded. All edits were rolled back.",
@@ -99,21 +110,8 @@ pub async fn apply(
     profile: &ConnectionProfile,
     batch: &EditBatch,
 ) -> EditReport {
-    if let Some(report) = reject_retargeted(profile, batch) {
+    if let Some(report) = check_batch(profile, batch) {
         return report;
-    }
-    if profile.grid_read_only {
-        return EditReport::failed(None, read_only());
-    }
-    if batch.operations.is_empty() || batch.operations.len() > 200 {
-        return EditReport::failed(
-            None,
-            AppError::new(
-                "edit_batch",
-                "Apply between one and 200 grid changes at a time.",
-                false,
-            ),
-        );
     }
     let transaction = match client.transaction().await {
         Ok(transaction) => transaction,
@@ -222,6 +220,27 @@ async fn execute(
     }
 }
 
+pub(crate) fn check_value(column: &Column, value: Option<&str>) -> Result<(), AppError> {
+    if !column.editable {
+        return Err(read_only());
+    }
+    if value.is_none() && !column.nullable {
+        return Err(AppError::new(
+            "edit_null",
+            format!("Column {} does not accept NULL.", column.name),
+            false,
+        ));
+    }
+    if value.is_some_and(|value| value.len() > 1024 * 1024) {
+        return Err(AppError::new(
+            "edit_value",
+            "Grid edits support values up to 1 MiB.",
+            false,
+        ));
+    }
+    Ok(())
+}
+
 fn values_sql<'a>(
     meta: &TableMetadata,
     values: &'a Values,
@@ -231,26 +250,7 @@ fn values_sql<'a>(
         .iter()
         .map(|(name, value)| {
             let column = meta.column(name)?;
-            if !column.editable {
-                return Err(read_only());
-            }
-            if value.is_none() && !column.nullable {
-                return Err(AppError::new(
-                    "edit_null",
-                    format!("Column {name} does not accept NULL."),
-                    false,
-                ));
-            }
-            if value
-                .as_ref()
-                .is_some_and(|value| value.len() > 1024 * 1024)
-            {
-                return Err(AppError::new(
-                    "edit_value",
-                    "Grid edits support values up to 1 MiB.",
-                    false,
-                ));
-            }
+            check_value(column, value.as_deref())?;
             params.push(value);
             Ok((ident(name), parameter(params.len(), column)?))
         })

@@ -4,8 +4,9 @@ use rowquill::{
     monitor::{self, LockCoverage},
     postgres::{
         connection::ConnectCredentials,
+        edits::{EditBatch, EditOperation, EditReport, EditStatus},
         explain::ExplainMode,
-        table::{Filter, Sort, TableBrowseRequest},
+        table::{Filter, Sort, TableBrowseRequest, TablePage},
     },
     profiles::Engine,
     profiles::{ConnectionProfile, CredentialChange, Profiles},
@@ -780,7 +781,7 @@ async fn mysql_connection_metadata_browse_decode_and_cancel() {
         .await
         .unwrap();
     assert_eq!(page.next_cursor, Some(1));
-    assert!(!page.editable);
+    assert!(page.editable);
     request.filters.push(Filter {
         column: "id".into(),
         value: Some("18446744073709551614".into()),
@@ -997,6 +998,514 @@ fn sqlite_or_mysql_object(profile: &ConnectionProfile, schema: &str, name: &str)
         relation: None,
         data_type: None,
     }
+}
+
+fn sqlite_grid(sql: &str) -> (tempfile::TempDir, ConnectionProfile, rusqlite::Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("grid.sqlite");
+    let profile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "SQLite", "database": "grid.sqlite",
+        "sqlitePath": file, "environment": "local", "saveHistory": false
+    })).unwrap();
+    let conn = rusqlite::Connection::open(&file).unwrap();
+    conn.execute_batch(sql).unwrap();
+    (dir, profile, conn)
+}
+
+fn grid_credentials(password: Option<&str>) -> ConnectCredentials<'_> {
+    ConnectCredentials {
+        database: password,
+        ..Default::default()
+    }
+}
+
+async fn grid_page(profile: &ConnectionProfile, password: Option<&str>, name: &str) -> TablePage {
+    let schema = if profile.engine == Engine::Sqlite {
+        "main"
+    } else {
+        &profile.database
+    };
+    driver::browse(
+        profile,
+        grid_credentials(password),
+        &TableBrowseRequest {
+            object: sqlite_or_mysql_object(profile, schema, name),
+            cursor: None,
+            page_size: 10,
+            filters: vec![],
+            sort: vec![],
+        },
+    )
+    .await
+    .unwrap()
+}
+
+fn grid_update(page: &TablePage, row: usize, column: &str, value: &str) -> EditOperation {
+    EditOperation::Update {
+        identity: page.rows[row].identity.clone().unwrap(),
+        values: [(column.to_owned(), Some(value.to_owned()))].into(),
+    }
+}
+
+async fn grid_edit(
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    page: &TablePage,
+    operations: Vec<EditOperation>,
+) -> EditReport {
+    driver::apply_edits(
+        profile,
+        grid_credentials(password),
+        &EditBatch {
+            table: page.table.clone(),
+            operations,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+fn grid_changes(page: &TablePage) -> Vec<EditOperation> {
+    vec![
+        grid_update(page, 0, "name", "Hà Nội"),
+        EditOperation::Delete {
+            identity: page.rows[1].identity.clone().unwrap(),
+        },
+        EditOperation::Insert {
+            values: [("name".into(), Some("new".into()))].into(),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn sqlite_grid_edits_commit_together() {
+    let (_dir, profile, _) = sqlite_grid(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT NOT NULL, n INT, g AS (upper(name)), b BLOB, loose, a ANY);
+         INSERT INTO t(name,b) VALUES ('one',X'FF'), ('two',NULL);"
+    );
+    let page = grid_page(&profile, None, "t").await;
+    assert!(page.editable && page.can_insert && page.can_update && page.can_delete);
+    assert!(page.table.columns[0].has_default);
+    assert!(page.table.columns[3..].iter().all(|c| !c.editable));
+    let report = grid_edit(&profile, None, &page, grid_changes(&page)).await;
+    assert_eq!(report.status, EditStatus::Committed, "{report:?}");
+    let after = grid_page(&profile, None, "t").await;
+    assert_eq!(after.rows.len(), 2);
+    assert_eq!(after.rows[0].cells[1].as_deref(), Some("Hà Nội"));
+    assert_eq!(after.rows[0].cells[4].as_deref(), Some("0xff"));
+    assert_eq!(after.rows[1].cells[1].as_deref(), Some("new"));
+}
+
+#[tokio::test]
+async fn sqlite_grid_never_replaces_another_row_on_a_unique_conflict() {
+    let (_dir, profile, _) = sqlite_grid(
+        "CREATE TABLE t(name TEXT UNIQUE ON CONFLICT REPLACE);
+         INSERT INTO t VALUES ('one'), ('two');",
+    );
+    let page = grid_page(&profile, None, "t").await;
+    for operation in [
+        grid_update(&page, 1, "name", "one"),
+        EditOperation::Insert {
+            values: [("name".into(), Some("one".into()))].into(),
+        },
+    ] {
+        let report = grid_edit(&profile, None, &page, vec![operation]).await;
+        assert_eq!(report.status, EditStatus::Failed);
+        let after = grid_page(&profile, None, "t").await;
+        assert_eq!(after.rows.len(), 2);
+        for (old, new) in page.rows.iter().zip(after.rows) {
+            assert_eq!(old.cells, new.cells);
+            assert_eq!(
+                old.identity.as_ref().unwrap().original_pk,
+                new.identity.unwrap().original_pk
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn sqlite_grid_refuses_a_row_changed_after_loading() {
+    let (_dir, profile, conn) = sqlite_grid(
+        "CREATE TABLE t(name TEXT, n INT, b BLOB);
+         INSERT INTO t VALUES ('one',1,NULL), ('two',2,zeroblob(65537));",
+    );
+    for sql in [
+        "UPDATE t SET n = 3 WHERE rowid = 2",
+        "UPDATE t SET b = CAST(zeroblob(65536) || X'01' AS BLOB) WHERE rowid = 2",
+        "ALTER TABLE t ADD COLUMN note TEXT",
+    ] {
+        let page = grid_page(&profile, None, "t").await;
+        conn.execute_batch(sql).unwrap();
+        let changes = vec![
+            grid_update(&page, 0, "name", "a"),
+            grid_update(&page, 1, "name", "b"),
+        ];
+        let report = grid_edit(&profile, None, &page, changes).await;
+        assert_eq!(report.status, EditStatus::Conflict, "{report:?}");
+        assert_eq!(
+            report.operation_index,
+            sql.starts_with("UPDATE").then_some(1)
+        );
+        assert_eq!(
+            grid_page(&profile, None, "t").await.rows[0].cells[0].as_deref(),
+            Some("one")
+        );
+    }
+}
+
+#[tokio::test]
+async fn sqlite_grid_uses_the_real_row_id() {
+    let (_dir, profile, _) = sqlite_grid(
+        "CREATE TABLE t(rowid TEXT, v TEXT); INSERT INTO t VALUES ('2','first'), ('1',X'4142');",
+    );
+    let page = grid_page(&profile, None, "t").await;
+    let report = grid_edit(
+        &profile,
+        None,
+        &page,
+        vec![grid_update(&page, 0, "v", "ok")],
+    )
+    .await;
+    assert_eq!(report.status, EditStatus::Committed);
+    let report = grid_edit(
+        &profile,
+        None,
+        &page,
+        vec![grid_update(&page, 1, "v", "blocked")],
+    )
+    .await;
+    assert_eq!(report.status, EditStatus::Failed);
+    let after = grid_page(&profile, None, "t").await;
+    assert_eq!(after.rows[0].cells[1].as_deref(), Some("ok"));
+    assert_eq!(after.rows[1].binary, [1]);
+}
+
+#[tokio::test]
+async fn sqlite_grid_keeps_numbers_numeric() {
+    let (_dir, profile, conn) = sqlite_grid("CREATE TABLE t(n INT); INSERT INTO t DEFAULT VALUES;");
+    let page = grid_page(&profile, None, "t").await;
+    for value in ["abc", "NaN", "1e999"] {
+        let report = grid_edit(
+            &profile,
+            None,
+            &page,
+            vec![grid_update(&page, 0, "n", value)],
+        )
+        .await;
+        assert_eq!(report.status, EditStatus::Failed);
+        assert_eq!(report.error.unwrap().code, "edit_value");
+    }
+    let report = grid_edit(
+        &profile,
+        None,
+        &page,
+        vec![
+            grid_update(&page, 0, "n", "42"),
+            EditOperation::Insert {
+                values: Default::default(),
+            },
+        ],
+    )
+    .await;
+    assert_eq!(report.status, EditStatus::Committed);
+    assert_eq!(
+        conn.query_row("SELECT group_concat(typeof(n)) FROM t", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "integer,null"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_grid_explains_why_a_table_is_read_only() {
+    let (_dir, mut profile, _) = sqlite_grid(
+        "CREATE TABLE t(n TEXT); CREATE VIEW v AS SELECT * FROM t;
+         CREATE TABLE w(n TEXT PRIMARY KEY) WITHOUT ROWID; CREATE VIRTUAL TABLE f USING fts5(n);",
+    );
+    for name in ["v", "w", "f", "file", "grid"] {
+        profile.sqlite_read_only = name == "file";
+        profile.grid_read_only = name == "grid";
+        let table = if name.len() == 1 { name } else { "t" };
+        let page = grid_page(&profile, None, table).await;
+        assert!(!page.editable && page.read_only_reason.is_some());
+        let report = grid_edit(
+            &profile,
+            None,
+            &page,
+            vec![EditOperation::Insert {
+                values: Default::default(),
+            }],
+        )
+        .await;
+        assert_eq!(report.status, EditStatus::Failed);
+        assert_eq!(report.error.unwrap().code, "grid_read_only");
+    }
+}
+
+#[tokio::test]
+async fn sqlite_grid_detects_another_file() {
+    let (dir, mut profile, _) =
+        sqlite_grid("CREATE TABLE t(n TEXT); INSERT INTO t VALUES ('original');");
+    let page = grid_page(&profile, None, "t").await;
+    let copy = dir.path().join("copy.sqlite");
+    std::fs::copy(profile.sqlite_path.as_ref().unwrap(), &copy).unwrap();
+    profile.sqlite_path = Some(copy.to_str().unwrap().to_owned());
+    let report = grid_edit(
+        &profile,
+        None,
+        &page,
+        vec![grid_update(&page, 0, "n", "changed")],
+    )
+    .await;
+    assert_eq!(report.status, EditStatus::Conflict);
+    assert_eq!(
+        grid_page(&profile, None, "t").await.rows[0].cells[0].as_deref(),
+        Some("original")
+    );
+}
+
+struct MysqlGrid {
+    profile: ConnectionProfile,
+    password: String,
+    sessions: Arc<Sessions>,
+    console: String,
+}
+
+impl MysqlGrid {
+    async fn new() -> Self {
+        let (profile, password) = mysql_fixture();
+        let sessions = Arc::new(Sessions::default());
+        let console = sessions
+            .open("test", &profile, Some(&password))
+            .await
+            .unwrap();
+        Self {
+            profile,
+            password,
+            sessions,
+            console,
+        }
+    }
+
+    async fn sql(&self, sql: &str) {
+        query(&self.sessions, &self.console, sql).await;
+    }
+
+    async fn table(&self, name: &str, columns: &str, seed: &str) -> TablePage {
+        self.sql(&format!("DROP TABLE IF EXISTS {name}")).await;
+        self.sql(&format!("CREATE TABLE {name} {columns}")).await;
+        if !seed.is_empty() {
+            self.sql(&format!("INSERT INTO {name} {seed}")).await;
+        }
+        self.page(name).await
+    }
+
+    async fn page(&self, name: &str) -> TablePage {
+        grid_page(&self.profile, Some(&self.password), name).await
+    }
+
+    async fn edit(&self, page: &TablePage, operations: Vec<EditOperation>) -> EditReport {
+        grid_edit(&self.profile, Some(&self.password), page, operations).await
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_edits_commit_together() {
+    let db = MysqlGrid::new().await;
+    let page = db.table("grid_batch",
+        "(id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(32), s INT AS (length(name)) STORED,
+          v INT AS (length(name)) VIRTUAL, b BLOB, flag BIT, ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+        "(name) VALUES ('one'),('two')").await;
+    assert!(page.editable && page.can_insert && page.can_update && page.can_delete);
+    assert!(page.table.columns[0].has_default);
+    assert!(page.table.columns[2..6].iter().all(|c| !c.editable));
+    assert!(page.table.columns[6].editable && page.table.columns[6].has_default);
+    let report = db.edit(&page, grid_changes(&page)).await;
+    assert_eq!(report.status, EditStatus::Committed, "{report:?}");
+    let after = db.page("grid_batch").await;
+    assert_eq!(after.rows.len(), 2);
+    assert_eq!(after.rows[0].cells[1].as_deref(), Some("Hà Nội"));
+    assert_eq!(after.rows[1].cells[1].as_deref(), Some("new"));
+
+    let binary = db
+        .table(
+            "grid_binary",
+            "(id BINARY(16) PRIMARY KEY, name VARCHAR(32))",
+            "VALUES (X'00ff','old')",
+        )
+        .await;
+    assert!(!binary.table.columns[0].editable);
+    let report = db
+        .edit(&binary, vec![grid_update(&binary, 0, "name", "ok")])
+        .await;
+    assert_eq!(report.status, EditStatus::Committed, "{report:?}");
+    assert_eq!(
+        db.page("grid_binary").await.rows[0].cells[1].as_deref(),
+        Some("ok")
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_edits_the_exact_bigint_row() {
+    let db = MysqlGrid::new().await;
+    for (kind, seed) in [
+        (
+            "BIGINT",
+            "VALUES (9007199254740992,'first'),(9007199254740993,'second')",
+        ),
+        (
+            "BIGINT UNSIGNED",
+            "VALUES (18446744073709551614,'first'),(18446744073709551615,'second')",
+        ),
+    ] {
+        let page = db
+            .table(
+                "grid_big",
+                &format!("(id {kind} PRIMARY KEY, name VARCHAR(32))"),
+                seed,
+            )
+            .await;
+        let report = db
+            .edit(&page, vec![grid_update(&page, 1, "name", "ok")])
+            .await;
+        assert_eq!(report.status, EditStatus::Committed, "{report:?}");
+        let after = db.page("grid_big").await;
+        assert_eq!(after.rows[0].cells[1].as_deref(), Some("first"));
+        assert_eq!(after.rows[1].cells[1].as_deref(), Some("ok"));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_accepts_an_unchanged_value() {
+    let db = MysqlGrid::new().await;
+    let page = db
+        .table(
+            "grid_noop",
+            "(id INT PRIMARY KEY, name VARCHAR(32))",
+            "VALUES (1,'same')",
+        )
+        .await;
+    let report = db
+        .edit(&page, vec![grid_update(&page, 0, "name", "same")])
+        .await;
+    assert_eq!(report.status, EditStatus::Committed, "{report:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_refuses_a_row_changed_after_loading() {
+    let db = MysqlGrid::new().await;
+    let page = db
+        .table(
+            "grid_conflict",
+            "(id INT PRIMARY KEY, name VARCHAR(32), n INT)",
+            "VALUES (1,'one',1),(2,'two',2)",
+        )
+        .await;
+    db.sql("UPDATE grid_conflict SET n = 4 WHERE id = 2").await;
+    let report = db.edit(&page, grid_changes(&page)).await;
+    assert_eq!(report.status, EditStatus::Conflict, "{report:?}");
+    assert_eq!(report.operation_index, Some(1));
+    assert_eq!(
+        db.page("grid_conflict").await.rows[0].cells[1].as_deref(),
+        Some("one")
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_reports_a_locked_row() {
+    let db = MysqlGrid::new().await;
+    let page = db
+        .table(
+            "grid_lock",
+            "(id INT PRIMARY KEY, name VARCHAR(32))",
+            "VALUES (1,'old')",
+        )
+        .await;
+    db.sql("START TRANSACTION").await;
+    db.sql("SELECT id FROM grid_lock FOR UPDATE").await;
+    let report = tokio::time::timeout(
+        Duration::from_secs(10),
+        db.edit(&page, vec![grid_update(&page, 0, "name", "wrong")]),
+    )
+    .await
+    .unwrap();
+    db.sql("ROLLBACK").await;
+    assert_eq!(report.status, EditStatus::Failed, "{report:?}");
+    assert_eq!(report.operation_index, Some(0));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_blocks_schema_changes_until_commit() {
+    let db = MysqlGrid::new().await;
+    let page = db
+        .table(
+            "grid_schema",
+            "(id INT PRIMARY KEY, name VARCHAR(32))",
+            "VALUES (1,'old')",
+        )
+        .await;
+    db.sql("ALTER TABLE grid_schema ADD COLUMN n INT").await;
+    let report = db
+        .edit(
+            &page,
+            vec![EditOperation::Insert {
+                values: [("id".into(), Some("2".into()))].into(),
+            }],
+        )
+        .await;
+    assert_eq!(report.status, EditStatus::Conflict, "{report:?}");
+    assert_eq!(report.operation_index, None);
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_rejects_values_that_do_not_fit() {
+    let db = MysqlGrid::new().await;
+    let page = db
+        .table(
+            "grid_strict",
+            "(id INT PRIMARY KEY, kind ENUM('a','b'), stamp DATETIME)",
+            "VALUES (1,'a','2026-01-01 09:00:00')",
+        )
+        .await;
+    for (column, value) in [("kind", "c"), ("stamp", "yesterday")] {
+        let report = db
+            .edit(&page, vec![grid_update(&page, 0, column, value)])
+            .await;
+        assert_eq!(report.status, EditStatus::Failed, "{report:?}");
+        assert_eq!(
+            db.page("grid_strict").await.rows[0].cells,
+            page.rows[0].cells
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_explains_why_a_table_is_read_only() {
+    let db = MysqlGrid::new().await;
+    for definition in [
+        "(id INT PRIMARY KEY) ENGINE=MyISAM",
+        "(id INT)",
+        "(id INT UNIQUE NOT NULL)",
+        "(id DECIMAL(18,2) PRIMARY KEY)",
+    ] {
+        let page = db.table("grid_readonly", definition, "").await;
+        assert!(
+            !page.editable && page.read_only_reason.is_some(),
+            "{definition}"
+        );
+    }
+    db.sql("CREATE OR REPLACE VIEW grid_view AS SELECT id FROM grid_readonly")
+        .await;
+    let page = db.page("grid_view").await;
+    assert!(!page.editable && page.read_only_reason.is_some());
 }
 
 // Every page of a ten-row browse, in order.
@@ -1261,7 +1770,7 @@ async fn sqlite_uses_existing_files_and_supports_catalog_query_preview_and_inter
         .await
         .unwrap();
     assert_eq!(page.next_cursor, Some(1));
-    assert!(!page.editable);
+    assert!(page.editable);
     request.filters.push(Filter {
         column: "id".into(),
         value: Some("9223372036854775806".into()),

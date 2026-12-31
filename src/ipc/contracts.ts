@@ -113,7 +113,7 @@ export interface ServerSession {
 }
 export interface ServerActivity { sessions: ServerSession[]; lockCoverage: 'postgres' | 'innoDb' | 'activityOnly'; truncated: boolean }
 export interface TableColumn { name: string; dataType: string; typeOid: number; inputType: string | null; nullable: boolean; editable: boolean; hasDefault: boolean }
-export interface TableRef { object: ObjectRef; endpoint: { host: string; port: number; user: string; ssh: { host: string; port: number; user: string } | null }; oid: number; primaryKey: string[]; columns: TableColumn[] }
+export interface TableRef { object: ObjectRef; endpoint: { path?: string; host: string; port: number; user: string; ssh: { host: string; port: number; user: string } | null }; oid: number; primaryKey: string[]; columns: TableColumn[] }
 export interface RowIdentity { originalPk: string[]; rowVersion: string }
 export interface TableRow { cells: Row; binary?: number[]; identity: RowIdentity | null }
 export interface TableBrowseRequest {

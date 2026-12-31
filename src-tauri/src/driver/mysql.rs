@@ -1,5 +1,5 @@
 use super::plan;
-use super::{child, hex_bytes, page_query, qualified, read_only_page, unavailable};
+use super::{Access, child, hex_bytes, page_query, qualified, table_page, unavailable};
 use crate::postgres::explain::{self, ExplainMode, PlanNode};
 use crate::{
     catalog::{ObjectKind, ObjectRef},
@@ -7,7 +7,7 @@ use crate::{
     postgres::{
         connection::ConnectionTest,
         details::{ForeignKey, ObjectDetails},
-        table::{Column, TableBrowseRequest, TablePage, TableRow},
+        table::{Column, RowIdentity, TableBrowseRequest, TablePage, TableRow},
     },
     profiles::{ConnectionProfile, TlsOptions},
     query::{self, Progress, ResultBatch, Run, RunStatus, SessionStatus, Stop},
@@ -760,7 +760,7 @@ pub(super) async fn children(
         }
         ObjectKind::Table | ObjectKind::View => {
             let _ = qualified(profile, parent, &profile.database)?;
-            let (columns, _) = columns(&mut conn, parent).await?;
+            let (columns, _, _) = columns(&mut conn, parent).await?;
             Ok(columns
                 .into_iter()
                 .map(|column| {
@@ -777,52 +777,117 @@ pub(super) async fn children(
     }
 }
 
-async fn columns(
+pub(super) async fn columns(
     conn: &mut Conn,
     object: &ObjectRef,
-) -> Result<(Vec<Column>, Vec<String>), AppError> {
-    type Field = (String, String, String, String, Option<String>, String);
-    let fields: Vec<Field> = conn.exec("SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION", (&object.database, &object.name)).await.map_err(|error| query_error(&error))?;
+) -> Result<(Vec<Column>, Vec<String>, Access), AppError> {
+    type Field = (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        String,
+        Option<String>,
+    );
+    let fields: Vec<Field> = conn.exec(
+        "SELECT c.COLUMN_NAME, c.COLUMN_TYPE, c.DATA_TYPE, c.IS_NULLABLE, c.COLUMN_DEFAULT,
+            pk.COLUMN_NAME, c.EXTRA, c.PRIVILEGES, t.TABLE_TYPE, t.ENGINE
+         FROM information_schema.COLUMNS c
+         JOIN information_schema.TABLES t USING (TABLE_SCHEMA, TABLE_NAME)
+         LEFT JOIN information_schema.KEY_COLUMN_USAGE pk ON pk.TABLE_SCHEMA = c.TABLE_SCHEMA
+            AND pk.TABLE_NAME = c.TABLE_NAME AND pk.COLUMN_NAME = c.COLUMN_NAME AND pk.CONSTRAINT_NAME = 'PRIMARY'
+         WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ? ORDER BY c.ORDINAL_POSITION",
+        (&object.database, &object.name)).await.map_err(|error| query_error(&error))?;
     if fields.is_empty() {
         return Err(unavailable());
     }
     let mut keys = Vec::new();
+    let innodb = fields[0].8 == "BASE TABLE" && fields[0].9.as_deref() == Some("InnoDB");
+    let mut supported = true;
+    let mut access = Access {
+        reason: None,
+        insert: true,
+        update: true,
+        delete: true,
+    };
     let columns = fields
         .into_iter()
-        .map(|(name, data_type, base_type, nullable, default, key)| {
-            if key == "PRI" {
-                keys.push(name.clone());
-            }
-            let filterable = !matches!(
-                base_type.as_str(),
-                "binary"
-                    | "varbinary"
-                    | "blob"
-                    | "tinyblob"
-                    | "mediumblob"
-                    | "longblob"
-                    | "bit"
-                    | "geometry"
-                    | "point"
-                    | "polygon"
-                    | "linestring"
-                    | "multipoint"
-                    | "multipolygon"
-                    | "multilinestring"
-                    | "geometrycollection"
-            );
-            Column {
-                name,
-                data_type,
-                type_oid: 0,
-                input_type: filterable.then(|| "text".into()),
-                nullable: nullable == "YES",
-                editable: false,
-                has_default: default.is_some(),
-            }
-        })
+        .map(
+            |(name, data_type, base_type, nullable, default, key, extra, privileges, _, _)| {
+                if key.is_some() {
+                    supported &= matches!(
+                        base_type.as_str(),
+                        "tinyint"
+                            | "smallint"
+                            | "mediumint"
+                            | "int"
+                            | "bigint"
+                            | "char"
+                            | "varchar"
+                            | "binary"
+                            | "varbinary"
+                            | "date"
+                            | "datetime"
+                            | "timestamp"
+                    );
+                    keys.push(name.clone());
+                }
+                let filterable = !matches!(
+                    base_type.as_str(),
+                    "binary"
+                        | "varbinary"
+                        | "blob"
+                        | "tinyblob"
+                        | "mediumblob"
+                        | "longblob"
+                        | "bit"
+                        | "geometry"
+                        | "point"
+                        | "polygon"
+                        | "linestring"
+                        | "multipoint"
+                        | "multipolygon"
+                        | "multilinestring"
+                        | "geometrycollection"
+                );
+                let editable = filterable
+                    && !extra.contains("STORED GENERATED")
+                    && !extra.contains("VIRTUAL GENERATED");
+                if editable {
+                    access.insert &= privileges.split(',').any(|p| p == "insert");
+                    access.update &= privileges.split(',').any(|p| p == "update");
+                }
+                Column {
+                    name,
+                    data_type,
+                    type_oid: 0,
+                    input_type: filterable.then(|| "text".into()),
+                    nullable: nullable == "YES",
+                    editable,
+                    has_default: default.is_some() || extra.contains("auto_increment"),
+                }
+            },
+        )
         .collect();
-    Ok((columns, keys))
+    if !innodb {
+        access.reason = Some("Only InnoDB base tables can be edited.");
+    } else if keys.is_empty() || !supported {
+        access.reason = Some("This relation has no supported primary key for editing.");
+    }
+    Ok((columns, keys, access))
+}
+
+// The projection casts all non-binary values to text. Hash the original bytes before
+// binary values are shortened for the grid.
+pub(super) fn version(row: &Row) -> String {
+    super::row_version((0..row.len()).map(|i| match row.as_ref(i) {
+        Some(Value::Bytes(bytes)) => (1, bytes.as_slice()),
+        _ => (0, &[][..]),
+    }))
 }
 
 pub(super) async fn browse(
@@ -839,7 +904,12 @@ pub(super) async fn browse(
     conn.query_drop("SET SESSION sort_buffer_size = 16777216")
         .await
         .map_err(|error| query_error(&error))?;
-    let (columns, keys) = columns(&mut conn, &request.object).await?;
+    let (columns, keys, access) = columns(&mut conn, &request.object).await?;
+    let key_indices: Vec<_> = columns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| keys.contains(&c.name).then_some(i))
+        .collect();
     let (sql, values) = page_query(
         profile.engine,
         request,
@@ -869,22 +939,31 @@ pub(super) async fn browse(
     let mut rows = Vec::new();
     let mut bytes = 0;
     while let Some(row) = result.next().await.map_err(|error| query_error(&error))? {
+        let version = (access.reason.is_none() && !profile.grid_read_only).then(|| version(&row));
         let query::Cells { values, binary } = decode(row);
+        let identity = version.map(|row_version| RowIdentity {
+            row_version,
+            original_pk: key_indices
+                .iter()
+                .map(|&i| values[i].clone().unwrap_or_default())
+                .collect(),
+        });
         let row = TableRow {
             cells: values,
             binary,
-            identity: None,
+            identity,
         };
         super::charge_page(&mut bytes, &row)?;
         rows.push(row);
     }
-    Ok(read_only_page(
+    Ok(table_page(
         profile,
         request,
         columns,
         keys,
         foreign_keys,
         rows,
+        access,
     ))
 }
 

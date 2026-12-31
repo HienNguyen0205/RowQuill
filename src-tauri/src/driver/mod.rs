@@ -1,6 +1,8 @@
 pub(crate) mod mysql;
+mod mysql_edits;
 pub(crate) mod plan;
 pub(crate) mod sqlite;
+mod sqlite_edits;
 
 use crate::{
     catalog::{ObjectKind, ObjectRef, quote_identifier},
@@ -9,6 +11,7 @@ use crate::{
         self,
         connection::{ConnectCredentials, ConnectionTest},
         details::ObjectDetails,
+        edits::{self, EditBatch, EditOperation, EditReport, EditStatus},
         table::{Column, TableBrowseRequest, TablePage, TableRef, TableRow},
     },
     profiles::{ConnectionProfile, Engine},
@@ -86,6 +89,25 @@ pub async fn browse_page(
     }
 }
 
+pub async fn apply_edits(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    batch: &EditBatch,
+) -> Result<EditReport, AppError> {
+    if let Some(report) = edits::check_batch(profile, batch) {
+        return Ok(report);
+    }
+    match profile.engine {
+        Engine::Postgres => {
+            let mut connection =
+                postgres::connection::connect_with_credentials(profile, credentials).await?;
+            Ok(edits::apply(&mut connection.client, profile, batch).await)
+        }
+        Engine::Mysql => mysql_edits::apply(profile, credentials.database, batch).await,
+        Engine::Sqlite => sqlite_edits::apply(profile, batch).await,
+    }
+}
+
 pub async fn details(
     profile: &ConnectionProfile,
     credentials: ConnectCredentials<'_>,
@@ -155,6 +177,34 @@ fn qualified(
     ))
 }
 
+pub(crate) fn projection(engine: Engine, columns: &[Column]) -> String {
+    columns
+        .iter()
+        .map(|column| {
+            let name = identifier(engine, &column.name);
+            if engine == Engine::Mysql && column.input_type.is_some() {
+                format!("CAST({name} AS CHAR CHARACTER SET utf8mb4)")
+            } else {
+                name
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// shortcut: the hash is only compared inside one app run, store a stable hash if identities ever outlive it
+pub(crate) fn row_version<B: AsRef<[u8]>>(values: impl IntoIterator<Item = (u8, B)>) -> String {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hash = DefaultHasher::new();
+    for (kind, bytes) in values {
+        let bytes = bytes.as_ref();
+        hash.write_u8(kind);
+        hash.write_usize(bytes.len());
+        hash.write(bytes);
+    }
+    hash.finish().to_string()
+}
+
 fn page_query(
     engine: Engine,
     request: &TableBrowseRequest,
@@ -177,23 +227,11 @@ fn page_query(
     {
         return Err(invalid());
     }
-    let names: Vec<_> = columns
-        .iter()
-        .map(|column| {
-            let name = identifier(engine, &column.name);
-            if column.input_type.is_none() {
-                return name;
-            }
-            match engine {
-                Engine::Mysql => format!("CAST({name} AS CHAR CHARACTER SET utf8mb4)"),
-                Engine::Sqlite => format!(
-                    "CASE WHEN typeof({name}) = 'real' THEN CAST({name} AS TEXT) ELSE {name} END"
-                ),
-                Engine::Postgres => name,
-            }
-        })
-        .collect();
-    let mut sql = format!("SELECT {} FROM {qualified}", names.join(", "));
+    let mut names = projection(engine, columns);
+    if let Some(id) = row_id {
+        write!(names, ", {}", identifier(engine, id)).unwrap();
+    }
+    let mut sql = format!("SELECT {names} FROM {qualified}");
     let mut predicates = Vec::new();
     let mut values = Vec::new();
     for filter in &request.filters {
@@ -282,14 +320,97 @@ fn page_query(
     Ok((sql, values))
 }
 
-fn read_only_page(
+pub(crate) struct Access {
+    pub reason: Option<&'static str>,
+    pub insert: bool,
+    pub update: bool,
+    pub delete: bool,
+}
+
+fn write_sql<'a>(
+    engine: Engine,
+    table: &str,
+    columns: &[Column],
+    operation: &'a EditOperation,
+    condition: &str,
+) -> Result<(String, Vec<Option<&'a str>>), AppError> {
+    let values = match operation {
+        EditOperation::Insert { values } => values,
+        EditOperation::Update { values, .. } if !values.is_empty() => values,
+        EditOperation::Update { .. } => return Err(edits::read_only()),
+        EditOperation::Delete { .. } => {
+            return Ok((format!("DELETE FROM {table} WHERE {condition}"), vec![]));
+        }
+    };
+    let mut names = Vec::new();
+    let mut params = Vec::new();
+    for (name, value) in values {
+        let column = columns
+            .iter()
+            .find(|c| &c.name == name)
+            .ok_or_else(edits::read_only)?;
+        let value = value.as_deref();
+        edits::check_value(column, value)?;
+        if engine == Engine::Sqlite {
+            sqlite_edits::check_number(column, value)?;
+        }
+        names.push(identifier(engine, name));
+        params.push(value);
+    }
+    // Prevent schema-level ON CONFLICT REPLACE from deleting a row outside the reviewed batch.
+    let policy = if engine == Engine::Sqlite {
+        " OR ABORT"
+    } else {
+        ""
+    };
+    let sql = if matches!(operation, EditOperation::Update { .. }) {
+        let fields = names.join(" = ?, ");
+        format!("UPDATE{policy} {table} SET {fields} = ? WHERE {condition}")
+    } else if names.is_empty() && engine == Engine::Sqlite {
+        format!("INSERT OR ABORT INTO {table} DEFAULT VALUES")
+    } else {
+        let markers = vec!["?"; names.len()].join(", ");
+        format!(
+            "INSERT{policy} INTO {table} ({}) VALUES ({markers})",
+            names.join(", ")
+        )
+    };
+    Ok((sql, params))
+}
+
+fn commit_report(confirmed: bool) -> EditReport {
+    EditReport {
+        status: if confirmed {
+            EditStatus::Committed
+        } else {
+            EditStatus::Unknown
+        },
+        operation_index: None,
+        error: (!confirmed).then(|| {
+            AppError::new(
+                "commit_unknown",
+                "The database did not confirm the commit. Verify the data before retrying.",
+                false,
+            )
+        }),
+    }
+}
+
+fn table_page(
     profile: &ConnectionProfile,
     request: &TableBrowseRequest,
     columns: Vec<Column>,
     primary_key: Vec<String>,
     foreign_keys: Vec<ForeignKeyShape>,
     mut rows: Vec<TableRow>,
+    access: Access,
 ) -> TablePage {
+    let read_only_reason = if profile.grid_read_only {
+        Some("Grid edits are disabled for this connection.")
+    } else {
+        access.reason
+    };
+    let editable = read_only_reason.is_none();
     let next_cursor = (rows.len() > request.page_size as usize)
         .then(|| {
             request
@@ -310,13 +431,11 @@ fn read_only_page(
         },
         rows,
         next_cursor,
-        editable: false,
-        read_only_reason: Some(
-            "Table data is read-only for this engine. Use a SQL console to modify data.",
-        ),
-        can_insert: false,
-        can_update: false,
-        can_delete: false,
+        editable,
+        read_only_reason,
+        can_insert: editable && access.insert,
+        can_update: editable && access.update,
+        can_delete: editable && access.delete,
     }
 }
 
