@@ -226,7 +226,7 @@ export function ConnectionDialog({ profile, initialEngine, credentialStorage = '
         <label>{t('Query timeout (seconds)')}<input type="number" min={10} max={86400} value={draft.queryTimeoutSeconds ?? 120} onChange={event => update('queryTimeoutSeconds', Number(event.target.value))} /></label>
         <label>{copy.environment}<select value={draft.environment} onChange={event => update('environment', event.target.value as Environment)}>{Object.entries(environmentLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
         <label className="check-field wide-field"><input type="checkbox" checked={draft.saveHistory} onChange={event => update('saveHistory', event.target.checked)} /> {t('Save query history for this connection')}</label>
-        {engine === 'postgres' && <label className="check-field wide-field"><input type="checkbox" checked={draft.gridReadOnly ?? false} onChange={event => update('gridReadOnly', event.target.checked)} /> {t('Open table data read-only')}</label>}
+        <label className="check-field wide-field"><input type="checkbox" checked={draft.gridReadOnly ?? false} onChange={event => update('gridReadOnly', event.target.checked)} /> {t('Open table data read-only')}</label>
       </fieldset>
       {entra && <EntraSignIn login={login} disabled={!!pending} canRemember={canRemember} remember={rememberEntra} setRemember={setRememberEntra}
         required={needsSignIn}

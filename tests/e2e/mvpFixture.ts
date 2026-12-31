@@ -17,6 +17,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
       { name: 'customer', dataType: 'text', typeOid: 25, inputType: 'text', editable: true, nullable: true, hasDefault: false },
     ];
     let customer = 'Sài Gòn';
+    const tableEdits: unknown[] = [];
     let generation = 0;
     const loaded = new Set<string>();
     let callbackId = 0;
@@ -67,7 +68,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
     let gitFileText = 'SELECT 30;';
-    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, engineCalls, exports, textExports, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
+    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, engineCalls, exports, textExports, tableEdits, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
       disconnectSession: () => { sessionAlive = false; }, releaseProfiles: () => releaseProfiles?.(),
       releaseSettings: (settings: unknown) => {
         localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(settings));
@@ -252,9 +253,11 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'preview_object': return 'SELECT *\nFROM "public"."orders"\nLIMIT 200;';
           case 'browse_table': {
             const { object, filters } = args.request as { object: typeof table; filters: { column: string; value: string }[] };
-            const profile = profiles.find((item: typeof example) => item.id === object.connectionId) as (typeof example & { engine?: string }) | undefined;
-            const editable = !profile?.engine || profile.engine === 'postgres';
-            const endpoint = { host: 'localhost', port: 5432, user: 'postgres', ssh: null };
+            const profile = profiles.find((item: typeof example) => item.id === object.connectionId) as (typeof example & { gridReadOnly?: boolean; sqliteReadOnly?: boolean }) | undefined;
+            const readOnlyReason = profile?.gridReadOnly ? 'Grid edits are disabled for this connection.' : profile?.sqliteReadOnly ? 'The SQLite file is open read-only.' : null;
+            const editable = !readOnlyReason;
+            const { host, port, user } = profile ?? example;
+            const endpoint = { host, port, user, ssh: null };
             if (object.name === 'customers') {
               const rows = [['1', 'An'], ['9007199254740993', 'Bình']]
                 .filter(([id]) => filters.every(filter => filter.column === 'n' && filter.value === id));
@@ -265,9 +268,10 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             return { table: { object, endpoint, oid: 30, primaryKey: ['n'], columns },
               foreignKeys: [{ name: 'orders_customer_fk', columns: ['customer_id'], target: { ...object, name: 'customers' }, targetColumns: ['n'], rules: '' }],
               rows: [{ cells: ['9223372036854775807', customer, '9007199254740993'], identity: editable ? { originalPk: ['9223372036854775807'], rowVersion: '12' } : null }],
-              nextCursor: null, editable, readOnlyReason: editable ? null : 'Table data is read-only for this engine. Use a SQL console to modify data.', canInsert: editable, canUpdate: editable, canDelete: editable };
+              nextCursor: null, editable, readOnlyReason, canInsert: editable, canUpdate: editable, canDelete: editable };
           }
           case 'apply_table_edits': {
+            tableEdits.push(args.request);
             const { operations } = args.request as { operations: { values: Record<string, string> }[] };
             customer = operations[0].values.customer ?? customer;
             return { status: 'committed', operationIndex: null, error: null };

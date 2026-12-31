@@ -4,6 +4,18 @@ import { ConnectionDialog } from './ConnectionDialog';
 import { connectionRequiresReconnect, newConnection } from './connections';
 import { localizeMessage } from '../../app/strings';
 
+it.each(['postgres', 'mysql', 'sqlite'] as const)('saves the read-only grid preference for %s', engine => {
+  const profile = engine === 'sqlite' ? { ...newConnection(engine), sqlitePath: 'C:/fixtures/orders.sqlite' }
+    : { ...newConnection(engine), database: 'orders', user: 'tester' };
+  const save = vi.fn().mockResolvedValue(undefined);
+  render(<ConnectionDialog profile={profile} onClose={vi.fn()} onSave={save} onTest={vi.fn()} onOpenCa={vi.fn()} />);
+  const toggle = screen.getByRole('checkbox', { name: 'Open table data read-only' }) as HTMLInputElement;
+  expect(toggle.checked).toBe(false);
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('button', { name: 'Save connection' }));
+  expect(save.mock.calls[0]![0].gridReadOnly).toBe(true);
+});
+
 it('shows_connection_pending_and_a_retryable_error', async () => {
   let reject!: (error: unknown) => void;
   const test = vi.fn(() => new Promise<never>((_, rejectRequest) => { reject = rejectRequest; }));

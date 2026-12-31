@@ -55,7 +55,7 @@ Use **Read only** in the console toolbar to restrict that tab to statements that
 | `Ctrl+O` / `Ctrl+S` | Open or save a SQL file |
 | `Ctrl+B` | Show or hide connections |
 
-Press `Enter` on a table to browse it with filters, sorting and paging. In PostgreSQL, `F2` stages a cell edit, `Delete` stages a row removal, and **Review changes** applies the batch in one transaction. MySQL and SQLite table grids are read-only. Use their SQL consoles to update data when the connection permits writes. **Open data preview** in the explorer context menu opens the read-only SQL preview.
+Press `Enter` on a table to browse it with filters, sorting and paging. In PostgreSQL, MySQL and SQLite, `F2` stages a cell edit, `Delete` stages a row removal, and **Review changes** applies up to 200 changes in one transaction. A conflict rolls back the entire batch. MySQL requires an InnoDB base table with a supported primary key. SQLite requires a writable file and an ordinary table with an accessible `rowid`. Binary cells are read-only. **Open data preview** in the explorer context menu opens the read-only SQL preview.
 
 In a table grid, click the arrow next to a foreign key such as `customer_id` or select the cell and press `F4`. The referenced table opens in a new tab filtered by every column in the key. **Clear filter** shows the full table.
 

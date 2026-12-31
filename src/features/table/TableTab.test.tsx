@@ -7,6 +7,25 @@ import { TableTab } from './TableTab';
 vi.mock('../../ipc/client', () => ({ desktopAvailable: true, browseTable: vi.fn(), applyTableEdits: vi.fn() }));
 afterEach(() => vi.restoreAllMocks());
 
+test('blocks binary SQLite cells even in editable columns and keeps adjacent text editable', async () => {
+  const object = { name: 'orders', schema: 'main', connectionId: 'local', database: 'orders.sqlite', kind: 'table' } as const;
+  const columns = ['payload', 'customer'].map(name => ({ name, dataType: 'TEXT', typeOid: 0, inputType: 'text', editable: true, nullable: true, hasDefault: false }));
+  vi.mocked(ipc.browseTable).mockResolvedValue({
+    table: { object, endpoint: { host: '', port: 0, user: '', ssh: null }, oid: 0, primaryKey: [], columns },
+    rows: [{ cells: ['0x6162', '0x6162'], binary: [0], identity: { originalPk: ['42'], rowVersion: '1' } }],
+    nextCursor: null, editable: true, readOnlyReason: null, canInsert: true, canUpdate: true, canDelete: true,
+  });
+  render(<TableTab object={object} engine="sqlite" density="normal" onDensity={() => {}} onDirty={() => {}} />);
+  const grid = await screen.findByRole('grid');
+  fireEvent.keyDown(grid, { key: 'F2' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('alert').textContent).toBe('Binary values cannot be edited in the grid.');
+  fireEvent.keyDown(grid, { key: 'ArrowRight' });
+  fireEvent.keyDown(grid, { key: 'F2' });
+  expect(screen.getByRole('dialog', { name: 'Edit customer' })).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 test('F4 follows a complete composite key in constraint order and disambiguates shared columns', async () => {
   const object = { name: 'orders', schema: 'sales', connectionId: 'local', database: 'db', kind: 'table' } as const;
   const target = { ...object, schema: 'crm', name: 'customers' };

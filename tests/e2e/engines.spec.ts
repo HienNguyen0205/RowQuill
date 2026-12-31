@@ -63,5 +63,21 @@ test('keeps MySQL and SQLite consoles and capabilities separate in one workspace
   await page.getByRole('treeitem', { name: 'sales' }).press('ArrowRight');
   await page.getByRole('treeitem', { name: 'orders' }).press('Enter');
   await expect(page.getByRole('grid', { name: 'Table data grid' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Insert row' })).toBeDisabled();
+  const insert = page.getByRole('button', { name: 'Insert row' });
+  await expect(insert).toBeEnabled();
+  await insert.click();
+  await expect(page.getByText('Choose values or leave fields to database defaults.')).toBeVisible();
+  await page.getByRole('dialog', { name: 'Insert row' }).getByRole('button', { name: 'Cancel' }).click();
+  const grid = page.getByRole('grid', { name: 'Table data grid' });
+  await grid.getByRole('gridcell', { name: 'Sài Gòn' }).dblclick();
+  await page.getByRole('textbox', { name: 'Value', exact: true }).fill('Hà Nội');
+  await page.getByRole('button', { name: 'Stage change' }).click();
+  await page.getByRole('button', { name: 'Review 1 change' }).click();
+  await page.getByRole('button', { name: 'Apply transaction' }).click();
+  await expect(page.getByText('Saved 1 change')).toBeVisible();
+  const edits = await page.evaluate(() => (window as unknown as { __rowquillFixture: { tableEdits: unknown[] } }).__rowquillFixture.tableEdits);
+  expect(edits).toEqual([expect.objectContaining({ operations: [
+    { kind: 'update', identity: { originalPk: ['9223372036854775807'], rowVersion: '12' }, values: { customer: 'Hà Nội' } },
+  ] })]);
+  await expect(grid.getByRole('gridcell', { name: 'Hà Nội' })).toBeVisible();
 });
