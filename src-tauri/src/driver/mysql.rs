@@ -521,20 +521,27 @@ async fn receive_rows<P: Protocol>(
     }
 }
 
-fn decode(row: Row) -> Vec<Option<String>> {
+fn decode(row: Row) -> query::Cells {
     decode_with(row, hex_bytes)
 }
 
 pub(crate) fn decode_full(row: Row) -> Vec<Option<String>> {
-    decode_with(row, crate::data_tools::hex)
+    decode_with(row, crate::data_tools::hex).values
 }
 
-fn decode_with(row: Row, hex: fn(&[u8]) -> String) -> Vec<Option<String>> {
+fn decode_with(row: Row, hex: fn(&[u8]) -> String) -> query::Cells {
     let columns = row.columns();
-    row.unwrap()
+    let mut binary_cells = Vec::new();
+    let values = row
+        .unwrap()
         .into_iter()
         .zip(columns.iter())
-        .map(|(value, column)| {
+        .enumerate()
+        .map(|(index, (value, column))| {
+            let mut hex = |bytes: &[u8]| {
+                binary_cells.push(index as u32);
+                hex(bytes)
+            };
             let kind = column.column_type();
             let binary = matches!(
                 kind,
@@ -584,7 +591,11 @@ fn decode_with(row: Row, hex: fn(&[u8]) -> String) -> Vec<Option<String>> {
                 }
             })
         })
-        .collect()
+        .collect();
+    query::Cells {
+        values,
+        binary: binary_cells,
+    }
 }
 
 pub(super) async fn children(
@@ -729,8 +740,10 @@ pub(super) async fn browse(
     let mut rows = Vec::new();
     let mut bytes = 0;
     while let Some(row) = result.next().await.map_err(|error| query_error(&error))? {
+        let query::Cells { values, binary } = decode(row);
         let row = TableRow {
-            cells: decode(row),
+            cells: values,
+            binary,
             identity: None,
         };
         super::charge_page(&mut bytes, &row)?;

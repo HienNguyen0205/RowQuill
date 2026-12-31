@@ -28,9 +28,9 @@ The MySQL console runs one statement at a time, including `START TRANSACTION` an
 
 PostgreSQL and MySQL cancellations close the affected session. The next execution opens a fresh session. SQLite interrupts the running query and normally keeps the session open.
 
-On production connections, RowQuill asks before running `UPDATE` or `DELETE` without a `WHERE` clause, `DROP`, `TRUNCATE`, or SQL it cannot reliably check. The confirmation covers the selected statement or the entire script, depending on the run command.
+On production connections, RowQuill asks before running `UPDATE` or `DELETE` without a `WHERE` clause, `DROP`, `TRUNCATE`, `ALTER TABLE … DROP COLUMN`, or SQL it cannot reliably check. The confirmation covers the selected statement or the entire script, depending on the run command.
 
-Use **Read only** in the console toolbar to restrict that tab to read queries while keeping the editor editable. Switching modes reconnects the console on its next run. RowQuill saves the mode with the tab and manages read-only transactions for PostgreSQL and MySQL.
+Use **Read only** in the console toolbar to restrict that tab to statements that RowQuill can confirm as reads while keeping the editor editable. Switching modes reconnects the console on its next run. RowQuill saves the mode with the tab and manages read-only transactions for PostgreSQL and MySQL.
 
 | Shortcut | Action |
 | --- | --- |
@@ -59,9 +59,9 @@ Press `Enter` on a table to browse it with filters, sorting and paging. In Postg
 
 In a table grid, click the arrow next to a foreign key such as `customer_id` or select the cell and press `F4`. The referenced table opens in a new tab filtered by every column in the key. **Clear filter** shows the full table.
 
-Use a named value such as `SELECT * FROM orders WHERE customer_id = :customer_id;` to prompt for a value when running SQL. Repeated names share one value. **Auto** recognises numbers such as `42` and keeps strings such as `007` as text. Choose **Text**, **Number**, or **NULL** to set the type explicitly. RowQuill remembers values on the device for that connection when **Remember values on this device for this connection** is checked. Saved SQL and query history retain the parameter names.
+Use a named value such as `SELECT * FROM orders WHERE customer_id = :customer_id;` to prompt for a value when running SQL. Repeated names share one value. Each `?` also prompts, in order, as `?1`, `?2` and so on. In PostgreSQL, a `?` after a column or value stays an operator, as in `data ? 'key'`. **Auto** recognises numbers such as `42` and keeps strings such as `007` as text. Choose **Text**, **Number**, or **NULL** to set the type explicitly. RowQuill remembers values on the device for that connection when **Remember values on this device for this connection** is checked. The box starts unchecked when the SQL mentions a password. Values for `?` are only reused for the same SQL. Saved SQL and query history retain the parameter names.
 
-Use **Copy as** to copy selected cells as SQL INSERT, JSON, or a Markdown table. **Export results** saves the currently shown rows and columns, including the current page in a table tab. Query results also offer CSV. For SQL INSERT, choose a dialect and enter the destination table. JSON and SQL exports preserve the grid's non-NULL values as text.
+Use **Copy as** to copy selected cells as SQL INSERT, JSON, or a Markdown table. **Export results** saves the currently shown rows and columns, including the current page in a table tab. Query results also offer CSV. For SQL INSERT, choose a dialect and enter the destination table. JSON and SQL exports preserve the grid's non-NULL values as text. For MySQL and SQLite results, SQL INSERT writes binary values as bytes and refuses values larger than 64 KiB.
 
 Use PostgreSQL **SQL tools** for scripts and execution plans. **Explain analyze** requires confirmation before PostgreSQL runs the statement. The command palette also finds recent SQL and saved snippets. **Keyboard shortcuts** edits the keymap, and **Toggle side-by-side SQL tab** opens a comparison pane. Activate the companion tab to edit or run its SQL.
 

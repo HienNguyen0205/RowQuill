@@ -3,6 +3,8 @@ import type { Engine, Row } from '../../ipc/contracts';
 export type TextResultFormat = 'json' | 'markdown' | 'insert';
 export const resultFormatLabels = { csv: 'CSV', json: 'JSON', markdown: 'Markdown', insert: 'SQL INSERT' } as const;
 
+type BinaryTest = (row: number, column: number) => boolean;
+
 export interface InsertTarget { engine: Engine; schema: string; table: string }
 
 function jsonKeys(columns: string[]) {
@@ -40,8 +42,12 @@ function hex(text: string) {
   return chunks.join('');
 }
 
-function literal(value: string | null, engine: Engine) {
+function literal(value: string | null, engine: Engine, binary = false) {
   if (value === null) return 'NULL';
+  if (binary) {
+    if (!/^0x[0-9a-f]*$/.test(value)) throw new Error('SQL INSERT cannot include binary values larger than 64 KiB. Hide the affected columns or select other rows.');
+    return engine === 'postgres' ? "decode('" + value.slice(2) + "', 'hex')" : "X'" + value.slice(2) + "'";
+  }
   if (engine === 'mysql' && /[\\\0\x1a]/.test(value)) {
     // Hex keeps these bytes intact even when NO_BACKSLASH_ESCAPES is enabled.
     return "CONVERT(X'" + hex(value) + "' USING utf8mb4)";
@@ -54,7 +60,7 @@ function literal(value: string | null, engine: Engine) {
     : "'" + text + "'";
 }
 
-function insertSql(columns: string[], rows: Row[], target: InsertTarget | undefined) {
+function insertSql(columns: string[], rows: Row[], target: InsertTarget | undefined, isBinary?: BinaryTest) {
   if (!target?.table.trim() || target.table.includes('\0') || target.schema.includes('\0')) {
     throw new Error('Enter a valid destination table.');
   }
@@ -66,12 +72,12 @@ function insertSql(columns: string[], rows: Row[], target: InsertTarget | undefi
   if (!rows.length) throw new Error('SQL INSERT needs at least one row.');
   const name = [schema, table].filter(part => part.trim()).map(part => identifier(part, engine)).join('.');
   const fields = columns.map(column => identifier(column, engine)).join(', ');
-  const values = rows.map(row => '(' + row.map(cell => literal(cell, engine)).join(', ') + ')');
+  const values = rows.map((row, index) => '(' + row.map((cell, column) => literal(cell, engine, isBinary?.(index, column))).join(', ') + ')');
   return 'INSERT INTO ' + name + ' (' + fields + ') VALUES\n' + values.join(',\n') + ';\n';
 }
 
-export function formatCells(format: TextResultFormat, columns: string[], rows: Row[], target?: InsertTarget) {
-  if (format === 'insert') return insertSql(columns, rows, target);
+export function formatCells(format: TextResultFormat, columns: string[], rows: Row[], target?: InsertTarget, isBinary?: BinaryTest) {
+  if (format === 'insert') return insertSql(columns, rows, target, isBinary);
   if (format === 'json') {
     const keys = jsonKeys(columns).map(key => JSON.stringify(key));
     const objects = rows.map(row => '  {' + keys.map((key, index) => key + ': ' + JSON.stringify(row[index] ?? null)).join(', ') + '}');

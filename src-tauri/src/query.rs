@@ -77,6 +77,9 @@ pub enum QueryEvent {
         result_index: u32,
         batch_seq: u32,
         rows: Vec<Vec<Option<String>>>,
+        /// Row in this batch and column of each binary value, which `rows` shows as hex.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        binary: Vec<(u32, u32)>,
         #[serde(skip_serializing_if = "Option::is_none")]
         emitted_at_ms: Option<u64>,
     },
@@ -183,7 +186,13 @@ impl Run {
         }
     }
 
-    async fn rows(&self, result_index: u32, sequence: u32, rows: Vec<Vec<Option<String>>>) -> bool {
+    async fn rows(
+        &self,
+        result_index: u32,
+        sequence: u32,
+        rows: Vec<Vec<Option<String>>>,
+        binary: Vec<(u32, u32)>,
+    ) -> bool {
         let Ok(permit) = self.permits.clone().acquire_owned().await else {
             return false;
         };
@@ -200,6 +209,7 @@ impl Run {
             result_index,
             batch_seq: sequence,
             rows,
+            binary,
             emitted_at_ms: (sequence == 0).then(|| {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -219,12 +229,18 @@ pub(crate) struct Progress {
     bytes: usize,
 }
 
+pub(crate) struct Cells {
+    pub(crate) values: Vec<Option<String>>,
+    pub(crate) binary: Vec<u32>,
+}
+
 pub(crate) struct ResultBatch<'a> {
     run: &'a Run,
     progress: &'a mut Progress,
     index: u32,
     first: bool,
     rows: Vec<Vec<Option<String>>>,
+    binary: Vec<(u32, u32)>,
 }
 
 impl<'a> ResultBatch<'a> {
@@ -235,6 +251,7 @@ impl<'a> ResultBatch<'a> {
             index,
             first: true,
             rows: Vec::with_capacity(BATCH_ROWS),
+            binary: Vec::new(),
         }
     }
 
@@ -246,16 +263,13 @@ impl<'a> ResultBatch<'a> {
         });
     }
 
-    pub(crate) async fn row(&mut self, values: impl FnOnce() -> Vec<Option<String>>) {
+    pub(crate) async fn row(&mut self, values: impl FnOnce() -> Cells) {
         self.try_row(|| Ok::<_, std::convert::Infallible>(values()))
             .await
             .unwrap_or_else(|never| match never {});
     }
 
-    async fn try_row<E>(
-        &mut self,
-        values: impl FnOnce() -> Result<Vec<Option<String>>, E>,
-    ) -> Result<(), E> {
+    async fn try_row<E>(&mut self, values: impl FnOnce() -> Result<Cells, E>) -> Result<(), E> {
         if self.progress.truncated || self.run.stop_reason() != Stop::None {
             return Ok(());
         }
@@ -263,15 +277,19 @@ impl<'a> ResultBatch<'a> {
             self.truncate().await;
             return Ok(());
         }
-        let values = values()?;
+        let Cells { values, binary } = values()?;
         // Account for the JSON envelope and separators as well as the values.
-        let row_bytes = serde_json::to_vec(&values).map_or(BYTE_LIMIT, |encoded| encoded.len() + 1);
+        let row_bytes = serde_json::to_vec(&values).map_or(BYTE_LIMIT, |encoded| encoded.len() + 1)
+            + binary.len() * 16;
         let envelope = if self.rows.is_empty() { 160 } else { 0 };
         if self.progress.bytes.saturating_add(row_bytes + envelope) > BYTE_LIMIT {
             self.truncate().await;
             return Ok(());
         }
         self.progress.bytes += row_bytes + envelope;
+        let row = self.rows.len() as u32;
+        self.binary
+            .extend(binary.into_iter().map(|column| (row, column)));
         self.rows.push(values);
         if self.first || self.rows.len() == BATCH_ROWS {
             self.flush().await;
@@ -291,7 +309,17 @@ impl<'a> ResultBatch<'a> {
     }
 
     pub(crate) async fn flush(&mut self) {
-        flush(self.run, &mut self.rows, self.index, self.progress).await;
+        if self.rows.is_empty() {
+            return;
+        }
+        let rows = std::mem::replace(&mut self.rows, Vec::with_capacity(BATCH_ROWS));
+        let binary = std::mem::take(&mut self.binary);
+        let count = rows.len() as u32;
+        let sequence = self.progress.sequence;
+        if self.run.rows(self.index, sequence, rows, binary).await {
+            self.progress.displayed += count;
+        }
+        self.progress.sequence += 1;
     }
 
     pub(crate) async fn complete(&mut self, affected: u64) {
@@ -330,12 +358,14 @@ fn drain_notices(run: &Run, notices: &mut broadcast::Receiver<String>) {
     }
 }
 
-fn cells(
-    row: &tokio_postgres::SimpleQueryRow,
-) -> Result<Vec<Option<String>>, tokio_postgres::Error> {
-    (0..row.len())
+fn cells(row: &tokio_postgres::SimpleQueryRow) -> Result<Cells, tokio_postgres::Error> {
+    let values = (0..row.len())
         .map(|index| row.try_get(index).map(|value| value.map(str::to_owned)))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(Cells {
+        values,
+        binary: vec![],
+    })
 }
 
 async fn receive_query(
@@ -395,23 +425,6 @@ async fn receive_query(
     batch.flush().await;
     drain_notices(run, &mut notices);
     Ok(())
-}
-
-async fn flush(
-    run: &Run,
-    batch: &mut Vec<Vec<Option<String>>>,
-    result_index: u32,
-    progress: &mut Progress,
-) {
-    if batch.is_empty() {
-        return;
-    }
-    let rows = std::mem::replace(batch, Vec::with_capacity(BATCH_ROWS));
-    let count = rows.len() as u32;
-    if run.rows(result_index, progress.sequence, rows).await {
-        progress.displayed += count;
-    }
-    progress.sequence += 1;
 }
 
 fn sql_error(error: &tokio_postgres::Error, sql: &str) -> AppError {

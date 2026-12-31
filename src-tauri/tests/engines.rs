@@ -292,6 +292,25 @@ async fn finish(sessions: &Sessions, mut run: Run) -> (QueryEvent, Vec<Vec<Optio
     .unwrap()
 }
 
+async fn binary_cells(
+    sessions: &Arc<Sessions>,
+    session: &str,
+    sql: &str,
+) -> Vec<serde_json::Value> {
+    let mut run = start(sessions, session, sql);
+    let mut found = Vec::new();
+    while let Some(event) = run.events.recv().await {
+        if let QueryEvent::Rows { batch_seq, .. } = &event {
+            sessions.ack("test", &run.id, *batch_seq);
+            found.push(serde_json::to_value(&event).unwrap()["binary"].take());
+        }
+        if matches!(event, QueryEvent::Finished { .. }) {
+            break;
+        }
+    }
+    found
+}
+
 async fn query(sessions: &Arc<Sessions>, session: &str, sql: &str) -> Vec<Vec<Option<String>>> {
     let (event, rows) = finish(sessions, start(sessions, session, sql)).await;
     assert!(
@@ -554,6 +573,10 @@ async fn mysql_connection_metadata_browse_decode_and_cancel() {
                 None
             ],
         ]
+    );
+    assert_eq!(
+        binary_cells(&sessions, &console, "SELECT '0x00ff', X'00FF', b'1', 7").await,
+        [serde_json::json!([[0, 1], [0, 2]])]
     );
 
     let catalog = Catalog::default();
@@ -1246,6 +1269,54 @@ async fn sqlite_uses_existing_files_and_supports_catalog_query_preview_and_inter
         matches!(write, QueryEvent::Finished { status, .. } if status == expected),
         "{write:?}; persisted rows {count}"
     );
+}
+
+#[tokio::test]
+async fn sqlite_marks_binary_cells_apart_from_text_that_looks_like_hex() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("binary.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE files(id INTEGER PRIMARY KEY, body);
+             INSERT INTO files VALUES (1, '0x4142'), (2, X'4142'), (3, NULL);",
+        )
+        .unwrap();
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "SQLite", "database": "binary.sqlite",
+        "sqlitePath": path, "environment": "local", "saveHistory": false
+    }))
+    .unwrap();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions.open("test", &profile, None).await.unwrap();
+    // The first row is sent on its own, then the rest follow in a second batch.
+    assert_eq!(
+        binary_cells(
+            &sessions,
+            &session,
+            "SELECT id, body FROM files ORDER BY id"
+        )
+        .await,
+        [serde_json::Value::Null, serde_json::json!([[0, 1]])]
+    );
+    let request = TableBrowseRequest {
+        object: ObjectRef {
+            schema: Some("main".into()),
+            kind: ObjectKind::Table,
+            name: "files".into(),
+            ..ObjectRef::database(&profile)
+        },
+        filters: vec![],
+        sort: vec![],
+        cursor: None,
+        page_size: 10,
+    };
+    let page = driver::browse(&profile, Default::default(), &request)
+        .await
+        .unwrap();
+    let rows = serde_json::to_value(&page.rows).unwrap();
+    assert_eq!(rows[0]["binary"], serde_json::Value::Null);
+    assert_eq!(rows[1]["binary"], serde_json::json!([1]));
 }
 
 #[tokio::test]

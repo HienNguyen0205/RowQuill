@@ -272,7 +272,10 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             return anchorUtf16 === focusUtf16 ? { startUtf16: 0, endUtf16: String(args.text).length }
               : { startUtf16: Math.min(anchorUtf16, focusUtf16), endUtf16: Math.max(anchorUtf16, focusUtf16) };
           }
-          case 'query_parameter_names': return [...new Set(Array.from(String(args.sql).matchAll(/(?<!:):([a-z_]\w*)/gi), match => match[1]))];
+          case 'query_parameter_names': {
+            let position = 0;
+            return [...new Set(Array.from(String(args.sql).matchAll(/(?<!:):([a-z_]\w*)|\?/gi), match => match[1] ?? `?${++position}`))];
+          }
           case 'production_query_risks': return /\bDELETE\b/i.test(String(args.sql)) && !/\bWHERE\b/i.test(String(args.sql)) ? ['deleteWithoutWhere'] : [];
           case 'open_session': sessionAlive = true; openedReadOnly.push(args.readOnly === true); return crypto.randomUUID();
           case 'close_session': case 'release_result': return;

@@ -2,7 +2,7 @@ import { ArrowUpRight, ChevronLeft, ChevronRight, Filter, Plus, RefreshCw, Shiel
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useMessage } from '../../app/strings';
 import * as ipc from '../../ipc/client';
-import { errorMessage, type EditOperation, type EditReport, type EditValues, type Engine, type ObjectRef, type TableBrowseRequest, type TableColumn, type TablePage } from '../../ipc/contracts';
+import { errorMessage, type BinaryCell, type EditOperation, type EditReport, type EditValues, type Engine, type ObjectRef, type TableBrowseRequest, type TableColumn, type TablePage } from '../../ipc/contracts';
 import { ResultGrid } from '../results/ResultGrid';
 import type { Density, SortOrder } from '../results/gridModel';
 import { EditDiff, TableDialog, type PendingEdit } from './EditDiff';
@@ -52,11 +52,12 @@ function NewRow({ columns, onClose, onSave }: { columns: TableColumn[]; onClose:
   </TableDialog>;
 }
 
-export function TableTab({ object, density, onDensity, onDirty, locked, onApplying, engine = 'postgres', referenceFilters, onFollow }: {
+export function TableTab({ object, density, onDensity, onDirty, locked, onApplying, engine = 'postgres', referenceFilters, onFollow, onReferenceEnd }: {
   object: ObjectRef; density: Density; onDensity: (density: Density) => void; onDirty: (dirty: boolean) => void;
   locked?: boolean; onApplying?: (busy: boolean) => void; engine?: Engine;
   referenceFilters?: TableBrowseRequest['filters'];
   onFollow?: (target: ObjectRef, filters: TableBrowseRequest['filters']) => void;
+  onReferenceEnd?: () => void;
 }) {
   const t = useMessage();
   const id = useId();
@@ -227,6 +228,11 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
       },
     };
   }
+  function applyFilters(filters: TableBrowseRequest['filters']) {
+    setRequest(current => ({ ...current, cursor: null, reference: false, filters }));
+    if (request.reference) onReferenceEnd?.();
+  }
+  const binary = useMemo(() => page?.rows.flatMap((row, index) => (row.binary ?? []).map((column): BinaryCell => [index, column])), [page]);
   const selectedSort = request.sort[0];
   const allowNavigate = !loading && !changes.length;
   const updateSort = (sort: SortOrder) => {
@@ -238,19 +244,19 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
         <button className="quiet-button" disabled={!mutable || !page?.canInsert} onClick={() => setInsert(true)}><Plus size={15} /> {t('Insert row')}</button>
         <button className="primary-button" disabled={!changes.length || applying} onClick={() => setReview(true)}>{t(changes.length === 0 ? 'Review changes' : changes.length === 1 ? 'Review 1 change' : 'Review {count} changes').replace('{count}', String(changes.length))}</button></div>
     </header>
-    <form className="table-filter" onSubmit={event => { event.preventDefault(); if (allowNavigate && filterColumn) setRequest(current => ({ ...current, cursor: null, reference: false, filters: [{ column: filterColumn, value: filterNull ? null : filterValue }] })); }}>
+    <form className="table-filter" onSubmit={event => { event.preventDefault(); if (allowNavigate && filterColumn) applyFilters([{ column: filterColumn, value: filterNull ? null : filterValue }]); }}>
       <Filter size={15} /><select aria-label={t('Filter column')} value={filterColumn} onChange={event => setFilterColumn(event.target.value)} disabled={!allowNavigate}><option value="">{t('Filter on server')}</option>{columns.filter(column => column.inputType).map(column => <option key={column.name}>{column.name}</option>)}</select>
       <input aria-label={t('Filter value')} disabled={!allowNavigate || !filterColumn || filterNull} placeholder="Equals" value={filterValue} onChange={event => setFilterValue(event.target.value)} />
       <label><input type="checkbox" checked={filterNull} disabled={!allowNavigate || !filterColumn} onChange={event => setFilterNull(event.target.checked)} /> NULL</label>
       <button className="quiet-button" disabled={!allowNavigate || !filterColumn}>{t('Filter')}</button>
       {request.reference && request.filters.map(({ column, value }) => <code className="reference-filter" key={column} title={`${column} = ${value}`}>{column} = {value === '' ? "''" : value}</code>)}
-      {request.filters.length > 0 && <button className="quiet-button" type="button" disabled={!allowNavigate} onClick={() => setRequest(current => ({ ...current, cursor: null, reference: false, filters: [] }))}>{t('Clear filter')}</button>}
+      {request.filters.length > 0 && <button className="quiet-button" type="button" disabled={!allowNavigate} onClick={() => applyFilters([])}>{t('Clear filter')}</button>}
     </form>
     {error && <p className="table-banner notice-error" role="alert">{error}</p>}
     {(locked || page?.readOnlyReason) && <p className="table-banner"><Shield size={14} />{t(locked ? 'Grid edits are disabled for this connection.' : page?.readOnlyReason ?? '')}</p>}
     <div role="status" className={savedCount ? 'table-banner' : 'sr-only'}>{savedCount > 0 && t(savedCount === 1 ? 'Saved 1 change' : 'Saved {count} changes').replace('{count}', String(savedCount))}</div>
     {loading && <p className="table-banner" role="status">{t('Loading table page…')}</p>}
-    {page && <ResultGrid key={`${revision}:${request.cursor}:${selectedSort?.column}:${selectedSort?.descending}:${JSON.stringify(request.filters)}`} rows={display.rows} columns={columns.map(column => column.name)} truncated={false} running={loading} density={density} onDensity={onDensity}
+    {page && <ResultGrid binary={binary} key={`${revision}:${request.cursor}:${selectedSort?.column}:${selectedSort?.descending}:${JSON.stringify(request.filters)}`} rows={display.rows} columns={columns.map(column => column.name)} truncated={false} running={loading} density={density} onDensity={onDensity}
       insertDefaults={{ engine, schema: object.schema ?? undefined, table: object.name }}
       table={{ id, marks: display.marks, onSort: updateSort, onEdit: editCell, onDelete: stageDelete, referenceAt, reference: request.reference,
         sort: selectedSort ? { column: columns.findIndex(column => column.name === selectedSort.column), ascending: !selectedSort.descending } : undefined }} />}

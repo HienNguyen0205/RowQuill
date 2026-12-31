@@ -115,7 +115,7 @@ export interface ServerActivity { sessions: ServerSession[]; lockCoverage: 'post
 export interface TableColumn { name: string; dataType: string; typeOid: number; inputType: string | null; nullable: boolean; editable: boolean; hasDefault: boolean }
 export interface TableRef { object: ObjectRef; endpoint: { host: string; port: number; user: string; ssh: { host: string; port: number; user: string } | null }; oid: number; primaryKey: string[]; columns: TableColumn[] }
 export interface RowIdentity { originalPk: string[]; rowVersion: string }
-export interface TableRow { cells: Row; identity: RowIdentity | null }
+export interface TableRow { cells: Row; binary?: number[]; identity: RowIdentity | null }
 export interface TableBrowseRequest {
   object: ObjectRef; filters: { column: string; value: string | null }[];
   sort: { column: string; descending: boolean }[]; cursor: number | null; pageSize: number;
@@ -137,6 +137,7 @@ export interface SavedSqlFile { name: string; path: string }
 export interface WorkspaceDraft {
   id: string; title: string; text: string; savedText: string; connectionId: string;
   selection: TextSelection; eol: '\n' | '\r\n'; path?: string | null; preview?: boolean; readOnly?: boolean; table?: ObjectRef;
+  referenceFilters?: TableBrowseRequest['filters'];
 }
 export type ProductionQueryRisk = 'updateWithoutWhere' | 'deleteWithoutWhere' | 'drop' | 'truncate' | 'unverified';
 export interface WorkspaceLayout { explorerWidth: number; resultsHeight: number; explorerHidden: boolean; theme: 'light' | 'dark'; density: 'compact' | 'normal' | 'comfortable' }
@@ -164,9 +165,11 @@ export interface ExplainPlan { root: PlanNode; analyzed: boolean; planningTime?:
 export type Row = (string | null)[];
 export interface ExportSpec { runId: RunId; resultIndex: number; rowIds: number[]; columnIds: number[]; neutralizeFormulas: boolean; nullMarker: string }
 export interface ExportReport { rows: number }
+/** Row and column of a value that the row shows as hex. */
+export type BinaryCell = [row: number, column: number];
 export type QueryEvent =
   | { type: 'resultStarted'; runId: RunId; resultIndex: number; columns: string[] }
-  | { type: 'rows'; runId: RunId; resultIndex: number; batchSeq: number; rows: Row[]; emittedAtMs?: number }
+  | { type: 'rows'; runId: RunId; resultIndex: number; batchSeq: number; rows: Row[]; binary?: BinaryCell[]; emittedAtMs?: number }
   | { type: 'message'; runId: RunId; message: string }
   | { type: 'resultCompleted'; runId: RunId; resultIndex: number; affectedRows: string }
   | { type: 'truncated'; runId: RunId }

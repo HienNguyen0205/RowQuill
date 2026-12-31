@@ -1,9 +1,10 @@
-import type { AppError, QueryEvent, Row, RunStatus } from '../../ipc/contracts';
+import type { AppError, BinaryCell, QueryEvent, Row, RunStatus } from '../../ipc/contracts';
 
 export interface ResultState {
   status: 'idle' | 'running' | 'cancelling' | RunStatus;
   columns: string[];
   rows: Row[];
+  binary?: BinaryCell[];
   messages: string[];
   error?: AppError;
   elapsedMs?: number;
@@ -16,7 +17,7 @@ export interface ResultState {
   sets?: Record<number, ResultSet>;
 }
 
-interface ResultSet { columns: string[]; rows: Row[]; affectedRows?: string; firstBatchSentAt?: number }
+interface ResultSet { columns: string[]; rows: Row[]; binary?: BinaryCell[]; affectedRows?: string; firstBatchSentAt?: number }
 
 export const emptyResult: ResultState = { status: 'idle', columns: [], rows: [], messages: [] };
 
@@ -27,7 +28,9 @@ export function updateResult(result: ResultState, event: QueryEvent): ResultStat
     case 'resultCompleted': {
       const current = result.sets?.[event.resultIndex] ?? { columns: [], rows: [] };
       const next = event.type === 'resultStarted' ? { ...current, columns: event.columns }
-        : event.type === 'rows' ? { ...current, rows: [...current.rows, ...event.rows], firstBatchSentAt: current.firstBatchSentAt ?? event.emittedAtMs }
+        : event.type === 'rows' ? { ...current, rows: [...current.rows, ...event.rows],
+          ...(event.binary && { binary: [...current.binary ?? [], ...event.binary.map(([row, column]): BinaryCell => [current.rows.length + row, column])] }),
+          firstBatchSentAt: current.firstBatchSentAt ?? event.emittedAtMs }
           : { ...current, affectedRows: event.affectedRows };
       return { ...result, ...(event.resultIndex === 0 ? next : {}), sets: { ...result.sets, [event.resultIndex]: next },
         batchSeq: event.type === 'rows' ? event.batchSeq : result.batchSeq };

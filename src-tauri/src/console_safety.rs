@@ -94,6 +94,14 @@ impl Visitor for ProductionRisks {
             Statement::Update(update) if update.selection.is_none() => Risk::UpdateWithoutWhere,
             Statement::Delete(delete) if delete.selection.is_none() => Risk::DeleteWithoutWhere,
             Statement::Truncate(_) => Risk::Truncate,
+            Statement::AlterTable(table)
+                if table.operations.iter().any(|operation| {
+                    use sqlparser::ast::AlterTableOperation::{DropColumn, DropPartitions};
+                    matches!(operation, DropColumn { .. } | DropPartitions { .. })
+                }) =>
+            {
+                Risk::Drop
+            }
             Statement::Drop { .. }
             | Statement::DropFunction(_)
             | Statement::DropDomain(_)
@@ -124,7 +132,7 @@ impl Visitor for ProductionRisks {
 pub(crate) fn read_only_error() -> AppError {
     AppError::new(
         "console_read_only",
-        "This console is read-only. Run a read query here.",
+        "This console is read-only. RowQuill cannot confirm that this statement only reads data, so it did not run.",
         false,
     )
 }
@@ -216,6 +224,15 @@ mod tests {
             risks(pg, "SELECT 1; DROP FUNCTION work(); TRUNCATE items"),
             [Drop, Truncate]
         );
+        assert_eq!(
+            risks(
+                pg,
+                "ALTER TABLE items ADD COLUMN a int, DROP COLUMN IF EXISTS note"
+            ),
+            [Drop]
+        );
+        assert_eq!(risks(pg, "ALTER TABLE items ADD COLUMN a int"), []);
+        assert_eq!(risks(Engine::Mysql, "ALTER TABLE items DROP note"), [Drop]);
         assert_eq!(risks(pg, "EXPLAIN DELETE FROM items"), []);
         assert_eq!(
             risks(pg, "EXPLAIN (ANALYZE) DELETE FROM items"),
@@ -283,6 +300,18 @@ mod tests {
             )
             .is_ok()
         );
+        // A valid read that RowQuill cannot check must not be described as a write.
+        for (engine, sql) in [
+            (Engine::Postgres, "TABLE orders"),
+            (
+                Engine::Postgres,
+                r"SELECT replace(path, '\', '/') FROM files",
+            ),
+            (Engine::Sqlite, "PRAGMA table_info(items)"),
+        ] {
+            let error = require_read_only(engine, sql).unwrap_err();
+            assert!(error.message.contains("cannot confirm"), "{sql}");
+        }
         assert!(require_read_only(Engine::Mysql, "SHOW TABLES").is_ok());
         assert!(
             require_read_only(Engine::Mysql, "SELECT 1 INTO OUTFILE '/tmp/report.txt'").is_err()

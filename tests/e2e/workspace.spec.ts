@@ -12,7 +12,7 @@ test('restores draft, pane size and theme after a reload', async ({ page }) => {
   const splitter = page.getByRole('separator', { name: 'Connections width' });
   await splitter.press('ArrowRight');
   await expect(splitter).toHaveAttribute('aria-valuenow', '272');
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('rowquill.fixture.workspace'))).toContain('SELECT 42 -- restored draft');
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('rowquill.fixture.workspace'))).toContain('"explorerWidth":272');
   await page.reload();
   await expect(page.getByRole('tab', { name: /Console 1/ })).toBeVisible();
   await expect(page.getByRole('region', { name: 'SQL editor' })).toContainText('restored draft');

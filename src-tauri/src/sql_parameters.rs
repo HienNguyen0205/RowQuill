@@ -1,6 +1,7 @@
 use crate::{error::AppError, profiles::Engine, sql_span::parameter_ranges};
 use serde::Deserialize;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashSet},
     fmt::Write,
     ops::Range,
@@ -27,34 +28,46 @@ fn ranges(sql: &str, engine: Engine) -> Result<Vec<Range<usize>>, AppError> {
     if sql.len() > MAX_SQL_BYTES {
         return Err(invalid("The SQL statement exceeds 8 MiB."));
     }
-    let standard = parameter_ranges(sql, engine, false)?;
-    // A session can change its string-escaping mode. Only expand tokens that
-    // refer to parameters in both interpretations of the original SQL.
-    if engine != Engine::Sqlite
+    // shortcut: assumes MySQL's default escapes; read the session's sql_mode if NO_BACKSLASH_ESCAPES matters.
+    let found = parameter_ranges(sql, engine, engine == Engine::Mysql)?;
+    // A PostgreSQL session can turn backslash escapes on, and values are inserted as quoted text.
+    // Only expand names that both interpretations agree on.
+    if engine == Engine::Postgres
+        && !found.is_empty()
         && sql.contains('\\')
-        && parameter_ranges(sql, engine, true)? != standard
+        && parameter_ranges(sql, engine, true)? != found
     {
         return Err(invalid(
             "Backslash escaping makes the query parameter positions ambiguous.",
         ));
     }
-    Ok(standard)
+    Ok(found)
+}
+
+/// The name of the parameter at `range`. Each `?` is named by its position: ?1, ?2 and so on.
+fn name<'a>(sql: &'a str, range: &Range<usize>, position: &mut u32) -> Cow<'a, str> {
+    if range.len() > 1 {
+        return sql[range.start + 1..range.end].into();
+    }
+    *position += 1;
+    format!("?{position}").into()
 }
 
 pub(crate) fn names(sql: &str, engine: Engine) -> Result<Vec<String>, AppError> {
     let mut seen = HashSet::new();
     let mut names = Vec::new();
+    let mut position = 0;
     for range in ranges(sql, engine)? {
-        let name = &sql[range.start + 1..range.end];
+        let name = name(sql, &range, &mut position);
         if name.len() > 128 {
             return Err(invalid(
                 "Query parameter names may contain up to 128 characters.",
             ));
         }
-        if seen.insert(name) {
-            names.push(name.to_owned());
+        if seen.insert(name.clone()) {
+            names.push(name.into_owned());
             if names.len() > 100 {
-                return Err(invalid("A query may have up to 100 named parameters."));
+                return Err(invalid("A query may have up to 100 parameters."));
             }
         }
     }
@@ -152,11 +165,11 @@ pub(crate) fn bind(
     let mut result = String::with_capacity(sql.len());
     let mut offsets = ParameterOffsets::default();
     let (mut cursor, mut original_end, mut bound_end) = (0, 0, 0);
+    let mut position = 0;
     for range in ranges(&sql, engine)? {
-        let name = &sql[range.start + 1..range.end];
         let value = literals
-            .get(name)
-            .ok_or_else(|| invalid("Enter a value for each named query parameter."))?;
+            .get(name(&sql, &range, &mut position).as_ref())
+            .ok_or_else(|| invalid("Enter a value for each query parameter."))?;
         let plain = &sql[cursor..range.start];
         if result.len() + plain.len() + value.len() + 2 > MAX_SQL_BYTES {
             return Err(invalid(
@@ -205,7 +218,84 @@ mod tests {
             .unwrap(),
             ["id"]
         );
-        assert!(names(r"SELECT 'a\':id'", Engine::Mysql).is_err());
+    }
+
+    #[test]
+    fn backslashes_in_strings_follow_each_engine() {
+        for sql in [
+            r"INSERT INTO t VALUES ('Don\'t forget :smile:')",
+            r"SELECT 'a\':id'",
+        ] {
+            assert!(names(sql, Engine::Mysql).unwrap().is_empty(), "{sql}");
+        }
+        assert_eq!(
+            names(
+                r"SELECT * FROM t WHERE a = 'it\'s :x' AND id = :id",
+                Engine::Mysql
+            )
+            .unwrap(),
+            ["id"]
+        );
+        assert!(
+            names(r"SELECT 'C:\', ':x'", Engine::Postgres)
+                .unwrap()
+                .is_empty()
+        );
+        // PostgreSQL can turn backslash escapes on for a session, which would move this name into a string.
+        assert!(names(r"SELECT 'C:\', :id", Engine::Postgres).is_err());
+    }
+
+    #[test]
+    fn question_marks_are_numbered_in_order() {
+        for engine in [Engine::Postgres, Engine::Mysql, Engine::Sqlite] {
+            let sql = "SELECT '?', \"?\" /* ? */ FROM t WHERE a = ? AND b IN (?, :id) AND c LIKE ?||'%' LIMIT ? OFFSET ?";
+            assert_eq!(
+                names(sql, engine).unwrap(),
+                ["?1", "?2", "id", "?3", "?4", "?5"]
+            );
+        }
+        assert_eq!(names("SELECT a ? b", Engine::Mysql).unwrap(), ["?1"]);
+        // SQLite numbers these itself.
+        assert!(names("SELECT ?1", Engine::Sqlite).unwrap().is_empty());
+
+        let values = ["O'Brien", "7"].map(|value| ParameterValue::Auto {
+            value: value.into(),
+        });
+        let values = ["?1", "?2"].map(str::to_owned).into_iter().zip(values);
+        let (sql, _) = bind(Engine::Sqlite, "SELECT ?, ?".into(), Some(values.collect())).unwrap();
+        rusqlite::Connection::open_in_memory()
+            .unwrap()
+            .query_row(&sql, [], |row| {
+                assert_eq!(row.get::<_, String>(0)?, "O'Brien");
+                assert_eq!(row.get::<_, i64>(1)?, 7);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn postgres_question_mark_operators_are_not_parameters() {
+        for sql in [
+            "SELECT data ? 'key' FROM t",
+            "SELECT data?'key', \"Data\" ? 'key', t.\"select\" ? 'key', t.values ? 'key'",
+            "SELECT data ?| ARRAY['a'], data ?& ARRAY['a'], data ?? 'key'",
+            "SELECT '{}'::jsonb ? 'key', (a || b) ? 'key', tags[1] ? 'key', $1 ? 'key'",
+            "SELECT data /* note */ ? 'key', data @? '$.a'",
+            "SELECT data OPERATOR(pg_catalog.?) 'key'",
+            "CREATE OPERATOR ? (LEFTARG = a, FUNCTION = f)",
+        ] {
+            assert!(names(sql, Engine::Postgres).unwrap().is_empty(), "{sql}");
+        }
+        for (sql, count) in [
+            ("SELECT * FROM t WHERE data ? ? AND id=?", 2),
+            ("SELECT ?::int, -?, ARRAY[?], f(?), coalesce(a, ?)", 5),
+            ("UPDATE t SET a = ?, b = CASE WHEN ? THEN ? ELSE ? END", 4),
+            ("SELECT a BETWEEN ? AND ? OR NOT ? OR a ILIKE ?", 4),
+            ("SELECT DATE ?, INTERVAL ?, a AT TIME ZONE ?", 3),
+            ("DELETE FROM t WHERE a = ? RETURNING ?; SELECT ?", 3),
+        ] {
+            assert_eq!(names(sql, Engine::Postgres).unwrap().len(), count, "{sql}");
+        }
     }
 
     #[test]

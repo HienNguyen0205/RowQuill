@@ -25,6 +25,26 @@ test('follows the customer key into a filtered tab and keeps pending edits in or
   await expect(grid.getByRole('gridcell', { name: 'An', exact: true })).toHaveCount(0);
 });
 
+test('a tab opened from a foreign key keeps its filter after a restart until the filter is cleared', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'orders' }).press('Enter');
+  const grid = page.getByRole('grid', { name: 'Table data grid' });
+  const other = grid.getByRole('gridcell', { name: 'An', exact: true });
+  const stored = () => page.evaluate(() => localStorage.getItem('rowquill.fixture.workspace') ?? '');
+  await grid.getByRole('button', { name: /Open referenced row.*customers/ }).click();
+  await expect.poll(stored).toContain('referenceFilters');
+  await page.reload();
+  await expect(grid.getByRole('gridcell', { name: 'Bình' })).toBeVisible();
+  await expect(other).toHaveCount(0);
+  await page.getByRole('button', { name: 'Clear filter' }).click();
+  await expect(other).toBeVisible();
+  await expect.poll(stored).not.toContain('referenceFilters');
+  await page.reload();
+  await expect(other).toBeVisible();
+});
+
 test('opens table data and reviews a staged cell edit using the keyboard', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await mountFixture(page);

@@ -8,7 +8,7 @@ use crate::{
         table::{Column, TableBrowseRequest, TablePage, TableRow},
     },
     profiles::ConnectionProfile,
-    query::{self, Progress, ResultBatch, Run, RunStatus, SessionStatus, Stop},
+    query::{self, Cells, Progress, ResultBatch, Run, RunStatus, SessionStatus, Stop},
     sql_span::{sqlite_query_span, starts_commit},
 };
 use rusqlite::{
@@ -320,20 +320,26 @@ fn receive(
     })
 }
 
-fn cells(row: &Row<'_>, count: usize) -> Vec<Option<String>> {
-    (0..count)
+fn cells(row: &Row<'_>, count: usize) -> Cells {
+    let mut binary = Vec::new();
+    let values = (0..count)
         .map(|index| {
+            let mut hex = |bytes: &[u8]| {
+                binary.push(index as u32);
+                hex_bytes(bytes)
+            };
             Some(match row.get_ref(index).ok()? {
                 ValueRef::Null => return None,
                 ValueRef::Integer(value) => value.to_string(),
                 ValueRef::Real(value) => format!("{value:?}"),
                 ValueRef::Text(bytes) => std::str::from_utf8(bytes)
                     .map(str::to_owned)
-                    .unwrap_or_else(|_| hex_bytes(bytes)),
-                ValueRef::Blob(bytes) => hex_bytes(bytes),
+                    .unwrap_or_else(|_| hex(bytes)),
+                ValueRef::Blob(bytes) => hex(bytes),
             })
         })
-        .collect()
+        .collect();
+    Cells { values, binary }
 }
 
 pub(super) async fn children(
@@ -461,8 +467,10 @@ pub(super) async fn browse(
         let mut rows = Vec::new();
         let mut bytes = 0;
         while let Some(row) = raw.next().map_err(query_error)? {
+            let Cells { values, binary } = cells(row, columns.len());
             let row = TableRow {
-                cells: cells(row, columns.len()),
+                cells: values,
+                binary,
                 identity: None,
             };
             charge_page(&mut bytes, &row)?;

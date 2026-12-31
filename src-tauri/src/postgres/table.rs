@@ -19,7 +19,7 @@ pub struct TableBrowseRequest {
     pub page_size: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Filter {
     pub column: String,
     pub value: Option<String>,
@@ -93,6 +93,9 @@ pub struct RowIdentity {
 #[derive(Debug, Serialize)]
 pub struct TableRow {
     pub cells: Vec<Option<String>>,
+    /// Columns whose value is binary and shown as hex.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub binary: Vec<u32>,
     pub identity: Option<RowIdentity>,
 }
 
@@ -313,6 +316,9 @@ async fn foreign_keys(
         JOIN pg_catalog.pg_attribute src ON src.attrelid = c.conrelid AND src.attnum = k.src
         JOIN pg_catalog.pg_attribute dst ON dst.attrelid = c.confrelid AND dst.attnum = k.dst
         WHERE c.contype = 'f' AND c.conrelid = $1
+          -- PostgreSQL adds one more key for each partition of the referenced table.
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint parent
+                          WHERE parent.oid = c.conparentid AND parent.conrelid = c.conrelid)
         GROUP BY c.oid, c.conname, n.nspname, t.relname ORDER BY c.conname
     "#,
             &[&table.oid],
@@ -475,7 +481,11 @@ pub async fn browse(
                 .collect(),
             row_version: row.get(columns.len()),
         });
-        rows.push(TableRow { cells, identity });
+        rows.push(TableRow {
+            cells,
+            binary: vec![],
+            identity,
+        });
     }
     Ok(TablePage {
         foreign_keys: foreign_keys(client, &meta.table).await?,

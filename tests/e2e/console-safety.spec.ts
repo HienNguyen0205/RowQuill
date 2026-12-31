@@ -58,7 +58,11 @@ test('read-only belongs to one console, keeps its editor editable and survives r
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await page.getByRole('tab', { name: /Console 1/ }).click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('rowquill.fixture.workspace'))).toContain('"readOnly":true');
+  // An earlier save may already hold the read-only tab, so wait until it is saved as the active one.
+  await expect.poll(() => page.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem('rowquill.fixture.workspace') ?? 'null') as { activeId: string; tabs: { id: string; readOnly?: boolean }[] } | null;
+    return saved?.tabs.find(tab => tab.id === saved.activeId)?.readOnly;
+  })).toBe(true);
   await page.reload();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
 });
