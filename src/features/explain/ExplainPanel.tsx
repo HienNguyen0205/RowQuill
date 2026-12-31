@@ -1,5 +1,8 @@
 import { Workflow } from 'lucide-react';
-import type { ExplainPlan, PlanNode } from '../../ipc/contracts';
+import { useEffect, useState } from 'react';
+import { errorMessage, type ExplainPlan, type NewPlan, type PlanNode, type PlanSummary, type SavedPlan } from '../../ipc/contracts';
+import * as ipc from '../../ipc/client';
+import { PlanComparison } from './PlanComparison';
 import { TableDialog } from '../table/EditDiff';
 import { useMessage } from '../../app/strings';
 
@@ -13,12 +16,74 @@ function PlanBranch({ node, depth = 0 }: { node: PlanNode; depth?: number }) {
   </details>;
 }
 
-export function ExplainPanel({ plan }: { plan: ExplainPlan }) {
+type PlanSource = Omit<NewPlan, 'plan'>;
+
+function PlanHistory({ plan, source }: { plan: ExplainPlan; source: PlanSource }) {
+  const t = useMessage();
+  const [plans, setPlans] = useState<PlanSummary[]>([]);
+  const [selected, setSelected] = useState<SavedPlan>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [lastSave, setLastSave] = useState<{ id: number; plan: ExplainPlan }>();
+  const { connectionId, engine } = source;
+
+  useEffect(() => {
+    let active = true;
+    ipc.listPlans(connectionId, engine).then(items => {
+      if (active) setPlans(items);
+    }).catch(problem => { if (active) setError(errorMessage(problem)); });
+    return () => { active = false; };
+  }, [connectionId, engine, lastSave]);
+
+  async function perform(action: () => Promise<void>) {
+    setBusy(true);
+    setError('');
+    try { await action(); }
+    catch (problem) { setError(errorMessage(problem)); }
+    finally { setBusy(false); }
+  }
+
+  async function save() {
+    const { sessionStatus: _, ...snapshot } = plan;
+    const id = await ipc.savePlan({ ...source, plan: snapshot });
+    setLastSave({ id, plan });
+  }
+
+  async function remove() {
+    if (!selected) return;
+    await ipc.deletePlan(selected.id);
+    setPlans(items => items.filter(item => item.id !== selected.id));
+    setSelected(undefined);
+  }
+
+  return <>
+    <div className="plan-tools">
+      <button className="quiet-button" disabled={busy} onClick={() => void perform(save)}>{t('Save plan')}</button>
+      <label>{t('Compare with')}
+        <select aria-label={t('Compare with')} value={selected?.id ?? ''} disabled={busy || !plans.length} onChange={event => {
+          const id = event.target.value;
+          void perform(async () => setSelected(id ? await ipc.loadPlan(Number(id)) : undefined));
+        }}>
+          <option value="">{t('Current plan only')}</option>
+          {plans.map(item => <option key={item.id} value={item.id}>
+            {new Date(item.createdAt).toLocaleString()} · {item.connectionLabel} · {Array.from(item.sql).slice(0, 80).join('')}
+          </option>)}
+        </select>
+      </label>
+      {selected && <button className="quiet-button" disabled={busy} onClick={() => void perform(remove)}>{t('Delete')}</button>}
+      {lastSave?.plan === plan && !error && plans.some(item => item.id === lastSave.id) && <span role="status">{t('Plan saved.')}</span>}
+    </div>
+    {error && <p role="alert" className="notice-error">{error}</p>}
+    {selected ? <PlanComparison plan={plan} saved={selected} sql={source.sql} /> : <PlanBranch node={plan.root} />}
+  </>;
+}
+
+export function ExplainPanel({ plan, source }: { plan: ExplainPlan; source?: PlanSource }) {
   const t = useMessage();
   return <section className="plan-panel" aria-label={t('Execution plan')} tabIndex={0}>
     <header><Workflow size={16} /><strong>{t(plan.analyzed ? 'Execution plan with actuals' : 'Estimated execution plan')}</strong>
       {plan.planningTime != null && <span>{plan.planningTime} ms planning</span>}{plan.executionTime != null && <span>{plan.executionTime} ms execution</span>}</header>
-    <PlanBranch node={plan.root} />
+    {source ? <PlanHistory key={`${source.connectionId}:${source.engine}`} plan={plan} source={source} /> : <PlanBranch node={plan.root} />}
   </section>;
 }
 

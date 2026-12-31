@@ -67,6 +67,10 @@ Use **Copy as** to copy selected cells as SQL INSERT, JSON, or a Markdown table.
 
 Use **SQL tools** for scripts and execution plans on all three engines. SQLite shows a tree without costs. **Explain analyze** requires confirmation before PostgreSQL or MySQL runs the statement. For a single-table MySQL UPDATE or DELETE, use **Explain** to see a flat plan. The command palette also finds recent SQL and saved snippets. **Keyboard shortcuts** edits the keymap, and **Toggle side-by-side SQL tab** opens a comparison pane. Activate the companion tab to edit or run its SQL.
 
+Choose **Save plan** to keep the plan and the SQL used for Explain. **Compare with** lists saved plans from the same connection and engine. The workspace holds up to 100 plans of up to 1 MiB each. Use **Delete** to remove a selected plan. Removing a connection keeps its saved plans. SQL and plan details, including filter values, are stored unencrypted. RowQuill skips statements that mention passwords.
+
+Opening an existing workspace upgrades it from version 3 to 4. Older RowQuill versions cannot open the upgraded workspace.
+
 Use **Tools** to review staged and working SQL changes in a Git repository or to follow a session's lock blockers. Both panels support F5 to refresh their snapshot.
 
 Open **Debug PL/pgSQL** from the PostgreSQL explorer. Review the SQL call and supply the arguments, then press `F9` on a source line to toggle a breakpoint, `F5` to start or continue, `F10` to step over, and `Shift+F5` to stop. The server needs `plugin_debugger` preloaded and the `pldbgapi` extension in the selected database. RowQuill rolls back the debug transaction. Sequence changes and external effects can persist. [Debugger setup and permissions](docs/superpowers/specs/rowquill-m5-debugger-spec.md)

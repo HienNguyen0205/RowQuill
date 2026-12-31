@@ -244,7 +244,7 @@ export function App() {
     if (connectionId === tab.connectionId || tab.preview || tab.table || consoles.isBusy(tab.id)) return;
     if (consoles.holdsWork(tab) && !window.confirm(t('Changing the connection closes this session. Lose uncommitted work?'))) return;
     consoles.close(tab.id);
-    changeTab(tab.id, item => ({ ...item, connectionId, result: emptyResult, resultId: undefined, resultSource: undefined, issue: undefined, plan: undefined }));
+    changeTab(tab.id, item => ({ ...item, connectionId, result: emptyResult, resultId: undefined, resultSource: undefined, issue: undefined, plan: undefined, planSource: undefined }));
   }
 
   function toggleConsoleReadOnly() {
@@ -599,7 +599,7 @@ export function App() {
       results={<ResultsPreview key={`${tab.id}:${tab.resultId ?? ''}`} result={tab.result} entrances={rowEntrances.current}
         welcome={profilesLoaded && !profiles.length ? <Welcome onPick={engine => setForm({ profile: null, engine })} /> : undefined}
         pinned={tab.pinned} onPin={pinned => changeTab(tab.id, item => ({ ...item, pinned }))}
-        runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} engine={engine} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
+        runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} planSource={tab.planSource} engine={engine} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
       dataActive={!!tab.table} dataTabs={tabs.filter(item => item.table).map(item => <div key={`${item.id}:${tableRevisions[item.connectionId] ?? 0}`} className="data-tab-panel" tabIndex={-1} hidden={item.id !== tab.id} onFocus={event => {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
       }}><TableTab object={item.table!} referenceFilters={item.referenceFilters} onFollow={openTable} onReferenceEnd={() => changeTab(item.id, current => ({ ...current, referenceFilters: undefined }))} engine={engineOf(profiles.find(value => value.id === item.connectionId))} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} locked={profiles.find(value => value.id === item.connectionId)?.gridReadOnly}

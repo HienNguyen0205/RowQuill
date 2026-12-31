@@ -186,7 +186,7 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
         return;
       }
       acknowledgements.current.delete(snapshot.id);
-      changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, closedByCancel: false, resultId: context.id, resultSource: source, issue: undefined, plan: undefined }));
+      changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, closedByCancel: false, resultId: context.id, resultSource: source, issue: undefined, plan: undefined, planSource: undefined }));
       let session = sessions.current.get(snapshot.id);
       if (!session) {
         session = await ipc.openSession(profile.id, snapshot.preview, snapshot.readOnly);
@@ -277,7 +277,8 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     void consoleTool(requested, async sessionId => {
       try {
         const plan = await ipc.explainQuery(sessionId, sql, mode, confirmed, dangerConfirmed, parameters);
-        changeTab(requested.id, item => ({ ...item, plan, status: plan.sessionStatus }));
+        const planSource = { sql, connectionId: profile.id, connectionLabel: profile.label, engine: engineOf(profile) };
+        changeTab(requested.id, item => item.connectionId === profile.id ? { ...item, plan, planSource, status: plan.sessionStatus } : item);
       } catch (error) {
         const status = await ipc.transactionStatus(sessionId).catch(() => 'unknown' as const);
         if (status === 'disconnected') sessions.current.delete(requested.id);

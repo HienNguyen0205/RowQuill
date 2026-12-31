@@ -1,6 +1,6 @@
 import type { ResultSnapshot } from '../features/results/compareResults';
 import type { ResultState } from '../features/results/results';
-import type { ExplainPlan, SessionStatus, WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/contracts';
+import type { ExplainPlan, NewPlan, SessionStatus, WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/contracts';
 
 export interface ConsoleTab extends WorkspaceDraft {
   result: ResultState;
@@ -12,6 +12,7 @@ export interface ConsoleTab extends WorkspaceDraft {
   restored?: boolean;
   status?: SessionStatus;
   plan?: ExplainPlan;
+  planSource?: Omit<NewPlan, 'plan'>;
   runningTool?: boolean;
   closedByCancel?: boolean;
 }

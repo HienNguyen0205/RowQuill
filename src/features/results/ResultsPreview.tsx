@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ResultSnapshot } from './compareResults';
 import { ResultComparisonView } from './ResultComparisonView';
 import './comparison.css';
-import { errorMessage, type Engine, type ExplainPlan } from '../../ipc/contracts';
+import { errorMessage, type Engine, type ExplainPlan, type NewPlan } from '../../ipc/contracts';
 import { useMessage } from '../../app/strings';
 import { ExplainPanel } from '../explain/ExplainPanel';
 import type { ResultState } from './results';
@@ -11,7 +11,7 @@ import type { ResultState } from './results';
 import { ResultGrid } from './ResultGrid';
 import type { Density } from './gridModel';
 
-export function ResultsPreview({ result, source, pinned, onPin, runId, plan, runShortcut, entrances, welcome, engine, density = 'normal', onDensity = () => {} }: { result: ResultState; pinned?: ResultSnapshot; onPin?: (snapshot?: ResultSnapshot) => void; source?: string; runId?: string; plan?: ExplainPlan; runShortcut?: string; entrances?: Map<string, number>; welcome?: ReactNode; engine?: Engine; density?: Density; onDensity?: (density: Density) => void }) {
+export function ResultsPreview({ result, source, pinned, onPin, runId, plan, planSource, runShortcut, entrances, welcome, engine, density = 'normal', onDensity = () => {} }: { result: ResultState; pinned?: ResultSnapshot; onPin?: (snapshot?: ResultSnapshot) => void; source?: string; runId?: string; plan?: ExplainPlan; planSource?: Omit<NewPlan, 'plan'>; runShortcut?: string; entrances?: Map<string, number>; welcome?: ReactNode; engine?: Engine; density?: Density; onDensity?: (density: Density) => void }) {
   const t = useMessage();
   const [view, setView] = useState<'rows' | 'messages' | 'plan' | 'pinned' | 'compare'>(plan ? 'plan' : 'rows');
   const [index, setIndex] = useState(0);
@@ -62,7 +62,7 @@ export function ResultsPreview({ result, source, pinned, onPin, runId, plan, run
     {result.sessionClosed && <div className="result-warning"><CircleAlert size={15} /> {t('Session closed. The next run will open a new session.')}</div>}
     {view === 'pinned' && pinned ? <ResultGrid key="pinned" columns={pinned.columns} rows={pinned.rows} binary={pinned.binary} running={false} truncated={pinned.truncated} density={density} onDensity={onDensity} insertDefaults={{ engine }} />
       : view === 'compare' && pinned ? <ResultComparisonView key={pinned.pinnedAt} before={pinned} after={snapshot} />
-      : view === 'plan' && plan ? <ExplainPanel plan={plan} /> : view === 'messages' ? <div className="messages-view" tabIndex={0}>
+      : view === 'plan' && plan ? <ExplainPanel plan={plan} source={planSource} /> : view === 'messages' ? <div className="messages-view" tabIndex={0}>
       {result.error && <p className="notice-error">{errorMessage(result.error)}</p>}
       {result.messages.map((message, index) => <p key={index}>{message}</p>)}
       {!messagesAvailable && <p>{t('No database messages.')}</p>}

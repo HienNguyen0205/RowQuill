@@ -1,6 +1,60 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import * as ipc from '../../ipc/client';
 import { expect, test, vi } from 'vitest';
 import { ExplainConfirmation, ExplainPanel } from './ExplainPanel';
+
+const source = { connectionId: 'alpha', connectionLabel: 'First', engine: 'mysql' as const, sql: 'SELECT 1' };
+const plan = { analyzed: false, sessionStatus: 'idle' as const, root: { nodeType: 'Scan', totalCost: 7, children: [] } };
+const summary = { id: 1, connectionLabel: 'First', sql: 'SELECT 2', createdAt: 100 };
+const saved = { ...summary, plan: { analyzed: true, root: { nodeType: 'Index', actualRows: 3, children: [] } } };
+
+test('saves captured SQL without session status and keeps the plan visible on a limit error', async () => {
+  vi.spyOn(ipc, 'listPlans').mockResolvedValue([]);
+  const save = vi.spyOn(ipc, 'savePlan').mockRejectedValue({ code: 'plan_limit', message: 'Delete a saved plan first.' });
+  render(<ExplainPanel plan={plan} source={source} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Save plan' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Delete a saved plan first.');
+  expect(save).toHaveBeenCalledWith({ ...source, plan: { analyzed: false, root: plan.root } });
+  expect(screen.getByText('Scan')).toBeTruthy();
+});
+
+test('compares metrics, SQL and nodes then deletes the selection', async () => {
+  vi.spyOn(ipc, 'listPlans').mockResolvedValue([summary]);
+  vi.spyOn(ipc, 'loadPlan').mockResolvedValue(saved);
+  const remove = vi.spyOn(ipc, 'deletePlan').mockResolvedValue(undefined);
+  render(<ExplainPanel plan={plan} source={source} />);
+  await screen.findByRole('option', { name: /First.*SELECT 2/ });
+  fireEvent.change(screen.getByLabelText('Compare with'), { target: { value: '1' } });
+  expect(await screen.findByText('One plan is estimated and the other is measured.')).toBeTruthy();
+  expect(screen.getByText('Total cost')).toBeTruthy();
+  expect(screen.getByText('SELECT 1')).toBeTruthy();
+  expect(screen.getByText('SELECT 2')).toBeTruthy();
+  expect(screen.getByText('Index')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+  await waitFor(() => expect(screen.queryByRole('option', { name: /SELECT 2/ })).toBeNull());
+  expect(remove).toHaveBeenCalledWith(1);
+  expect(screen.getByText('Scan')).toBeTruthy();
+});
+
+test('keeps totals when there are too many nodes', async () => {
+  vi.spyOn(ipc, 'listPlans').mockResolvedValue([summary]);
+  vi.spyOn(ipc, 'loadPlan').mockResolvedValue({ ...saved, plan: { ...saved.plan, root: { ...saved.plan.root, children: Array(1000).fill(plan.root) } } });
+  render(<ExplainPanel plan={plan} source={source} />);
+  await screen.findByRole('option', { name: /SELECT 2/ });
+  fireEvent.change(screen.getByLabelText('Compare with'), { target: { value: '1' } });
+  expect(await screen.findByText('These plans are too large to compare node by node.')).toBeTruthy();
+  expect(screen.getByText('Total cost')).toBeTruthy();
+});
+
+test('ignores stale saved plans after changing the connection', async () => {
+  let finish!: (plans: typeof summary[]) => void;
+  vi.spyOn(ipc, 'listPlans').mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValue([]);
+  const view = render(<ExplainPanel plan={plan} source={source} />);
+  view.rerender(<ExplainPanel plan={plan} source={{ ...source, connectionId: 'beta' }} />);
+  await act(async () => finish([summary]));
+  expect(ipc.listPlans).toHaveBeenLastCalledWith('beta', 'mysql');
+  expect(screen.queryByRole('option', { name: /SELECT 2/ })).toBeNull();
+});
 
 test('EXPLAIN ANALYZE requires an explicit choice before executing SQL', () => {
   const approve = vi.fn();
