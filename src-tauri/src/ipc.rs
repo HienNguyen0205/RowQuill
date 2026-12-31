@@ -7,7 +7,10 @@ use crate::postgres::{
 use crate::sql_assist::{self, CompletionItem, CompletionRequest};
 use crate::sql_parameters::{self, ParameterValues};
 use crate::sql_span::{self, StatementSpan, TextSelection};
-use crate::workspace::{HistoryPage, ProductivitySettings, Workspace, WorkspaceSnapshot};
+use crate::workspace::{
+    HistoryPage, NewPlan, PlanSummary, ProductivitySettings, SavedPlan, Workspace,
+    WorkspaceSnapshot,
+};
 use crate::{
     driver,
     error::AppError,
@@ -884,6 +887,30 @@ pub(crate) fn save_productivity_settings(
     settings: ProductivitySettings,
 ) -> Result<(), AppError> {
     workspace.save_productivity(&settings)
+}
+
+#[tauri::command]
+pub(crate) fn save_plan(workspace: State<'_, Workspace>, plan: NewPlan) -> Result<i64, AppError> {
+    workspace.save_plan(&plan)
+}
+
+#[tauri::command]
+pub(crate) fn list_plans(
+    workspace: State<'_, Workspace>,
+    connection_id: String,
+    engine: Engine,
+) -> Result<Vec<PlanSummary>, AppError> {
+    workspace.plans(&connection_id, engine)
+}
+
+#[tauri::command]
+pub(crate) fn load_plan(workspace: State<'_, Workspace>, id: i64) -> Result<SavedPlan, AppError> {
+    workspace.plan(id)
+}
+
+#[tauri::command]
+pub(crate) fn delete_plan(workspace: State<'_, Workspace>, id: i64) -> Result<(), AppError> {
+    workspace.delete_plan(id)
 }
 
 #[tauri::command]

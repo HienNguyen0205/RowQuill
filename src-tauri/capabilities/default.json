@@ -24,6 +24,7 @@
     "allow-stop-plpgsql-debugger", "allow-close-plpgsql-debugger",
     "allow-compare-table-data", "allow-preview-table-import", "allow-discard-table-import", "allow-apply-table-import", "allow-export-table-csv", "allow-cancel-table-export",
     "allow-productivity-settings", "allow-save-productivity-settings",
+    "allow-save-plan", "allow-list-plans", "allow-load-plan", "allow-delete-plan",
     "allow-list-history", "allow-clear-history", "core:window:allow-destroy"
   ]
 }

@@ -162,6 +162,9 @@ export interface PlanNode {
   planRows?: number | null; actualRows?: number | null; actualTotalTime?: number | null; actualLoops?: number | null; children: PlanNode[];
 }
 export interface ExplainPlan { root: PlanNode; analyzed: boolean; planningTime?: number | null; executionTime?: number | null; sessionStatus: SessionStatus }
+export interface NewPlan { connectionId: string; connectionLabel: string; engine: Engine; sql: string; plan: Omit<ExplainPlan, 'sessionStatus'> }
+export interface PlanSummary { id: number; connectionLabel: string; sql: string; createdAt: number }
+export interface SavedPlan extends PlanSummary { plan: Omit<ExplainPlan, 'sessionStatus'> }
 export type Row = (string | null)[];
 export interface ExportSpec { runId: RunId; resultIndex: number; rowIds: number[]; columnIds: number[]; neutralizeFormulas: boolean; nullMarker: string }
 export interface ExportReport { rows: number }

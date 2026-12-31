@@ -217,10 +217,10 @@ try {
 
   const verified = new DatabaseSync(join(root, 'workspace.sqlite'), { readOnly: true });
   try {
-    assert.equal(verified.prepare('PRAGMA user_version').get().user_version, 3);
+    assert.equal(verified.prepare('PRAGMA user_version').get().user_version, 4);
     assert.equal(verified.prepare('SELECT count(*) AS count FROM query_history').get().count, 1);
   } finally { verified.close(); }
-  passed('A5: migrated SQLite schema is version 3 and opt-out kept history at one row');
+  passed('A5: migrated SQLite schema is version 4 and opt-out kept history at one row');
 
   await page.getByRole('combobox', { name: 'Ngôn ngữ giao diện' }).selectOption('en-US');
   await page.keyboard.press('Control+t');

@@ -7,6 +7,7 @@ import type { DataDiff, ImportMapping, ImportPreview, ImportReport, SchemaDiff, 
 import type { JoinPreview, JoinRequest, JoinResult } from './contracts';
 import type { EntraPrompt, EntraResult } from './contracts';
 import type { DebuggerAction, DebuggerEvent, DebuggerRoutine } from './contracts';
+import type { NewPlan, PlanSummary, SavedPlan } from './contracts';
 
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
@@ -89,6 +90,10 @@ export const restoreWorkspace = () => invoke<WorkspaceSnapshot | null>('restore_
 export const productivitySettings = () => invoke<ProductivitySettings>('productivity_settings');
 export const saveProductivitySettings = (settings: ProductivitySettings) => invoke<void>('save_productivity_settings', { settings });
 export const saveWorkspace = (snapshot: WorkspaceSnapshot) => invoke<void>('save_workspace', { snapshot });
+export const savePlan = (plan: NewPlan) => invoke<number>('save_plan', { plan });
+export const listPlans = (connectionId: string, engine: Engine) => invoke<PlanSummary[]>('list_plans', { connectionId, engine });
+export const loadPlan = (id: number) => invoke<SavedPlan>('load_plan', { id });
+export const deletePlan = (id: number) => invoke<void>('delete_plan', { id });
 export const onWindowClose = (handler: (event: { preventDefault(): void }) => Promise<void>) => getCurrentWindow().onCloseRequested(handler);
 export const listHistory = (connectionId?: string, cursor?: number, query = '') => invoke<HistoryPage>('list_history', { connectionId, cursor, query });
 export const clearHistory = (connectionId?: string) => invoke<void>('clear_history', { connectionId });

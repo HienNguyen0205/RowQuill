@@ -184,6 +184,10 @@ pub fn run() {
             ipc::restore_workspace,
             ipc::productivity_settings,
             ipc::save_productivity_settings,
+            ipc::save_plan,
+            ipc::list_plans,
+            ipc::load_plan,
+            ipc::delete_plan,
             ipc::list_history,
             ipc::clear_history,
         ])
