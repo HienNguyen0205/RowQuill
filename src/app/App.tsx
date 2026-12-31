@@ -598,6 +598,7 @@ export function App() {
         } : undefined} /></Suspense>}
       results={<ResultsPreview key={`${tab.id}:${tab.resultId ?? ''}`} result={tab.result} entrances={rowEntrances.current}
         welcome={profilesLoaded && !profiles.length ? <Welcome onPick={engine => setForm({ profile: null, engine })} /> : undefined}
+        pinned={tab.pinned} onPin={pinned => changeTab(tab.id, item => ({ ...item, pinned }))}
         runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} engine={engine} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
       dataActive={!!tab.table} dataTabs={tabs.filter(item => item.table).map(item => <div key={`${item.id}:${tableRevisions[item.connectionId] ?? 0}`} className="data-tab-panel" tabIndex={-1} hidden={item.id !== tab.id} onFocus={event => {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();

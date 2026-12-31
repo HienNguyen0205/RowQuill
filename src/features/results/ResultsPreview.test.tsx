@@ -5,10 +5,46 @@ import type { QueryEvent } from '../../ipc/contracts';
 import { ResultsPreview } from './ResultsPreview';
 import { emptyResult, updateResult } from './results';
 
+it('pins the selected result only when loaded and warns about partial or ambiguous comparisons', () => {
+  const onPin = vi.fn();
+  const selected = { columns: ['id', 'city'], rows: [['1', 'x'], ['2', 'x']] };
+  const result = { ...emptyResult, status: 'succeeded' as const, sets: { 0: emptyResult, 1: selected } };
+  const view = render(<ResultsPreview result={result} onPin={onPin} />);
+  const pin = () => screen.getByRole('button', { name: 'Pin result' }) as HTMLButtonElement;
+  expect(pin().disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('Statement result'), { target: { value: '1' } });
+  view.rerender(<ResultsPreview result={{ ...result, status: 'running' }} onPin={onPin} />);
+  expect(pin().disabled).toBe(true);
+  view.rerender(<ResultsPreview result={result} onPin={onPin} />);
+  fireEvent.click(pin());
+  expect(onPin).toHaveBeenCalledWith(expect.objectContaining(selected));
+  const pinned = { ...selected, truncated: true, pinnedAt: 1000 };
+  view.rerender(<ResultsPreview result={result} pinned={pinned} onPin={onPin} />);
+  expect(screen.getByRole('button', { name: /Pinned/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+  expect(screen.getByText('Only the loaded rows are compared.')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Match rows by'), { target: { value: '1' } });
+  expect(screen.getByText('This column repeats. Choose another column or compare whole rows.')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Match rows by'), { target: { value: '' } });
+  expect(screen.getByText('2 Equal')).toBeTruthy();
+  view.rerender(<ResultsPreview result={result} onPin={onPin} />);
+  expect(screen.getByRole('button', { name: 'Results' }).getAttribute('aria-pressed')).toBe('true');
+});
+
 it('shows the script outcome when a later query is cancelled after a write', () => {
   render(<ResultsPreview result={{ ...emptyResult, status: 'cancelled', sets: { 0: { ...emptyResult, affectedRows: '1' } } }} />);
   expect(screen.getByText('Query cancelled')).toBeTruthy();
   expect(screen.queryByText('Statement completed')).toBeNull();
+});
+
+it('keeps the pinned source and warns on a partial result after cancellation', () => {
+  const rows = { columns: ['id'], rows: [['1']] };
+  render(<ResultsPreview result={{ ...emptyResult, ...rows, status: 'cancelled' }} source="Current server"
+    pinned={{ ...rows, source: 'Original server', pinnedAt: 1, truncated: false }} />);
+  fireEvent.click(screen.getByRole('button', { name: /Pinned/ }));
+  expect(screen.getByText('Original server')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+  expect(screen.getByText('Only the loaded rows are compared.')).toBeTruthy();
 });
 
 it('labels script results by result set', () => {

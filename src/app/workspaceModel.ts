@@ -1,8 +1,10 @@
+import type { ResultSnapshot } from '../features/results/compareResults';
 import type { ResultState } from '../features/results/results';
 import type { ExplainPlan, SessionStatus, WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/contracts';
 
 export interface ConsoleTab extends WorkspaceDraft {
   result: ResultState;
+  pinned?: ResultSnapshot;
   resultId?: string;
   resultSource?: string;
   issue?: { offset: number; message: string };

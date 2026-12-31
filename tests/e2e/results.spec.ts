@@ -1,6 +1,27 @@
 import { expect, test } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
+test('pins a result across runs, compares the loaded rows and unpins', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  const run = page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ });
+  await run.click();
+  await page.getByRole('button', { name: 'Pin result' }).click();
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('SELECT * FROM changed_orders');
+  await run.click();
+  await expect(page.getByRole('gridcell', { name: 'New city' })).toBeVisible();
+  await page.getByRole('button', { name: 'Compare', exact: true }).click();
+  for (const label of ['1 Added', '1 Removed', '1 Changed']) await expect(page.getByText(label, { exact: true })).toBeVisible();
+  const pinned = page.getByRole('button', { name: /^Pinned/ });
+  await pinned.click();
+  await expect(page.getByRole('button', { name: 'Export results' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Unpin result' }).click();
+  await expect(pinned).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Compare', exact: true })).toHaveCount(0);
+});
+
 test('copies the selection and exports visible results in the chosen format', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => {

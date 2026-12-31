@@ -1,0 +1,7 @@
+.results-bar { overflow-x: auto; flex-shrink: 0; }
+.result-switch { white-space: nowrap; }
+.result-comparison { overflow: auto; padding: 12px; }
+.comparison-options { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.comparison-options span { color: var(--muted); }
+.result-comparison .schema-changes { max-height: none; }
+.result-comparison .diff-state { white-space: nowrap; }

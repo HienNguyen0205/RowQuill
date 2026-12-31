@@ -5,6 +5,7 @@ export interface ResultSnapshot {
   rows: Row[];
   binary?: BinaryCell[];
   truncated: boolean;
+  shortenedBinary?: boolean;
   source?: string;
   pinnedAt: number;
 }
