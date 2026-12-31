@@ -48,6 +48,14 @@ enum SessionDriver {
 }
 
 impl SessionDriver {
+    fn engine(&self) -> Engine {
+        match self {
+            Self::Postgres { .. } => Engine::Postgres,
+            Self::Mysql(_) => Engine::Mysql,
+            Self::Sqlite(_) => Engine::Sqlite,
+        }
+    }
+
     async fn status(&self) -> SessionStatus {
         match self {
             Self::Postgres {
@@ -327,7 +335,7 @@ impl Sessions {
                 false,
             ));
         }
-        let (driver, ranges, run, read_only) = {
+        let (driver, engine, ranges, run, read_only) = {
             let mut registry = self.registry();
             if registry.runs.contains_key(&run_id) {
                 return Err(AppError::new(
@@ -348,23 +356,21 @@ impl Sessions {
                     true,
                 ));
             }
-            let ranges = match (&session.driver, mode) {
-                (SessionDriver::Postgres { .. }, QueryMode::Statement) => {
-                    sql_span::validate_single_query(&sql)?;
+            let engine = session.driver.engine();
+            let ranges = match mode {
+                QueryMode::Script => sql_span::script_ranges(&sql, engine)?,
+                QueryMode::Statement => {
+                    if engine == Engine::Postgres {
+                        sql_span::validate_single_query(&sql)?;
+                    } else if sql.trim().is_empty() {
+                        return Err(AppError::new(
+                            "no_statement",
+                            "Place the cursor in a SQL statement or select one.",
+                            false,
+                        ));
+                    }
                     std::iter::once(0..sql.len()).collect()
                 }
-                (SessionDriver::Postgres { .. }, QueryMode::Script) => {
-                    sql_span::script_ranges(&sql)?
-                }
-                (_, QueryMode::Statement) if !sql.trim().is_empty() => Vec::new(),
-                (_, QueryMode::Statement) => {
-                    return Err(AppError::new(
-                        "no_statement",
-                        "Place the cursor in a SQL statement or select one.",
-                        false,
-                    ));
-                }
-                (_, QueryMode::Script) => return Err(driver::unsupported()),
             };
             session.active = Some(run_id.clone());
             let driver = session.driver.clone();
@@ -376,17 +382,12 @@ impl Sessions {
                 send,
             ));
             registry.runs.insert(run_id.clone(), run.clone());
-            (driver, ranges, run, read_only)
+            (driver, engine, ranges, run, read_only)
         };
         let session_id = session_id.to_owned();
         let sessions = self.clone();
         tokio::spawn(async move {
             let (mut finished, close) = query::contained(&run, async {
-                let engine = match &driver {
-                    SessionDriver::Postgres { .. } => Engine::Postgres,
-                    SessionDriver::Mysql(_) => Engine::Mysql,
-                    SessionDriver::Sqlite(_) => Engine::Sqlite,
-                };
                 if read_only && let Err(error) = console_safety::require_read_only(engine, &sql) {
                     let finished = query::finished(
                         &run,
@@ -403,9 +404,11 @@ impl Sessions {
                         query::execute(connection, &run, &sql, &ranges, read_only).await
                     }
                     SessionDriver::Mysql(connection) => {
-                        connection.execute(&run, &sql, read_only).await
+                        connection.execute(&run, &sql, &ranges, read_only).await
                     }
-                    SessionDriver::Sqlite(connection) => connection.execute(run.clone(), sql).await,
+                    SessionDriver::Sqlite(connection) => {
+                        connection.execute(run.clone(), sql, ranges).await
+                    }
                 }
             })
             .await;

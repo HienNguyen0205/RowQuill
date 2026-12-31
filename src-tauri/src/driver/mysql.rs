@@ -9,7 +9,7 @@ use crate::{
     },
     profiles::{ConnectionProfile, TlsOptions},
     query::{self, Progress, ResultBatch, Run, RunStatus, SessionStatus, Stop},
-    sql_span::starts_commit,
+    sql_span::{starts_commit, utf16_offset},
 };
 use mysql_async::{
     Conn, DriverError, Error, Opts, OptsBuilder, Params, QueryResult, Row, SslOpts, Value,
@@ -17,7 +17,11 @@ use mysql_async::{
     prelude::{Protocol, Queryable},
 };
 use rustls::{RootCertStore, pki_types::CertificateDer};
-use std::time::{Duration, Instant};
+use std::{
+    ops::Range,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 use tokio::{
     sync::Mutex,
     time::{sleep, timeout},
@@ -278,25 +282,34 @@ impl Session {
         &self,
         run: &Run,
         sql: &str,
+        ranges: &[Range<usize>],
         read_only: bool,
     ) -> (query::QueryEvent, bool) {
         let started = Instant::now();
-        let committing = starts_mysql_commit(sql);
+        let committing = AtomicBool::new(false);
         let mut progress = Progress::default();
         let mut conn = self.conn.lock().await;
+        let problem_at = |error: &Error, index: usize| {
+            let mut problem = query_error(error);
+            if ranges.len() > 1 {
+                problem.sql_position = Some(utf16_offset(&sql[..ranges[index].start]));
+            }
+            Some(problem)
+        };
         let (status, problem, closed) = if run.stop_reason() == Stop::None {
             let stream = async {
                 if read_only
                     && let Err(error) = conn.query_drop("START TRANSACTION READ ONLY").await
                 {
-                    return (Err(error), true);
+                    return (Err((error, 0)), true);
                 }
-                let (result, closed) = receive(&mut conn, run, sql, &mut progress).await;
+                let (result, closed) =
+                    receive_script(&mut conn, run, sql, ranges, &mut progress, &committing).await;
                 if read_only
                     && !closed
                     && let Err(error) = conn.query_drop("ROLLBACK").await
                 {
-                    return (result.and(Err(error)), true);
+                    return (result.and(Err((error, ranges.len() - 1))), true);
                 }
                 (result, closed)
             };
@@ -308,50 +321,44 @@ impl Session {
                 _ = sleep(run.timeout) => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
             };
             match result {
-                Ok((Ok(()), closed)) => (RunStatus::Succeeded, None, closed),
-                Ok((Err(error), _)) if fatal_query_error(&error) && committing => unknown_commit(),
-                Ok((Err(error), closed)) => (
+                Ok((Ok(true), closed)) => (RunStatus::Succeeded, None, closed),
+                Ok((Ok(false), closed)) => stopped(run, closed),
+                Ok((Err((error, _)), _))
+                    if fatal_query_error(&error) && committing.load(Ordering::Relaxed) =>
+                {
+                    unknown_commit()
+                }
+                Ok((Err((error, index)), closed)) => (
                     if fatal_query_error(&error) {
                         RunStatus::Disconnected
                     } else {
                         RunStatus::Failed
                     },
-                    Some(query_error(&error)),
+                    problem_at(&error, index),
                     closed,
                 ),
-                Err(reason) => {
+                Err(_) => {
                     // Keep the target reserved until the separate KILL command and the original query settle.
                     let (_, drained) = tokio::join!(
                         timeout(query::CANCEL_TIMEOUT, self.cancel()),
                         timeout(query::CANCEL_TIMEOUT, &mut stream)
                     );
-                    if committing && !matches!(&drained, Ok((Ok(()) | Err(Error::Server(_)), _))) {
+                    if committing.load(Ordering::Relaxed)
+                        && !matches!(&drained, Ok((Ok(_) | Err((Error::Server(_), _)), _)))
+                    {
                         unknown_commit()
                     } else if run.stop_reason() == Stop::Close {
                         (RunStatus::Disconnected, None, true)
                     } else {
                         match drained {
-                            Ok((Ok(()), _)) => (RunStatus::Succeeded, None, true),
-                            Ok((Err(Error::Server(server)), _)) if server.code == 1317 => {
-                                if reason == Stop::Timeout {
-                                    (
-                                        RunStatus::Failed,
-                                        Some(AppError::new(
-                                            "mysql_timeout",
-                                            query::timeout_message(run.timeout),
-                                            false,
-                                        )),
-                                        true,
-                                    )
-                                } else {
-                                    (RunStatus::Cancelled, None, true)
-                                }
+                            Ok((Ok(true), _)) => (RunStatus::Succeeded, None, true),
+                            Ok((Ok(false), _)) => stopped(run, true),
+                            Ok((Err((Error::Server(server), _)), _)) if server.code == 1317 => {
+                                stopped(run, true)
                             }
-                            Ok((Err(Error::Server(server)), _)) => (
-                                RunStatus::Failed,
-                                Some(query_error(&Error::Server(server))),
-                                true,
-                            ),
+                            Ok((Err((error @ Error::Server(_), index)), _)) => {
+                                (RunStatus::Failed, problem_at(&error, index), true)
+                            }
                             _ => (
                                 RunStatus::Disconnected,
                                 Some(AppError::new(
@@ -366,21 +373,28 @@ impl Session {
                 }
             }
         } else {
-            let closed = run.stop_reason() == Stop::Close;
-            (
-                if closed {
-                    RunStatus::Disconnected
-                } else {
-                    RunStatus::Cancelled
-                },
-                None,
-                closed,
-            )
+            stopped(run, false)
         };
         (
             query::finished(run, status, started, &progress, problem, closed),
             closed,
         )
+    }
+}
+
+fn stopped(run: &Run, closed: bool) -> (RunStatus, Option<AppError>, bool) {
+    match run.stop_reason() {
+        Stop::Close => (RunStatus::Disconnected, None, true),
+        Stop::Timeout => (
+            RunStatus::Failed,
+            Some(AppError::new(
+                "mysql_timeout",
+                query::timeout_message(run.timeout),
+                false,
+            )),
+            closed,
+        ),
+        _ => (RunStatus::Cancelled, None, closed),
     }
 }
 
@@ -424,23 +438,68 @@ fn unknown_commit() -> (RunStatus, Option<AppError>, bool) {
     )
 }
 
+async fn receive_script(
+    conn: &mut Conn,
+    run: &Run,
+    sql: &str,
+    ranges: &[Range<usize>],
+    progress: &mut Progress,
+    committing: &AtomicBool,
+) -> (Result<bool, (Error, usize)>, bool) {
+    let mut index = 0;
+    for (ordinal, range) in ranges.iter().enumerate() {
+        if run.stop_reason() != Stop::None {
+            return (Ok(false), false);
+        }
+        let statement = &sql[range.clone()];
+        let (result, closed) =
+            receive(conn, run, statement, progress, &mut index, committing).await;
+        match result {
+            Err(error) => return (Err((error, ordinal)), closed),
+            Ok(false) => return (Ok(false), closed),
+            Ok(true) => (),
+        }
+        committing.store(false, Ordering::Relaxed);
+        if closed {
+            // The server acknowledged this statement but closing its prepared handle failed.
+            return if ordinal + 1 == ranges.len() {
+                (Ok(true), true)
+            } else {
+                (
+                    Err((DriverError::ConnectionClosed.into(), ordinal + 1)),
+                    true,
+                )
+            };
+        }
+    }
+    (Ok(true), false)
+}
+
 async fn receive(
     conn: &mut Conn,
     run: &Run,
     sql: &str,
     progress: &mut Progress,
-) -> (Result<(), Error>, bool) {
+    index: &mut u32,
+    committing: &AtomicBool,
+) -> (Result<bool, Error>, bool) {
     // COM_STMT_PREPARE lets the server enforce a single SQL statement regardless of sql_mode.
-    let statement = match conn.prep(sql).await {
+    let prepared = conn.prep(sql).await;
+    // Cancellation can arrive during PREPARE, before there is an executing query to kill.
+    if run.stop_reason() != Stop::None {
+        return (Ok(false), true);
+    }
+    let statement = match prepared {
         Ok(statement) => statement,
         Err(Error::Server(error)) if error.code == 1295 => {
             // COM_STMT_PREPARE already parsed the whole input as a single statement.
+            committing.store(starts_mysql_commit(sql), Ordering::Relaxed);
             let result = match conn.query_iter(sql).await {
-                Ok(rows) => receive_rows(rows, run, progress).await,
+                Ok(rows) => receive_rows(rows, run, progress, index).await,
                 Err(error) => Err(error),
             };
             let closed = result.as_ref().err().is_some_and(Error::is_fatal);
-            return (result, closed);
+            return (result.map(|_| true), closed);
         }
         Err(error) => {
             let closed = fatal_query_error(&error);
@@ -467,22 +526,23 @@ async fn receive(
             Err(error) => (Err(error), true),
         };
     }
+    committing.store(starts_mysql_commit(sql), Ordering::Relaxed);
     let result = match conn.exec_iter(&statement, ()).await {
-        Ok(rows) => receive_rows(rows, run, progress).await,
+        Ok(rows) => receive_rows(rows, run, progress, index).await,
         Err(error) => Err(error),
     };
     // Statements must be prepared using the current session's sql_mode and default database.
     let closed = result.as_ref().err().is_some_and(fatal_query_error)
         || conn.close(statement).await.is_err();
-    (result, closed)
+    (result.map(|_| true), closed)
 }
 
 async fn receive_rows<P: Protocol>(
     mut result: QueryResult<'_, '_, P>,
     run: &Run,
     progress: &mut Progress,
+    index: &mut u32,
 ) -> Result<(), Error> {
-    let mut index = 0;
     loop {
         let columns = result
             .columns_ref()
@@ -495,7 +555,7 @@ async fn receive_rows<P: Protocol>(
         } else {
             result.affected_rows()
         };
-        let mut batch = ResultBatch::new(run, progress, index);
+        let mut batch = ResultBatch::new(run, progress, *index);
         batch.start(columns);
         loop {
             match result.next().await {
@@ -513,11 +573,11 @@ async fn receive_rows<P: Protocol>(
             }
         }
         batch.complete(affected).await;
+        *index += 1;
         if result.is_empty() {
             // A later step of a CALL can fail after its last result set; the driver keeps that error for the next read.
             return result.next().await.map(|_| ());
         }
-        index += 1;
     }
 }
 

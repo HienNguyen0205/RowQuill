@@ -1634,3 +1634,293 @@ async fn mysql_text_fallback_never_runs_a_second_statement() {
     );
     query(&sessions, &session, &format!("DROP TABLE {table}")).await;
 }
+
+fn start_script(sessions: &Arc<Sessions>, session: &str, sql: &str) -> Run {
+    let id = Uuid::new_v4().to_string();
+    let (send, events) = mpsc::unbounded_channel();
+    sessions
+        .start_mode(
+            "test",
+            session,
+            id.clone(),
+            sql.to_owned(),
+            rowquill::query::QueryMode::Script,
+            Box::new(move |event| send.send(event).is_ok()),
+        )
+        .unwrap();
+    Run { id, events }
+}
+
+async fn run_script(
+    sessions: &Arc<Sessions>,
+    session: &str,
+    sql: &str,
+) -> (QueryEvent, Vec<(u32, Vec<Vec<Option<String>>>)>) {
+    let mut run = start_script(sessions, session, sql);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut sets = Vec::new();
+        while let Some(event) = run.events.recv().await {
+            match event {
+                QueryEvent::ResultStarted { result_index, .. } => {
+                    sets.push((result_index, Vec::new()));
+                }
+                QueryEvent::Rows {
+                    result_index,
+                    rows,
+                    batch_seq,
+                    ..
+                } => {
+                    let (index, cells) = sets.last_mut().unwrap();
+                    assert_eq!(*index, result_index);
+                    cells.extend(rows);
+                    sessions.ack("test", &run.id, batch_seq);
+                }
+                QueryEvent::Finished { .. } => return (event, sets),
+                _ => (),
+            }
+        }
+        panic!("missing script outcome")
+    })
+    .await
+    .unwrap()
+}
+
+async fn sqlite_script_session(read_only: bool) -> (tempfile::TempDir, Arc<Sessions>, String) {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("script.sqlite");
+    rusqlite::Connection::open(&file).unwrap();
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "SQLite", "database": "script.sqlite",
+        "sqlitePath": file, "environment": "local", "saveHistory": false
+    }))
+    .unwrap();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open_with_mode("test", &profile, None, read_only)
+        .await
+        .unwrap();
+    (directory, sessions, session)
+}
+
+#[tokio::test]
+async fn sqlite_script_keeps_each_result_and_stops_at_the_first_error() {
+    let (_dir, sessions, session) = sqlite_script_session(false).await;
+    let prefix =
+        "CREATE TABLE t(v INTEGER); INSERT INTO t VALUES (1),(2); SELECT v FROM t; /* 🪶 */ ";
+    let sql = format!("{prefix}SELECT nope; DELETE FROM t;");
+    let (finished, sets) = run_script(&sessions, &session, &sql).await;
+    assert!(
+        matches!(&finished, QueryEvent::Finished {
+            status: RunStatus::Failed, error: Some(error), session_closed: false, ..
+        } if error.sql_position == Some(prefix.encode_utf16().count() as u32)),
+        "{finished:?}"
+    );
+    assert_eq!(
+        sets,
+        [
+            (0, vec![]),
+            (1, vec![]),
+            (2, vec![vec![Some("1".into())], vec![Some("2".into())]]),
+        ]
+    );
+    assert_eq!(
+        query(&sessions, &session, "SELECT count(*) FROM t").await,
+        [[Some("2".into())]]
+    );
+}
+
+#[tokio::test]
+async fn sqlite_script_cancelled_between_statements_is_not_a_success() {
+    let (_dir, sessions, session) = sqlite_script_session(false).await;
+    query(&sessions, &session, "CREATE TABLE t(v INTEGER)").await;
+    let mut run = start_script(
+        &sessions,
+        &session,
+        "INSERT INTO t VALUES (1);
+         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000000000)
+         SELECT sum(i) FROM n;
+         INSERT INTO t VALUES (2);",
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match run.events.recv().await.unwrap() {
+                QueryEvent::ResultStarted {
+                    result_index: 1, ..
+                } => break,
+                event @ QueryEvent::Finished { .. } => panic!("{event:?}"),
+                _ => (),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    sessions.cancel("test", &run.id).unwrap();
+    let (finished, _) = finish(&sessions, run).await;
+    assert!(matches!(
+        finished,
+        QueryEvent::Finished {
+            status: RunStatus::Cancelled,
+            ..
+        }
+    ));
+    assert_eq!(
+        query(&sessions, &session, "SELECT v FROM t").await,
+        [[Some("1".into())]]
+    );
+}
+
+#[tokio::test]
+async fn sqlite_read_only_script_is_refused_as_a_whole() {
+    let (_dir, sessions, session) = sqlite_script_session(true).await;
+    let (finished, sets) = run_script(&sessions, &session, "SELECT 1; DELETE FROM t").await;
+    assert!(
+        matches!(&finished, QueryEvent::Finished {
+            status: RunStatus::Failed, error: Some(error), ..
+        } if error.code == "console_read_only"),
+        "{finished:?}"
+    );
+    assert!(sets.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_script_numbers_every_result_set() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let name = format!("rq_script_{}", Uuid::new_v4().simple());
+    query(
+        &sessions,
+        &session,
+        &format!("CREATE PROCEDURE {name}() BEGIN SELECT 1; SELECT 2; END"),
+    )
+    .await;
+    let sql = format!("CALL {name}(); SELECT 3;");
+    let (finished, sets) = run_script(&sessions, &session, &sql).await;
+    query(&sessions, &session, &format!("DROP PROCEDURE {name}")).await;
+    assert!(
+        matches!(
+            finished,
+            QueryEvent::Finished {
+                status: RunStatus::Succeeded,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+    let values: Vec<_> = sets
+        .iter()
+        .filter_map(|(_, rows)| rows.first()?[0].as_deref())
+        .collect();
+    assert_eq!(values, ["1", "2", "3"]);
+    let indexes: Vec<_> = sets.iter().map(|set| set.0).collect();
+    assert_eq!(indexes, (0..sets.len() as u32).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_script_stops_at_the_first_error_and_keeps_earlier_writes() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    query(&sessions, &session, "CREATE TEMPORARY TABLE t(v INT)").await;
+    let prefix = "INSERT INTO t VALUES (1); # 🪶\n";
+    let sql = format!("{prefix}INSERT INTO nope VALUES (1); INSERT INTO t VALUES (2);");
+    let (finished, _) = run_script(&sessions, &session, &sql).await;
+    assert!(
+        matches!(&finished, QueryEvent::Finished {
+            status: RunStatus::Failed, error: Some(error), session_closed: false, ..
+        } if error.sql_position == Some(prefix.encode_utf16().count() as u32)),
+        "{finished:?}"
+    );
+    assert_eq!(
+        query(&sessions, &session, "SELECT v FROM t").await,
+        [[Some("1".into())]]
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_script_cancelled_midway_is_not_a_success() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let observer = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let table = format!("rq_cancel_{}", Uuid::new_v4().simple());
+    query(&sessions, &session, &format!("CREATE TABLE {table}(v INT)")).await;
+    let id = query(&sessions, &session, "SELECT CONNECTION_ID()").await[0][0]
+        .clone()
+        .unwrap();
+    let sql = format!("SELECT SLEEP(20); INSERT INTO {table} VALUES (9);");
+    let run = start_script(&sessions, &session, &sql);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let check = format!(
+            "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = {id} AND INFO LIKE '%SLEEP(20)%'"
+        );
+        while query(&sessions, &observer, &check).await[0][0].as_deref() != Some("1") {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("observe the running MySQL query before cancelling it");
+    sessions.cancel("test", &run.id).unwrap();
+    let (finished, _) = finish(&sessions, run).await;
+    let rows = query(&sessions, &observer, &format!("SELECT v FROM {table}")).await;
+    query(&sessions, &observer, &format!("DROP TABLE {table}")).await;
+    assert!(
+        matches!(
+            finished,
+            QueryEvent::Finished {
+                status: RunStatus::Cancelled,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+    assert!(rows.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_read_only_script_runs_in_one_transaction() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open_with_mode("test", &profile, Some(&password), true)
+        .await
+        .unwrap();
+    let (finished, sets) = run_script(&sessions, &session, "SELECT 1; SELECT 2;").await;
+    assert!(
+        matches!(
+            finished,
+            QueryEvent::Finished {
+                status: RunStatus::Succeeded,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+    assert_eq!(
+        sets,
+        [
+            (0, vec![vec![Some("1".into())]]),
+            (1, vec![vec![Some("2".into())]])
+        ]
+    );
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::Idle
+    );
+}

@@ -9,13 +9,14 @@ use crate::{
     },
     profiles::ConnectionProfile,
     query::{self, Cells, Progress, ResultBatch, Run, RunStatus, SessionStatus, Stop},
-    sql_span::{sqlite_query_span, starts_commit},
+    sql_span::{sqlite_query_span, starts_commit, utf16_offset},
 };
 use rusqlite::{
     Batch, Connection, Error, ErrorCode, InterruptHandle, OpenFlags, OptionalExtension, Row,
     fallible_iterator::FallibleIterator, params, params_from_iter, types::ValueRef,
 };
 use std::{
+    ops::Range,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -29,7 +30,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-fn worker_error() -> AppError {
+pub(super) fn worker_error() -> AppError {
     AppError::new(
         "sqlite_worker",
         "The SQLite worker stopped before the operation finished.",
@@ -166,6 +167,7 @@ impl Session {
         self: &Arc<Self>,
         run: Arc<Run>,
         sql: String,
+        ranges: Vec<Range<usize>>,
     ) -> (query::QueryEvent, bool) {
         let started = Instant::now();
         let worker = self.clone();
@@ -177,11 +179,7 @@ impl Session {
             conn.progress_handler(1_000, Some(move || stop.stop_reason() != Stop::None))
                 .map_err(|_| worker_error())?;
             let mut progress = Progress::default();
-            let result = if worker_run.stop_reason() == Stop::None {
-                receive(&conn, &worker_run, &sql, &mut progress, &runtime)
-            } else {
-                Ok(Completion::Skipped)
-            };
+            let result = receive_script(&conn, &worker_run, &sql, &ranges, &mut progress, &runtime);
             worker
                 .autocommit
                 .store(conn.is_autocommit(), Ordering::Relaxed);
@@ -264,10 +262,42 @@ fn sqlite_outcome(
     }
 }
 
+fn receive_script(
+    conn: &Connection,
+    run: &Run,
+    sql: &str,
+    ranges: &[Range<usize>],
+    progress: &mut Progress,
+    runtime: &Handle,
+) -> Result<Completion, AppError> {
+    let mut completion = Completion::Skipped;
+    for (index, range) in ranges.iter().enumerate() {
+        if run.stop_reason() != Stop::None {
+            return Ok(Completion::Skipped);
+        }
+        completion = receive(
+            conn,
+            run,
+            &sql[range.clone()],
+            index as u32,
+            progress,
+            runtime,
+        )
+        .map_err(|mut error| {
+            if ranges.len() > 1 {
+                error.sql_position = Some(utf16_offset(&sql[..range.start]));
+            }
+            error
+        })?;
+    }
+    Ok(completion)
+}
+
 fn receive(
     conn: &Connection,
     run: &Run,
     sql: &str,
+    index: u32,
     progress: &mut Progress,
     runtime: &Handle,
 ) -> Result<Completion, AppError> {
@@ -281,7 +311,7 @@ fn receive(
     }
     let write = !statement.readonly() || starts_commit(sql);
     let columns: Vec<_> = statement.column_names().map(str::to_owned).collect();
-    let mut batch = ResultBatch::new(run, progress, 0);
+    let mut batch = ResultBatch::new(run, progress, index);
     let count = columns.len();
     batch.start(columns);
     if run.stop_reason() != Stop::None {
