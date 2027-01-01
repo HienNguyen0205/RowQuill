@@ -66,6 +66,67 @@ impl SessionDriver {
             Self::Sqlite(connection) => connection.status(),
         }
     }
+
+    async fn cancel(&self) {
+        match self {
+            Self::Postgres { connection, .. } => {
+                let _ = connection.cancel().await;
+            }
+            Self::Mysql(connection) => {
+                let _ = connection.cancel().await;
+            }
+            Self::Sqlite(connection) => connection.interrupt(),
+        }
+    }
+
+    /// Reads one plan. The flag says whether the session can no longer be used.
+    async fn explain(
+        &self,
+        run: &Run,
+        sql: &str,
+        mode: ExplainMode,
+        read_only: bool,
+    ) -> (Result<ExplainPlan, AppError>, bool) {
+        let (root, closed) = match self {
+            Self::Postgres { connection, .. } => {
+                let client = &connection.client;
+                let result = async {
+                    if read_only {
+                        client
+                            .batch_execute("BEGIN READ ONLY")
+                            .await
+                            .map_err(|_| console_safety::read_only_session_error())?;
+                    }
+                    let result = if run.stop_reason() == Stop::None {
+                        explain::query_plan(client, sql, mode).await
+                    } else {
+                        Err(explain::cancelled())
+                    };
+                    if read_only {
+                        client
+                            .batch_execute("ROLLBACK")
+                            .await
+                            .map_err(|_| console_safety::read_only_session_error())?;
+                    }
+                    result
+                }
+                .await;
+                let closed = client.is_closed()
+                    || matches!(&result, Err(error) if error.code == "read_only_session");
+                return (result, closed);
+            }
+            Self::Mysql(connection) => connection.explain(run, sql, mode).await,
+            Self::Sqlite(connection) => connection.explain(sql, mode).await,
+        };
+        let plan = root.map(|root| ExplainPlan {
+            root,
+            planning_time: None,
+            execution_time: None,
+            analyzed: mode == ExplainMode::Analyze,
+            session_status: SessionStatus::Unknown,
+        });
+        (plan, closed)
+    }
 }
 
 struct SessionObserver {
@@ -139,9 +200,28 @@ struct SessionCommand<'a> {
     read_only: bool,
 }
 
+impl SessionCommand<'_> {
+    /// Lets `cancel_explain` and closing the session stop this command.
+    fn stoppable(&self, owner: &str) -> Result<Arc<Run>, AppError> {
+        let run = Arc::new(Run::new(
+            self.token.clone(),
+            owner.to_owned(),
+            self.limit,
+            Box::new(|_| true),
+        ));
+        let mut registry = self.sessions.registry();
+        if !registry.sessions.contains_key(self.id) {
+            return Err(session_missing());
+        }
+        registry.runs.insert(self.token.clone(), run.clone());
+        Ok(run)
+    }
+}
+
 impl Drop for SessionCommand<'_> {
     fn drop(&mut self) {
         let mut registry = self.sessions.registry();
+        registry.runs.remove(&self.token);
         if let Some(session) = registry.sessions.get_mut(self.id)
             && session.active.as_ref() == Some(&self.token)
         {
@@ -335,7 +415,7 @@ impl Sessions {
                 false,
             ));
         }
-        let (driver, engine, ranges, run, read_only) = {
+        let (driver, engine, ranges, by_mode, run, read_only) = {
             let mut registry = self.registry();
             if registry.runs.contains_key(&run_id) {
                 return Err(AppError::new(
@@ -357,7 +437,11 @@ impl Sessions {
                 ));
             }
             let engine = session.driver.engine();
+            // Only the server knows whether MySQL reads a backslash as an escape in this session.
+            let by_mode =
+                engine == Engine::Mysql && matches!(mode, QueryMode::Script) && sql.contains('\\');
             let ranges = match mode {
+                QueryMode::Script if by_mode => vec![],
                 QueryMode::Script => sql_span::script_ranges(&sql, engine)?,
                 QueryMode::Statement => {
                     if engine == Engine::Postgres {
@@ -382,23 +466,38 @@ impl Sessions {
                 send,
             ));
             registry.runs.insert(run_id.clone(), run.clone());
-            (driver, engine, ranges, run, read_only)
+            (driver, engine, ranges, by_mode, run, read_only)
         };
         let session_id = session_id.to_owned();
         let sessions = self.clone();
         tokio::spawn(async move {
             let (mut finished, close) = query::contained(&run, async {
-                if read_only && let Err(error) = console_safety::require_read_only(engine, &sql) {
+                let refuse = |error, closed| {
                     let finished = query::finished(
                         &run,
                         query::RunStatus::Failed,
                         std::time::Instant::now(),
                         &query::Progress::default(),
                         Some(error),
-                        false,
+                        closed,
                     );
-                    return (finished, false);
+                    (finished, closed)
+                };
+                if read_only && let Err(error) = console_safety::require_read_only(engine, &sql) {
+                    return refuse(error, false);
                 }
+                let ranges = match &driver {
+                    SessionDriver::Mysql(connection) if by_mode => {
+                        let Some(escapes) = connection.backslash_escapes().await else {
+                            return refuse(session_missing(), true);
+                        };
+                        match sql_span::mysql_script_ranges(&sql, escapes) {
+                            Ok(ranges) => ranges,
+                            Err(error) => return refuse(error, false),
+                        }
+                    }
+                    _ => ranges,
+                };
                 match &driver {
                     SessionDriver::Postgres { connection, .. } => {
                         query::execute(connection, &run, &sql, &ranges, read_only).await
@@ -575,60 +674,37 @@ impl Sessions {
                 return Err(error);
             }
         }
-        let limit = command.limit;
-        let SessionDriver::Postgres {
-            connection,
-            observer,
-        } = &command.driver
-        else {
-            let (root, closed) = match &command.driver {
-                SessionDriver::Mysql(conn) => conn.explain(sql, mode, limit).await,
-                SessionDriver::Sqlite(conn) => conn.explain(sql, mode, limit).await,
-                SessionDriver::Postgres { .. } => unreachable!(),
-            };
-            command.retire = closed;
-            return Ok(ExplainPlan {
-                root: root?,
-                planning_time: None,
-                execution_time: None,
-                analyzed: mode == ExplainMode::Analyze,
-                session_status: command.driver.status().await,
-            });
-        };
         command.retire = false;
-        let explain_sql = explain::explain_sql(sql, mode)?;
-        command.retire = true;
-        let client = &connection.client;
-        let read_only = command.read_only;
-        let plan = async {
-            if read_only {
-                client
-                    .batch_execute("BEGIN READ ONLY")
-                    .await
-                    .map_err(|_| console_safety::read_only_session_error())?;
-            }
-            let result = explain::query_plan(client, &explain_sql, mode).await;
-            if read_only {
-                client
-                    .batch_execute("ROLLBACK")
-                    .await
-                    .map_err(|_| console_safety::read_only_session_error())?;
-            }
-            result
+        let driver = command.driver.clone();
+        let sql = if driver.engine() == Engine::Postgres {
+            explain::explain_sql(sql, mode)?
+        } else {
+            sql.to_owned()
         };
-        match tokio::time::timeout(limit, plan).await {
-            Ok(result) => {
-                command.retire = client.is_closed()
-                    || matches!(&result, Err(error) if error.code == "read_only_session");
+        let run = command.stoppable(owner)?;
+        command.retire = true;
+        let plan = driver.explain(&run, &sql, mode, command.read_only);
+        tokio::pin!(plan);
+        let stopped = tokio::select! {
+            biased;
+            _ = run.stopped() => explain::cancelled(),
+            (result, closed) = &mut plan => {
+                command.retire = closed;
                 let mut plan = result?;
-                plan.session_status = observer.status(connection).await;
-                Ok(plan)
+                plan.session_status = driver.status().await;
+                return Ok(plan);
             }
-            Err(_) => {
-                let _ = tokio::time::timeout(Duration::from_secs(5), connection.cancel()).await;
-                Err(explain::timed_out(limit))
+            _ = tokio::time::sleep(command.limit) => {
+                run.stop(Stop::Timeout);
+                explain::timed_out(command.limit)
             }
-        }
+        };
+        // A late cancel can reach the next statement, so the session stays retired.
+        let _ = tokio::join!(
+            tokio::time::timeout(query::CANCEL_TIMEOUT, driver.cancel()),
+            tokio::time::timeout(query::CANCEL_TIMEOUT, &mut plan)
+        );
+        Err(stopped)
     }
 
     pub fn ack(&self, owner: &str, run_id: &str, sequence: u32) {
@@ -702,6 +778,21 @@ impl Sessions {
             if run.owner != owner {
                 return Err(session_missing());
             }
+            run.stop(Stop::Cancel);
+        }
+        Ok(())
+    }
+
+    /// Stops the plan this session is reading. An explain has no run ID of its own.
+    pub fn cancel_explain(&self, owner: &str, id: &str) -> Result<(), AppError> {
+        let registry = self.registry();
+        let Some(session) = registry.sessions.get(id) else {
+            return Ok(());
+        };
+        if session.owner != owner {
+            return Err(session_missing());
+        }
+        if let Some(run) = session.active.as_ref().and_then(|id| registry.runs.get(id)) {
             run.stop(Stop::Cancel);
         }
         Ok(())

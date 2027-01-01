@@ -76,6 +76,14 @@ pub(crate) fn validate_request(
     Ok(())
 }
 
+pub(crate) fn cancelled() -> AppError {
+    AppError::new(
+        "explain_cancelled",
+        "The execution plan was cancelled. The session was closed.",
+        true,
+    )
+}
+
 pub(crate) fn timed_out(limit: std::time::Duration) -> AppError {
     AppError::new(
         "explain_timeout",

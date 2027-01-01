@@ -11,14 +11,37 @@ import type { ResultState } from './results';
 import { ResultGrid } from './ResultGrid';
 import type { Density } from './gridModel';
 
-export function ResultsPreview({ result, source, pinned, onPin, runId, plan, planSource, runShortcut, entrances, welcome, engine, density = 'normal', onDensity = () => {} }: { result: ResultState; pinned?: ResultSnapshot; onPin?: (snapshot?: ResultSnapshot) => void; source?: string; runId?: string; plan?: ExplainPlan; planSource?: Omit<NewPlan, 'plan'>; runShortcut?: string; entrances?: Map<string, number>; welcome?: ReactNode; engine?: Engine; density?: Density; onDensity?: (density: Density) => void }) {
+type View = 'rows' | 'messages' | 'plan' | 'pinned' | 'compare';
+
+export function ResultsPreview({ result, source, pinned, onPin, comparing, onComparing, runId, plan, planSource, runShortcut, entrances, welcome, engine, density = 'normal', onDensity = () => {} }: {
+  result: ResultState;
+  source?: string;
+  pinned?: ResultSnapshot;
+  onPin?: (snapshot?: ResultSnapshot) => void;
+  /** Whether the previous run of this console was being compared. Each run mounts a new preview. */
+  comparing?: boolean;
+  onComparing?: (comparing: boolean) => void;
+  runId?: string;
+  plan?: ExplainPlan;
+  planSource?: Omit<NewPlan, 'plan'>;
+  runShortcut?: string;
+  entrances?: Map<string, number>;
+  welcome?: ReactNode;
+  engine?: Engine;
+  density?: Density;
+  onDensity?: (density: Density) => void;
+}) {
   const t = useMessage();
-  const [view, setView] = useState<'rows' | 'messages' | 'plan' | 'pinned' | 'compare'>(plan ? 'plan' : 'rows');
+  const [chosen, setView] = useState<View>(plan ? 'plan' : comparing && pinned ? 'compare' : 'rows');
   const [index, setIndex] = useState(0);
   useEffect(() => { if (plan) setView('plan'); }, [plan]);
   useEffect(() => {
-    if (!pinned && (view === 'pinned' || view === 'compare')) setView('rows');
-  }, [pinned, view]);
+    if (!pinned && (chosen === 'pinned' || chosen === 'compare')) setView('rows');
+  }, [pinned, chosen]);
+  function choose(next: View) {
+    setView(next);
+    onComparing?.(next === 'compare');
+  }
   const current = result.sets?.[index] ?? result;
   const partial = !!result.truncated || ['cancelled', 'failed', 'disconnected'].includes(result.status);
   const snapshot = useMemo<ResultSnapshot>(() => ({
@@ -26,29 +49,31 @@ export function ResultsPreview({ result, source, pinned, onPin, runId, plan, pla
     truncated: partial, pinnedAt: 0,
     shortenedBinary: current.binary?.some(([row, column]) => current.rows[row]?.[column]?.includes('…')),
   }), [current.columns, current.rows, current.binary, partial, source]);
+  const working = result.status === 'running' || result.status === 'cancelling';
+  const comparable = !working && current.columns.length > 0;
+  const view = chosen === 'compare' && !comparable ? 'rows' : chosen;
   const showingPin = view === 'pinned' && pinned;
   const displayedSource = showingPin ? showingPin.source : source;
-  const working = result.status === 'running' || result.status === 'cancelling';
   const messagesAvailable = result.messages.length > 0 || !!result.error;
   return <div className="results-view">
     <div className="results-bar">
-      <div className="result-switch" role="group" aria-label="Result view">
-        <button className={view === 'rows' ? 'selected' : ''} aria-pressed={view === 'rows'} onClick={() => setView('rows')}><Grid2X2 size={14} /> {t('Results')}</button>
-        <button className={view === 'messages' ? 'selected' : ''} aria-pressed={view === 'messages'} onClick={() => setView('messages')}><MessageSquareText size={14} /> {t('Messages')}{messagesAvailable && <span className="message-dot" />}</button>
-        {plan && <button className={view === 'plan' ? 'selected' : ''} aria-pressed={view === 'plan'} onClick={() => setView('plan')}><Workflow size={14} /> {t('Plan')}</button>}
+      <div className="result-switch" role="group" aria-label={t('Result view')}>
+        <button className={view === 'rows' ? 'selected' : ''} aria-pressed={view === 'rows'} onClick={() => choose('rows')}><Grid2X2 size={14} /> {t('Results')}</button>
+        <button className={view === 'messages' ? 'selected' : ''} aria-pressed={view === 'messages'} onClick={() => choose('messages')}><MessageSquareText size={14} /> {t('Messages')}{messagesAvailable && <span className="message-dot" />}</button>
+        {plan && <button className={view === 'plan' ? 'selected' : ''} aria-pressed={view === 'plan'} onClick={() => choose('plan')}><Workflow size={14} /> {t('Plan')}</button>}
         {pinned && <>
-          <button className={view === 'pinned' ? 'selected' : ''} aria-pressed={view === 'pinned'} onClick={() => setView('pinned')}>
+          <button className={view === 'pinned' ? 'selected' : ''} aria-pressed={view === 'pinned'} onClick={() => choose('pinned')}>
             {t('Pinned')} {new Date(pinned.pinnedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </button>
-          <button className={view === 'compare' ? 'selected' : ''} aria-pressed={view === 'compare'} disabled={working || !current.columns.length} onClick={() => setView('compare')}>{t('Compare')}</button>
+          <button className={view === 'compare' ? 'selected' : ''} aria-pressed={view === 'compare'} disabled={!comparable} onClick={() => choose('compare')}>{t('Compare')}</button>
           <button onClick={() => onPin?.(undefined)}>{t('Unpin result')}</button>
         </>}
-        {onPin && view === 'rows' && <button disabled={working || !current.columns.length} onClick={() => onPin({ ...snapshot, pinnedAt: Date.now() })}>{t('Pin result')}</button>}
+        {onPin && view === 'rows' && <button disabled={!comparable} onClick={() => onPin({ ...snapshot, pinnedAt: Date.now() })}>{t('Pin result')}</button>}
         {view === 'rows' && result.sets && Object.keys(result.sets).length > 1 && <select className="result-set-picker" aria-label={t('Statement result')} value={index} onChange={event => setIndex(Number(event.target.value))}>
           {Object.keys(result.sets).map(key => <option key={key} value={key}>{t('Result {number}').replace('{number}', String(Number(key) + 1))}</option>)}
         </select>}
       </div>
-      <div className="result-meta">{working && (view !== 'rows' || current.columns.length > 0) && <span className="query-progress" role="status"><LoaderCircle size={13} className="spin" aria-hidden="true" />{t(result.status === 'cancelling' ? 'Cancelling query' : 'Running query')}</span>}{displayedSource && <span className="result-source">{displayedSource}</span>}{(showingPin ? showingPin.truncated : result.truncated) && <span title="Only the retained preview rows are shown" className="notice-warning">Truncated</span>}{!showingPin && result.elapsedMs !== undefined && <span>{result.elapsedMs.toLocaleString()} ms</span>}</div>
+      <div className="result-meta">{working && (view !== 'rows' || current.columns.length > 0) && <span className="query-progress" role="status"><LoaderCircle size={13} className="spin" aria-hidden="true" />{t(result.status === 'cancelling' ? 'Cancelling query' : 'Running query')}</span>}{displayedSource && <span className="result-source" title={displayedSource}>{displayedSource}</span>}{(showingPin ? showingPin.truncated : result.truncated) && <span title={t('Only the retained preview rows are shown')} className="notice-warning">{t('Truncated')}</span>}{!showingPin && result.elapsedMs !== undefined && <span>{result.elapsedMs.toLocaleString()} ms</span>}</div>
     </div>
     {result.error && <div role="alert" className="result-alert"><CircleAlert size={15} /><span>{errorMessage(result.error)}</span>{result.error.details && <small>{result.error.details}</small>}</div>}
     {!result.error && (result.status === 'failed' || result.status === 'disconnected') && current.columns.length > 0 &&

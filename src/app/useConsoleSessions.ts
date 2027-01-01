@@ -33,8 +33,9 @@ const riskLabels: Record<ProductionQueryRisk, string> = {
   unverified: 'SQL could not be checked for destructive statements',
 };
 
-export function useConsoleSessions({ profiles, changeTab, notify, t }: {
+export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t }: {
   profiles: ConnectionProfile[];
+  currentTab(id: string): ConsoleTab | undefined;
   changeTab(id: string, update: (tab: ConsoleTab) => ConsoleTab): void;
   notify(message: string): void;
   t(message: string): string;
@@ -42,6 +43,9 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
   const sessions = useRef(new Map<string, string>());
   const runs = useRef(new Map<string, ActiveRun>());
   const sessionTools = useRef(new Set<string>());
+  // Tabs whose session is reading a plan. That is the only console tool that can be stopped.
+  const explaining = useRef(new Set<string>());
+  const [explainPrompt, setExplainPrompt] = useState<{ tab: ConsoleTab; sql: string }>();
   const [parameterPrompt, setParameterPrompt] = useState<ParameterPrompt>();
   const pendingParameters = useRef<{ tabId: string; connectionId: string; sql: string; resolve(values: QueryParameterValues | null): void }>(undefined);
   // Keyed by tab so close(id) can drop the entry.
@@ -77,10 +81,11 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
 
   function hasSession(id: string) { return sessions.current.has(id); }
   function isQuerying(id: string) { return runs.current.has(id); }
-  // App's window-close handler keeps the first render's hook, so isToolRunning, holdsWork and stopAll may read only refs and arguments.
+  // App's window-close handler keeps the first render's hook, so isToolRunning, isExplaining, holdsWork and stopAll may read only refs and arguments.
   function isToolRunning(id: string) { return sessionTools.current.has(id); }
+  function isExplaining(id: string) { return explaining.current.has(id); }
   function isBusy(id: string) { return isQuerying(id) || isToolRunning(id); }
-  function holdsWork(tab: ConsoleTab) { return statusHoldsWork(tab.status, hasSession(tab.id), isQuerying(tab.id)); }
+  function holdsWork(tab: ConsoleTab) { return statusHoldsWork(tab.status, hasSession(tab.id), isQuerying(tab.id) || isExplaining(tab.id)); }
 
   function liveStatuses(ids: string[]): Promise<SessionStatus[]> {
     const live = ids.flatMap(id => {
@@ -101,6 +106,7 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     const run = runs.current.get(id);
     if (run) run.closed = true;
     runs.current.delete(id);
+    explaining.current.delete(id);
     if (pendingParameters.current?.tabId === id) finishParameters(null);
     acknowledgements.current.delete(id);
     forgetSession(id);
@@ -236,7 +242,7 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
       }
       await useSession(sessionId);
     } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && ['session_closed', 'explain_timeout', 'explain_connection'].includes(String(error.code))) {
+      if (error && typeof error === 'object' && 'code' in error && ['session_closed', 'explain_timeout', 'explain_cancelled', 'explain_connection'].includes(String(error.code))) {
         forgetSession(requested.id);
         changeTab(requested.id, item => ({ ...item, status: 'disconnected', closedByCancel: false }));
       }
@@ -275,15 +281,22 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     let parameters: QueryParameterValues | undefined;
     let dangerConfirmed = false;
     void consoleTool(requested, async sessionId => {
+      explaining.current.add(requested.id);
+      changeTab(requested.id, item => ({ ...item, explaining: true }));
       try {
         const plan = await ipc.explainQuery(sessionId, sql, mode, confirmed, dangerConfirmed, parameters);
         const planSource = { sql, connectionId: profile.id, connectionLabel: profile.label, engine: engineOf(profile) };
         changeTab(requested.id, item => item.connectionId === profile.id ? { ...item, plan, planSource, status: plan.sessionStatus } : item);
       } catch (error) {
+        // Closing the tab stopped this plan, so there is nobody to tell.
+        if (!isExplaining(requested.id)) return;
         const status = await ipc.transactionStatus(sessionId).catch(() => 'unknown' as const);
         if (status === 'disconnected') sessions.current.delete(requested.id);
         changeTab(requested.id, item => ({ ...item, status }));
         throw error;
+      } finally {
+        explaining.current.delete(requested.id);
+        changeTab(requested.id, item => ({ ...item, explaining: false }));
       }
     }, true, async () => {
       const values = await requestParameters(profile, requested.id, sql, () => sessionTools.current.has(requested.id));
@@ -296,7 +309,33 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
     });
   }
 
+  async function prepareExplain(requested: ConsoleTab, mode: ExplainMode) {
+    try {
+      const engine = engineOf(profiles.find(item => item.id === requested.connectionId));
+      const span = await ipc.resolveStatement(requested.text, requested.selection, engine);
+      const current = currentTab(requested.id);
+      if (!current || current.connectionId !== requested.connectionId || current.text !== requested.text || current.readOnly !== requested.readOnly) return;
+      const sql = requested.text.slice(span.startUtf16, span.endUtf16);
+      if (mode === 'analyze') setExplainPrompt({ tab: requested, sql });
+      else explain(requested, sql, mode);
+    } catch (error) { notify(errorMessage(error)); }
+  }
+
+  function finishExplainPrompt(confirmed: boolean) {
+    setExplainPrompt(undefined);
+    if (!confirmed || !explainPrompt) return;
+    const current = currentTab(explainPrompt.tab.id);
+    if (current && current.connectionId === explainPrompt.tab.connectionId && !current.readOnly && !current.preview) {
+      explain(current, explainPrompt.sql, 'analyze', true);
+    }
+  }
+
   function cancel(id: string) {
+    const session = sessions.current.get(id);
+    if (session && isExplaining(id)) {
+      void ipc.cancelExplain(session).catch(error => notify(errorMessage(error)));
+      return;
+    }
     const context = runs.current.get(id);
     if (!context || context.cancelled) return;
     context.cancelled = true;
@@ -308,11 +347,12 @@ export function useConsoleSessions({ profiles, changeTab, notify, t }: {
   async function stopAll() {
     if (pendingParameters.current && !runs.current.has(pendingParameters.current.tabId)) finishParameters(null);
     const deadline = Date.now() + 2000;
-    while (runs.current.size && Date.now() < deadline) {
+    for (const id of explaining.current) cancel(id);
+    while ((runs.current.size || explaining.current.size) && Date.now() < deadline) {
       for (const id of runs.current.keys()) cancel(id);
       await new Promise(resolve => window.setTimeout(resolve, 20));
     }
   }
 
-  return { acknowledge, hasSession, isQuerying, isToolRunning, isBusy, holdsWork, liveStatuses, run, cancel, stopAll, transaction, explain, close, forgetSession, parameterPrompt, finishParameters, forgetParameters };
+  return { acknowledge, hasSession, isQuerying, isToolRunning, isExplaining, isBusy, holdsWork, liveStatuses, run, cancel, stopAll, transaction, prepareExplain, explainPrompt, finishExplainPrompt, close, forgetSession, parameterPrompt, finishParameters, forgetParameters };
 }

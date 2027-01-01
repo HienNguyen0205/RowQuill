@@ -173,6 +173,9 @@ fn saved_plans_have_limits() {
     let mut large = sample_plan();
     large.plan["root"]["nodeType"] = "x".repeat(1024 * 1024).into();
     assert_eq!(workspace.save_plan(&large).unwrap_err().code, "plan_size");
+    let mut long = sample_plan();
+    long.sql = "x".repeat(1024 * 1024);
+    assert_eq!(workspace.save_plan(&long).unwrap_err().code, "plan_size");
     let mut sensitive = sample_plan();
     sensitive.sql = "CREATE USER u IDENTIFIED BY 'x'".into();
     assert_eq!(

@@ -471,6 +471,80 @@ async fn mysql_explain_timeout_closes_the_session() {
 
 #[tokio::test]
 #[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_explain_analyze_stops_on_cancel_and_on_close() {
+    let (sessions, watcher) = mysql_explain_session().await;
+    let (profile, password) = mysql_fixture();
+    for close in [false, true] {
+        let id = sessions
+            .open("test", &profile, Some(&password))
+            .await
+            .unwrap();
+        let marker = Uuid::new_v4().simple().to_string();
+        let sql = format!("SELECT SLEEP(30) AS rq_{marker}");
+        let running = format!(
+            "SELECT count(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE '%rq\\_{marker}%' AND ID <> CONNECTION_ID()"
+        );
+        let task = tokio::spawn({
+            let (sessions, id) = (sessions.clone(), id.clone());
+            async move {
+                sessions
+                    .explain("test", &id, &sql, ExplainMode::Analyze, true)
+                    .await
+            }
+        });
+        let count = async |expected: &str| {
+            for _ in 0..50 {
+                if query(&sessions, &watcher, &running).await == [[Some(expected.to_owned())]] {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("expected {expected} running statements (close: {close})");
+        };
+        count("1").await;
+        assert!(sessions.cancel_explain("another", &id).is_err());
+        if close {
+            sessions.close("test", &id).unwrap();
+        } else {
+            sessions.cancel_explain("test", &id).unwrap();
+        }
+        count("0").await;
+        let error = task.await.unwrap().unwrap_err();
+        assert_eq!(error.code, "explain_cancelled");
+        assert!(sessions.profile_id("test", &id).is_err());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_script_splits_by_the_session_escape_mode() {
+    let (sessions, id) = mysql_explain_session().await;
+    let values = |sets: Vec<(u32, Vec<Vec<Option<String>>>)>| {
+        sets.into_iter()
+            .flat_map(|(_, rows)| rows.into_iter().flatten().flatten())
+            .collect::<Vec<_>>()
+    };
+    let escaped = r"SELECT 'a\'b'; SELECT 'c\'; d'; SELECT 3;";
+    let (_, sets) = run_script(&sessions, &id, escaped).await;
+    assert_eq!(values(sets), ["a'b", "c'; d", "3"]);
+
+    query(&sessions, &id, "SET sql_mode = 'NO_BACKSLASH_ESCAPES'").await;
+    let (_, sets) = run_script(&sessions, &id, r"SELECT 'a\'; SELECT 'b\'; SELECT 3;").await;
+    assert_eq!(values(sets), ["a\\", "b\\", "3"]);
+    // The server status is unknown right after an error.
+    let (event, _) = run_script(&sessions, &id, "SELECT nope").await;
+    assert!(matches!(event, QueryEvent::Finished { error: Some(_), .. }));
+    let (_, sets) = run_script(&sessions, &id, r"SELECT 'a\'; SELECT 2;").await;
+    assert_eq!(values(sets), ["a\\", "2"]);
+    let (event, _) = run_script(&sessions, &id, escaped).await;
+    assert!(
+        matches!(&event, QueryEvent::Finished { status: RunStatus::Failed, error: Some(error), session_closed: false, .. } if error.code == "mysql_query"),
+        "{event:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
 async fn mysql_explain_keeps_an_open_transaction() {
     let (sessions, id) = mysql_explain_session().await;
     query(&sessions, &id, "START TRANSACTION").await;

@@ -237,7 +237,7 @@ impl Workspace {
             object.remove("sessionStatus");
         }
         let json = serde_json::to_string(&value).map_err(|_| invalid_workspace())?;
-        if json.len() > 1024 * 1024 {
+        if json.len() + plan.sql.len() > 1024 * 1024 {
             return Err(AppError::new(
                 "plan_size",
                 "This plan is too large to save.",

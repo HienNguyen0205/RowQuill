@@ -7,10 +7,11 @@ import { TableDialog } from '../table/EditDiff';
 import { useMessage } from '../../app/strings';
 
 function PlanBranch({ node, depth = 0 }: { node: PlanNode; depth?: number }) {
+  const t = useMessage();
   return <details open={depth < 2} className="plan-node">
     <summary><strong>{node.nodeType}</strong>{node.relationName && <code>{node.relationName}</code>}{node.indexName && <code>{node.indexName}</code>}
-      {node.planRows != null && <span>{node.planRows} estimated{node.actualRows != null ? ` · ${node.actualRows} actual` : ''}</span>}
-      {node.totalCost != null && <span>Cost {node.startupCost ?? 0}–{node.totalCost}</span>}
+      {node.planRows != null && <span>{t('{count} estimated').replace('{count}', String(node.planRows))}{node.actualRows != null && ` · ${t('{count} actual').replace('{count}', String(node.actualRows))}`}</span>}
+      {node.totalCost != null && <span>{t('Cost')} {node.startupCost ?? 0}–{node.totalCost}</span>}
       {node.actualTotalTime != null && <span>{node.actualTotalTime} ms{node.actualLoops != null ? ` × ${node.actualLoops}` : ''}</span>}</summary>
     {node.children.map((child, index) => <PlanBranch key={index} node={child} depth={depth + 1} />)}
   </details>;
@@ -82,7 +83,7 @@ export function ExplainPanel({ plan, source }: { plan: ExplainPlan; source?: Pla
   const t = useMessage();
   return <section className="plan-panel" aria-label={t('Execution plan')} tabIndex={0}>
     <header><Workflow size={16} /><strong>{t(plan.analyzed ? 'Execution plan with actuals' : 'Estimated execution plan')}</strong>
-      {plan.planningTime != null && <span>{plan.planningTime} ms planning</span>}{plan.executionTime != null && <span>{plan.executionTime} ms execution</span>}</header>
+      {plan.planningTime != null && <span>{t('{time} ms planning').replace('{time}', String(plan.planningTime))}</span>}{plan.executionTime != null && <span>{t('{time} ms execution').replace('{time}', String(plan.executionTime))}</span>}</header>
     {source ? <PlanHistory key={`${source.connectionId}:${source.engine}`} plan={plan} source={source} /> : <PlanBranch node={plan.root} />}
   </section>;
 }

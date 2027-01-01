@@ -2,7 +2,7 @@ use super::plan;
 use super::{
     Access, charge_page, child, hex_bytes, page_query, qualified, table_page, unavailable,
 };
-use crate::postgres::explain::{self, ExplainMode, PlanNode};
+use crate::postgres::explain::{ExplainMode, PlanNode};
 use crate::{
     catalog::{ObjectKind, ObjectRef},
     error::AppError,
@@ -167,11 +167,14 @@ impl Session {
         }
     }
 
+    pub(crate) fn interrupt(&self) {
+        self.interrupt.interrupt();
+    }
+
     pub(crate) async fn explain(
         self: &Arc<Self>,
         sql: &str,
         mode: ExplainMode,
-        limit: Duration,
     ) -> (Result<PlanNode, AppError>, bool) {
         if mode == ExplainMode::Analyze {
             return (
@@ -213,13 +216,9 @@ impl Session {
                 .map_err(query_error)?;
             plan::sqlite_tree(rows)
         });
-        match timeout(limit, task).await {
-            Ok(Ok(result)) => (result, false),
-            Ok(Err(_)) => (Err(worker_error()), true),
-            Err(_) => {
-                self.interrupt.interrupt();
-                (Err(explain::timed_out(limit)), true)
-            }
+        match task.await {
+            Ok(result) => (result, false),
+            Err(_) => (Err(worker_error()), true),
         }
     }
 

@@ -1,6 +1,6 @@
 use super::{
     commit_report, identifier,
-    mysql::{self, CancelRead, query_error},
+    mysql::{self, CancelRead, commit_was_rejected, query_error},
     projection, qualified, write_sql,
 };
 use crate::{
@@ -33,9 +33,12 @@ pub(super) async fn apply(
             return Err(error);
         }
         committing = true;
-        let confirmed = conn.query_drop("COMMIT").await.is_ok();
+        let committed = conn.query_drop("COMMIT").await;
         guard.disarm();
-        Ok(commit_report(confirmed))
+        match committed {
+            Err(error) if commit_was_rejected(&error) => Err(query_error(&error)),
+            result => Ok(commit_report(result.is_ok())),
+        }
     };
     Ok(match timeout_at(deadline, run).await {
         Ok(Ok(report)) => report,

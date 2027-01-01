@@ -25,7 +25,7 @@ import { TableTab } from '../features/table/TableTab';
 import { TableDialog } from '../features/table/EditDiff';
 import { emptyResult } from '../features/results/results';
 import * as ipc from '../ipc/client';
-import { errorMessage, type Bookmark, type ConnectionProfile, type CredentialStorage, type Engine, type ExplainMode, type GitSelection, type HistoryItem, type ObjectRef, type SqlDiagnostic, type SqlEdit, type SqlFile, type StatementSpan, type TextSelection, type WorkspaceSnapshot } from '../ipc/contracts';
+import { errorMessage, type Bookmark, type ConnectionProfile, type CredentialStorage, type Engine, type GitSelection, type HistoryItem, type ObjectRef, type SqlDiagnostic, type SqlEdit, type SqlFile, type StatementSpan, type TextSelection, type WorkspaceSnapshot } from '../ipc/contracts';
 import { ActionRegistry, isMac, shortcutLabel } from './actions';
 import { HelpPanel } from './HelpPanel';
 import { KeymapSettings } from './KeymapSettings';
@@ -66,7 +66,6 @@ export function App() {
   const [notice, setNotice] = useState('');
   const [dirtyTables, setDirtyTables] = useState<string[]>([]);
   const [tableRevisions, setTableRevisions] = useState<Record<string, number>>({});
-  const [explainConfirm, setExplainConfirm] = useState<{ tab: ConsoleTab; sql: string }>();
   const [details, setDetails] = useState<ObjectRef>();
   const [debuggerPanel, setDebuggerPanel] = useState<{ object: ObjectRef; id: string }>();
   const debuggerWorkspace = useRef<string | undefined>(undefined);
@@ -129,7 +128,7 @@ export function App() {
   const locale = settings.locale ?? 'en-US';
   const strings = localizedStrings(locale);
   const t = (message: string) => localizeMessage(message, locale);
-  const consoles = useConsoleSessions({ profiles, changeTab, notify: setNotice, t });
+  const consoles = useConsoleSessions({ profiles, currentTab: id => openTabs.current.find(item => item.id === id), changeTab, notify: setNotice, t });
   const setExplorerHidden = (update: (current: boolean) => boolean) => setLayout(current => ({ ...current, explorerHidden: update(current.explorerHidden) }));
   const toggleTheme = () => setLayout(current => ({ ...current, theme: current.theme === 'dark' ? 'light' : 'dark' }));
 
@@ -225,7 +224,7 @@ export function App() {
   }
 
   function closeTab(closing: ConsoleTab) {
-    if (consoles.isToolRunning(closing.id)) { setNotice('Wait for the console tool to finish.'); return; }
+    if (consoles.isToolRunning(closing.id) && !consoles.isExplaining(closing.id)) { setNotice('Wait for the console tool to finish.'); return; }
     if (tableWrites.current.has(closing.id)) { setNotice('Wait for the table transaction to finish.'); return; }
     if (consoles.holdsWork(closing) && !window.confirm(t('This console has a running query or an open transaction. Close it and lose uncommitted work?'))) return;
     if (tableEdits.current.has(closing.id) && !window.confirm(`Close ${closing.title} and discard unapplied table changes?`)) return;
@@ -252,18 +251,6 @@ export function App() {
     if (consoles.holdsWork(tab) && !window.confirm(t('Changing read-only mode closes this session. Lose uncommitted work?'))) return;
     consoles.close(tab.id);
     changeTab(tab.id, item => ({ ...item, readOnly: !item.readOnly }));
-  }
-
-  async function prepareExplain(mode: ExplainMode) {
-    try {
-      const requested = tab;
-      const span = await ipc.resolveStatement(requested.text, requested.selection, engine);
-      const current = openTabs.current.find(item => item.id === requested.id);
-      if (!current || current.connectionId !== requested.connectionId || current.text !== requested.text || current.readOnly !== requested.readOnly) return;
-      const sql = requested.text.slice(span.startUtf16, span.endUtf16);
-      if (mode === 'analyze') setExplainConfirm({ tab: requested, sql });
-      else consoles.explain(requested, sql, mode);
-    } catch (error) { setNotice(errorMessage(error)); }
   }
 
   async function openPreview(object: ObjectRef) {
@@ -468,6 +455,7 @@ export function App() {
   }
 
   const busy = tab.result.status === 'running' || tab.result.status === 'cancelling' || !!tab.runningTool;
+  const stoppable = tab.result.status === 'running' || !!tab.explaining;
   const runReason = tab.table ? 'Open a SQL console to run a statement.' : !ipc.desktopAvailable ? 'Available in the RowQuill desktop app.' : !profile ? strings.connectFirst
     : busy ? strings.runInProgress : !tab.text.trim() ? strings.statementFirst : '';
   const postgresOnly = t('This SQL tool is available for PostgreSQL connections.');
@@ -479,9 +467,9 @@ export function App() {
   actions.register({ id: 'run', group: 'query', labelKey: 'run', shortcut: 'Mod+Enter', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void consoles.run(tab) });
   const analyzeReason = engine === 'sqlite' ? t('SQLite does not measure query plans.') : runReason || ((tab.preview || tab.readOnly) ? t('EXPLAIN ANALYZE is unavailable in a read-only console.') : '');
   actions.register({ id: 'run-script', group: 'query', labelKey: 'runScript', shortcut: 'Mod+Shift+Enter', isEnabled: () => !runReason && !tab.preview, disabledReason: () => runReason || t('Open a regular SQL console to run a script.'), run: () => void consoles.run(tab, 'script') });
-  actions.register({ id: 'explain', group: 'query', labelKey: 'explain', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void prepareExplain('plan') });
-  actions.register({ id: 'analyze', group: 'query', labelKey: 'analyze', isEnabled: () => !analyzeReason, disabledReason: () => analyzeReason, run: () => void prepareExplain('analyze') });
-  actions.register({ id: 'stop', group: 'query', labelKey: 'stop', shortcut: 'Mod+Shift+F2', isEnabled: () => tab.result.status === 'running', disabledReason: () => strings.noRun, run: () => consoles.cancel(tab.id) });
+  actions.register({ id: 'explain', group: 'query', labelKey: 'explain', isEnabled: () => !runReason, disabledReason: () => runReason, run: () => void consoles.prepareExplain(tab, 'plan') });
+  actions.register({ id: 'analyze', group: 'query', labelKey: 'analyze', isEnabled: () => !analyzeReason, disabledReason: () => analyzeReason, run: () => void consoles.prepareExplain(tab, 'analyze') });
+  actions.register({ id: 'stop', group: 'query', labelKey: 'stop', shortcut: 'Mod+Shift+F2', isEnabled: () => stoppable, disabledReason: () => strings.noRun, run: () => consoles.cancel(tab.id) });
   actions.register({ id: 'console', labelKey: 'newConsole', shortcut: 'Mod+T', isEnabled: () => true, run: () => createConsole() });
   actions.register({ id: 'connection', labelKey: 'newConnection', shortcut: 'Mod+Shift+N', isEnabled: () => ipc.desktopAvailable, run: () => setForm({ profile: null }) });
   actions.register({ id: 'open', labelKey: 'openFile', shortcut: 'Mod+O', isEnabled: () => ipc.desktopAvailable, run: () => void openFile() });
@@ -575,14 +563,14 @@ export function App() {
         <button type="button" role="tab" tabIndex={item.id === tab.id ? 0 : -1} aria-selected={item.id === tab.id} id={`tab-${item.id}`} onClick={() => setActiveId(item.id)} title={item.path || item.title}>{item.table ? <Table2 size={15} /> : <FileCode2 size={15} />}<span>{item.title}</span>{(item.text !== item.savedText || dirtyTables.includes(item.id)) && <span className="dirty-dot" aria-label="Unsaved changes" />}{item.restored && <Clock3 className="restored-tab" size={12} aria-label="Restored tab" />}</button>
         <button className="icon-button close-tab" aria-label={`Close ${item.title}`} title={`Close ${item.title}`} onClick={() => closeTab(item)}><X size={13} /></button>
       </div>)}<TabInk activeId={tab.id} /></div><button className="icon-button add-tab" aria-label={strings.newConsole} title={`${strings.newConsole} (${shortcut('console')})`} onClick={() => createConsole()}><Plus size={16} /></button></div>}
-      toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (${shortcut('run')})`} disabled={!!runReason} onClick={() => void consoles.run(tab)}><Play size={14} fill="currentColor" />{t('Run')} <kbd>{shortcut('run')}</kbd></button><button className="quiet-button stop-button" aria-label={strings.stop} title={`${strings.stop} (${shortcut('stop')})`} disabled={tab.result.status !== 'running'} onClick={() => consoles.cancel(tab.id)}><Square size={14} aria-hidden="true" />{t('Cancel')}</button>
+      toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (${shortcut('run')})`} disabled={!!runReason} onClick={() => void consoles.run(tab)}><Play size={14} fill="currentColor" />{t('Run')} <kbd>{shortcut('run')}</kbd></button><button className="quiet-button stop-button" aria-label={strings.stop} title={`${strings.stop} (${shortcut('stop')})`} disabled={!stoppable} onClick={() => consoles.cancel(tab.id)}><Square size={14} aria-hidden="true" />{t('Cancel')}</button>
         <div className="run-divider" /><Database size={15} className="toolbar-db" /><select className="profile-select" aria-label={t('Console connection')} value={tab.connectionId} disabled={busy || !profiles.length || tab.preview} onChange={event => assignConnection(event.target.value)}><option value="">{t('Select connection')}</option>{profiles.map(item => <option key={item.id} value={item.id}>{item.label} / {item.database}</option>)}</select>{tab.preview && <span className="preview-label">{t('Read-only preview')}</span>}
         {!tab.preview && <button type="button" className="quiet-button console-read-only" aria-pressed={!!tab.readOnly} aria-label={t('Read-only console')} title={t('Read-only console')} disabled={busy} onClick={toggleConsoleReadOnly}><Shield size={14} /><span>{t('Read only')}</span></button>}
         {postgresTools && !tab.preview && !tab.readOnly && <TransactionControls status={tab.status ?? 'disconnected'} hasSession={consoles.hasSession(tab.id)} disabled={!profile || busy} onAction={action => void consoles.transaction(tab, action)} />}
         <Menu label={t('SQL tools')}>
           <button disabled={!!runReason || tab.preview} onClick={() => void consoles.run(tab, 'script')}>{t('Run entire script')} <kbd>{shortcut('run-script')}</kbd></button>
-          <button disabled={!!runReason} onClick={() => void prepareExplain('plan')}>{t('Explain')}</button>
-          <button disabled={!!analyzeReason} title={analyzeReason || undefined} onClick={() => void prepareExplain('analyze')}>{t('Explain analyze…')}</button>
+          <button disabled={!!runReason} onClick={() => void consoles.prepareExplain(tab, 'plan')}>{t('Explain')}</button>
+          <button disabled={!!analyzeReason} title={analyzeReason || undefined} onClick={() => void consoles.prepareExplain(tab, 'analyze')}>{t('Explain analyze…')}</button>
           <button disabled={!canInspect} onClick={() => openIde('inspect')}>{strings.inspectSql} <kbd>{(settings.keymap['inspect-sql'] ?? 'Alt+Enter').replaceAll('+', ' ')}</kbd></button>
           {postgresTools && <button disabled={!canInspect} onClick={() => openIde('rename')}>{strings.renameSql} <kbd>{shortcut('rename-sql')}</kbd></button>}
         </Menu><div className="run-spacer" />
@@ -598,7 +586,8 @@ export function App() {
         } : undefined} /></Suspense>}
       results={<ResultsPreview key={`${tab.id}:${tab.resultId ?? ''}`} result={tab.result} entrances={rowEntrances.current}
         welcome={profilesLoaded && !profiles.length ? <Welcome onPick={engine => setForm({ profile: null, engine })} /> : undefined}
-        pinned={tab.pinned} onPin={pinned => changeTab(tab.id, item => ({ ...item, pinned }))}
+        pinned={tab.pinned} onPin={pinned => changeTab(tab.id, item => ({ ...item, pinned, comparing: false }))}
+        comparing={tab.comparing} onComparing={comparing => changeTab(tab.id, item => ({ ...item, comparing }))}
         runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} planSource={tab.planSource} engine={engine} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
       dataActive={!!tab.table} dataTabs={tabs.filter(item => item.table).map(item => <div key={`${item.id}:${tableRevisions[item.connectionId] ?? 0}`} className="data-tab-panel" tabIndex={-1} hidden={item.id !== tab.id} onFocus={event => {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
@@ -646,12 +635,6 @@ export function App() {
         {usageMatches.length ? usageMatches.map(item => <button key={`${item.tabId}:${item.selection.focusUtf16}`} className="quiet-button" onClick={() => jump(item)}>{item.label}</button>) : <p>No matches in open tabs.</p>}
       </div>
     </TableDialog>}
-    {explainConfirm && <ExplainConfirmation sql={explainConfirm.sql} onCancel={() => setExplainConfirm(undefined)} onConfirm={() => {
-      const current = openTabs.current.find(item => item.id === explainConfirm.tab.id);
-      if (current && current.connectionId === explainConfirm.tab.connectionId && !current.readOnly && !current.preview) {
-        consoles.explain(current, explainConfirm.sql, 'analyze', true);
-      }
-      setExplainConfirm(undefined);
-    }} />}
+    {consoles.explainPrompt && <ExplainConfirmation sql={consoles.explainPrompt.sql} onCancel={() => consoles.finishExplainPrompt(false)} onConfirm={() => consoles.finishExplainPrompt(true)} />}
   </LocaleContext.Provider>;
 }

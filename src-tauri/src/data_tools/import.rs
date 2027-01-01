@@ -542,7 +542,13 @@ pub async fn apply_import(
                     .map_err(|error| import_row(row.line, mysql::query_error(&error)))?;
                 check_inserted(tx.affected_rows(), row.line)?;
             }
-            tx.commit().await.map_err(|_| uncertain())?;
+            tx.commit().await.map_err(|error| {
+                if mysql::commit_was_rejected(&error) {
+                    mysql::query_error(&error)
+                } else {
+                    uncertain()
+                }
+            })?;
         }
         Engine::Sqlite => {
             let profile = profile.clone();

@@ -179,6 +179,55 @@ async fn cancellation_after_final_statement_preserves_confirmed_success() {
 }
 
 #[tokio::test]
+async fn explain_analyze_stops_on_cancel_and_on_close() {
+    let (profile, password) =
+        profile_from_url(&std::env::var("ROWQUILL_TEST_PG_URL").expect("disposable PostgreSQL"))
+            .unwrap();
+    let password = password.as_deref().map(String::as_str);
+    let monitor = rowquill::postgres::connection::connect(&profile, password)
+        .await
+        .unwrap();
+    let sessions = Arc::new(Sessions::default());
+    for close in [false, true] {
+        let id = sessions.open("explain", &profile, password).await.unwrap();
+        let marker = Uuid::new_v4().to_string();
+        let sql = format!("SELECT pg_sleep(30) /* {marker} */");
+        let task = tokio::spawn({
+            let (sessions, id) = (sessions.clone(), id.clone());
+            async move {
+                sessions
+                    .explain("explain", &id, &sql, ExplainMode::Analyze, true)
+                    .await
+            }
+        });
+        let pattern = format!("%{marker}%");
+        let count = async |expected: i64| {
+            for _ in 0..50 {
+                let row = monitor
+                    .client
+                    .query_one("SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE $1 AND pid <> pg_backend_pid()", &[&pattern])
+                    .await
+                    .unwrap();
+                if row.get::<_, i64>(0) == expected {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("expected {expected} running statements (close: {close})");
+        };
+        count(1).await;
+        if close {
+            sessions.close("explain", &id).unwrap();
+        } else {
+            sessions.cancel_explain("explain", &id).unwrap();
+        }
+        count(0).await;
+        assert_eq!(task.await.unwrap().unwrap_err().code, "explain_cancelled");
+        assert!(!sessions.alive("explain", &id));
+    }
+}
+
+#[tokio::test]
 async fn script_keeps_first_result_and_stops_before_third_statement() {
     let sessions = Arc::new(Sessions::default());
     let (profile, password) =

@@ -82,6 +82,7 @@ export const transactionAction = (sessionId: SessionId, action: TransactionActio
   invoke<TransactionReport>('transaction_action', { sessionId, action, confirmUnknown });
 export const explainQuery = (sessionId: SessionId, sql: string, mode: ExplainMode, analyzeConfirmed = false, dangerConfirmed = false, parameters?: QueryParameterValues) =>
   invoke<ExplainPlan>('explain_query', { request: { sessionId, sql, mode, analyzeConfirmed, dangerConfirmed, parameters } });
+export const cancelExplain = (sessionId: SessionId) => invoke<void>('cancel_explain', { sessionId });
 export const releaseResult = (tabId: string) => invoke<void>('release_result', { tabId });
 export const exportResult = (spec: ExportSpec) => invoke<ExportReport | null>('export_result_csv', { spec });
 export const exportResultText = (format: 'insert' | 'json' | 'markdown', text: string) =>

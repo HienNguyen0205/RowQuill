@@ -151,6 +151,14 @@ pub(crate) fn query_error(error: &Error) -> AppError {
     }
 }
 
+/// Whether the server answered COMMIT with an error that leaves nothing committed.
+/// Any other error, such as a shutdown in progress, leaves the outcome unknown.
+pub(crate) fn commit_was_rejected(error: &Error) -> bool {
+    // 1290: the server turned read-only. 3100: a replication plugin refused the transaction.
+    matches!(error, Error::Server(server) if matches!(server.code, 1290 | 3100)
+        || (server.state.starts_with("40") && server.state != "40003"))
+}
+
 pub(crate) async fn connect_profile(
     profile: &ConnectionProfile,
     password: Option<&str>,
@@ -276,23 +284,39 @@ impl Session {
         }
     }
 
-    async fn cancel(&self) -> Result<(), Error> {
+    pub(crate) async fn cancel(&self) -> Result<(), Error> {
         kill_query(self.cancel_opts.clone(), self.id).await
+    }
+
+    /// Whether this session reads a backslash in a string as an escape, or `None` if it is gone.
+    pub(crate) async fn backslash_escapes(&self) -> Option<bool> {
+        let mut conn = self.conn.lock().await;
+        // Ping for current flags: a failed statement or PREPARE can leave none or old ones.
+        timeout(Duration::from_secs(4), conn.ping())
+            .await
+            .ok()?
+            .ok()?;
+        let flags = conn.last_ok_packet()?.status_flags();
+        Some(!flags.contains(StatusFlags::SERVER_STATUS_NO_BACKSLASH_ESCAPES))
     }
 
     pub(crate) async fn explain(
         &self,
+        run: &Run,
         sql: &str,
         mode: ExplainMode,
-        limit: Duration,
     ) -> (Result<PlanNode, AppError>, bool) {
-        let run = async {
+        let read = async {
             let mut conn = self.conn.lock().await;
             let kind = match mode {
                 ExplainMode::Plan => "FORMAT=TREE",
                 ExplainMode::Analyze => "ANALYZE",
             };
             let stmt = conn.prep(format!("EXPLAIN {kind}\n{sql}")).await?;
+            // KILL QUERY does nothing between PREPARE and EXECUTE.
+            if run.stop_reason() != Stop::None {
+                return Ok(Err(explain::cancelled()));
+            }
             let text = conn.exec_first(&stmt, ()).await;
             conn.close(stmt).await?;
             let text: Option<String> = text?;
@@ -337,13 +361,9 @@ impl Session {
                 .collect();
             Ok(plan::root(nodes))
         };
-        match timeout(limit, run).await {
-            Ok(Ok(result)) => (result, false),
-            Ok(Err(error)) => (Err(query_error(&error)), fatal_query_error(&error)),
-            Err(_) => {
-                let _ = timeout(Duration::from_secs(5), self.cancel()).await;
-                (Err(explain::timed_out(limit)), true)
-            }
+        match read.await {
+            Ok(result) => (result, false),
+            Err(error) => (Err(query_error(&error)), fatal_query_error(&error)),
         }
     }
 
@@ -1011,6 +1031,33 @@ pub(super) async fn details(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_confirmed_rollback_counts_as_a_rejected_commit() {
+        let server = |code, state: &str| {
+            Error::Server(mysql_async::ServerError {
+                code,
+                message: String::new(),
+                state: state.into(),
+            })
+        };
+        for error in [
+            server(1213, "40001"),
+            server(1290, "HY000"),
+            server(3100, "HY000"),
+            server(3101, "40000"),
+        ] {
+            assert!(commit_was_rejected(&error), "{error:?}");
+        }
+        for error in [
+            server(1053, "08S01"),
+            server(1180, "HY000"),
+            server(1317, "70100"),
+            DriverError::ConnectionClosed.into(),
+        ] {
+            assert!(!commit_was_rejected(&error), "{error:?}");
+        }
+    }
 
     #[test]
     fn unreadable_system_certificates_are_skipped() {

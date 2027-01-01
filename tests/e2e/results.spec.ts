@@ -114,6 +114,60 @@ test('the grid stays in place when the query finishes', async ({ page }) => {
   expect(await header.boundingBox()).toEqual(before);
 });
 
+for (const locale of ['en-US', 'vi-VN']) test(`the results bar keeps its height beside a pinned result in the smallest window (${locale})`, async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await mountFixture(page, { multipleResults: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  if (locale === 'vi-VN') {
+    await page.locator('summary[aria-label="Settings"]').click();
+    await page.getByRole('combobox', { name: 'Interface language' }).selectOption(locale);
+    await page.keyboard.press('Escape');
+  }
+  const run = page.locator('.runbar .primary-button');
+  await run.click();
+  await expect(page.getByText('25 ms')).toBeVisible();
+  await page.getByRole('button', { name: /^(Pin result|Ghim kết quả)$/ }).click();
+  await page.evaluate(() => {
+    const states = new Set<string>();
+    Object.assign(window, { states });
+    const sample = () => {
+      const bar = document.querySelector('.results-bar')!;
+      states.add(`${!!document.querySelector('.query-progress')} ${bar.getBoundingClientRect().height} ${document.querySelector('.result-grid')?.getBoundingClientRect().top}`);
+      requestAnimationFrame(sample);
+    };
+    sample();
+  });
+  await run.click();
+  await expect(page.locator('.query-progress')).toBeVisible();
+  await expect(page.getByText('25 ms')).toBeVisible();
+  const states = await page.evaluate(() => [...(window as unknown as { states: Set<string> }).states]);
+  const shown = states.map(state => state.split(' ')).filter(([, , top]) => top !== 'undefined');
+  expect(shown.map(([progress]) => progress)).toContain('true');
+  expect(new Set(shown.map(([, height, top]) => `${height} ${top}`)).size, states.join('; ')).toBe(1);
+});
+
+test('keeps comparing with the pinned result after every run', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  const run = page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ });
+  await run.click();
+  await page.getByRole('button', { name: 'Pin result' }).click();
+  const compare = page.getByRole('button', { name: 'Compare', exact: true });
+  await compare.click();
+  await expect(page.getByText('2 Equal', { exact: true })).toBeVisible();
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('SELECT * FROM changed_orders');
+  await run.click();
+  await expect(page.getByText('1 Changed', { exact: true })).toBeVisible();
+  await expect(compare).toHaveAttribute('aria-pressed', 'true');
+  // Choosing another view is remembered too.
+  await page.getByRole('button', { name: 'Results', exact: true }).click();
+  await run.click();
+  await expect(page.getByRole('gridcell', { name: 'New city' })).toBeVisible();
+  await expect(compare).toHaveAttribute('aria-pressed', 'false');
+});
+
 test('keeps rows interactive and only animates the first 12 rows of each result set', async ({ page }) => {
   await page.addInitScript(() => {
     const native = Element.prototype.animate;
