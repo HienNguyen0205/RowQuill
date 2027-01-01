@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import * as ipc from '../../ipc/client';
 import type { TablePage } from '../../ipc/contracts';
+import { LocaleContext } from '../../app/strings';
 import { TableTab } from './TableTab';
 
 vi.mock('../../ipc/client', () => ({ desktopAvailable: true, browseTable: vi.fn(), applyTableEdits: vi.fn() }));
@@ -148,4 +149,31 @@ test.each([
     operations: [expect.objectContaining({ values: { note: ['one', 'two', 'three'].join(eol) } })],
   }));
   expect(await screen.findByText('Saved 1 change')).toBeTruthy();
+});
+
+test('shows the table page and its dialogs in Vietnamese', async () => {
+  const object = { name: 'orders', schema: 'main', connectionId: 'local', database: 'orders.sqlite', kind: 'table' } as const;
+  const columns = [{ name: 'paid', dataType: 'BOOLEAN', typeOid: 0, inputType: 'bool', editable: true, nullable: true, hasDefault: true }];
+  vi.mocked(ipc.browseTable).mockResolvedValue({
+    table: { object, endpoint: { host: '', port: 0, user: '', ssh: null }, oid: 0, primaryKey: [], columns },
+    rows: [{ cells: ['true'], identity: { originalPk: ['1'], rowVersion: '1' } }],
+    nextCursor: null, editable: true, readOnlyReason: null, canInsert: true, canUpdate: true, canDelete: true,
+  });
+  render(<LocaleContext.Provider value="vi-VN"><TableTab object={object} engine="sqlite" density="normal" onDensity={() => {}} onDirty={() => {}} /></LocaleContext.Provider>);
+  const grid = await screen.findByRole('grid');
+  expect(screen.getByText('Trang 1')).toBeTruthy();
+  for (const name of ['Trang trước', 'Trang sau', 'Cột hiển thị']) expect(screen.getByRole('button', { name })).toBeTruthy();
+  expect(screen.getByPlaceholderText('Bằng')).toBeTruthy();
+  fireEvent.keyDown(grid, { key: 'F2' });
+  const edit = screen.getByRole('dialog', { name: 'Sửa paid' });
+  for (const text of ['Chọn giá trị', 'Đúng', 'Sai', 'Đặt NULL']) expect(within(edit).getByText(text)).toBeTruthy();
+  fireEvent.click(within(edit).getByRole('button', { name: 'Hủy' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Thêm hàng' }));
+  const insert = screen.getByRole('dialog', { name: 'Thêm hàng' });
+  for (const name of ['Mặc định', 'Giá trị']) expect(within(insert).getByRole('option', { name })).toBeTruthy();
+  fireEvent.click(within(insert).getByRole('button', { name: 'Ghi nhận hàng thêm' }));
+  expect(screen.getByText(/Xem lại hoặc bỏ các thay đổi trước khi chuyển trang/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Xem 1 thay đổi' }));
+  const review = screen.getByRole('dialog', { name: 'Xem lại thay đổi dữ liệu' });
+  for (const text of ['Dùng giá trị mặc định của cột', /Các thay đổi được áp dụng trong một giao dịch/]) expect(within(review).getByText(text)).toBeTruthy();
 });

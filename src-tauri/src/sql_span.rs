@@ -688,9 +688,8 @@ pub(crate) fn sqlite_query_span(sql: &str) -> Result<Range<usize>, AppError> {
     }
 }
 
-pub(crate) fn script_ranges(sql: &str, engine: Engine) -> Result<Vec<Range<usize>>, AppError> {
-    let legacy = engine == Engine::Mysql;
-    let ranges = statements(sql, None, legacy, engine)?;
+fn checked_script(sql: &str, engine: Engine, escapes: bool) -> Result<Vec<Range<usize>>, AppError> {
+    let ranges = statements(sql, None, escapes, engine)?;
     if ranges.is_empty() {
         return Err(empty());
     }
@@ -701,20 +700,35 @@ pub(crate) fn script_ranges(sql: &str, engine: Engine) -> Result<Vec<Range<usize
             false,
         ));
     }
-    if engine != Engine::Sqlite
+    Ok(ranges)
+}
+
+pub(crate) fn script_ranges(sql: &str, engine: Engine) -> Result<Vec<Range<usize>>, AppError> {
+    let ranges = checked_script(sql, engine, engine == Engine::Mysql)?;
+    if engine == Engine::Postgres
         && sql.contains('\\')
-        && match statements(sql, None, !legacy, engine) {
-            Ok(alternative) => alternative != ranges,
-            Err(_) => engine == Engine::Mysql,
-        }
+        && statements(sql, None, true, engine).is_ok_and(|alternative| alternative != ranges)
     {
         return Err(AppError::new(
             "ambiguous_statement",
-            if engine == Engine::Mysql {
-                "Run the statements one at a time when MySQL backslash escaping changes their boundaries."
-            } else {
-                "Use explicit E-prefixed or dollar-quoted strings to disambiguate script boundaries."
-            },
+            "Use explicit E-prefixed or dollar-quoted strings to disambiguate script boundaries.",
+            false,
+        ));
+    }
+    Ok(ranges)
+}
+
+/// `escapes` is false when the session runs with NO_BACKSLASH_ESCAPES.
+pub(crate) fn mysql_script_ranges(sql: &str, escapes: bool) -> Result<Vec<Range<usize>>, AppError> {
+    let ranges = checked_script(sql, Engine::Mysql, escapes)?;
+    // The script can switch the mode before it reaches a later string.
+    if sql.to_ascii_lowercase().contains("sql_mode")
+        && !statements(sql, None, !escapes, Engine::Mysql)
+            .is_ok_and(|alternative| alternative == ranges)
+    {
+        return Err(AppError::new(
+            "ambiguous_statement",
+            "Run the statements one at a time when a script that sets sql_mode also uses backslashes in strings.",
             false,
         ));
     }
@@ -758,21 +772,10 @@ mod tests {
             );
         }
         assert_eq!(
-            split(Engine::Mysql, r"INSERT INTO t VALUES(1); SELECT 'a\'b'")
-                .unwrap_err()
-                .code,
-            "ambiguous_statement"
-        );
-        assert_eq!(
             split(Engine::Sqlite, &format!("{trigger}\nSELECT 1;")).unwrap(),
             [trigger, "SELECT 1;"]
         );
         for (engine, sql, code) in [
-            (
-                Engine::Mysql,
-                r"SELECT 'a\'; SELECT 2; -- '",
-                "ambiguous_statement",
-            ),
             (
                 Engine::Mysql,
                 "DELIMITER //\nSELECT 1//",
@@ -792,6 +795,42 @@ mod tests {
                 .unwrap_err()
                 .code,
             "script_size"
+        );
+    }
+
+    #[test]
+    fn mysql_scripts_follow_the_escape_mode() {
+        let split = |sql: &str, escapes| {
+            mysql_script_ranges(sql, escapes)
+                .map(|ranges| {
+                    ranges
+                        .into_iter()
+                        .map(|range| sql[range].to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|error| error.code)
+        };
+        let sql = r"INSERT INTO t VALUES(1); SELECT 'a\'b'";
+        assert_eq!(
+            split(sql, true).unwrap(),
+            ["INSERT INTO t VALUES(1);", r"SELECT 'a\'b'"]
+        );
+        assert_eq!(split(sql, false), Err("incomplete_statement"));
+        let sql = r"SELECT 'a\'; SELECT 2; -- '";
+        assert_eq!(split(sql, true).unwrap(), [sql]);
+        assert_eq!(split(sql, false).unwrap(), [r"SELECT 'a\';", "SELECT 2;"]);
+        // The script can change the mode itself, so its later boundaries are unknown.
+        for escapes in [true, false] {
+            assert_eq!(
+                split(&format!("SET SQL_MODE = ''; {sql}"), escapes),
+                Err("ambiguous_statement")
+            );
+        }
+        assert_eq!(
+            split(r"SET sql_mode = ''; SELECT 'a\\b';", true)
+                .unwrap()
+                .len(),
+            2
         );
     }
 

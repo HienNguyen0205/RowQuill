@@ -18,6 +18,17 @@ export const viStrings = {
 } as const;
 
 export const viMessages: Record<string, string> = {
+  '{count} estimated': 'ước tính {count}', '{count} actual': 'thực tế {count}',
+  '{time} ms planning': 'Lập kế hoạch {time} ms', '{time} ms execution': 'Thực thi {time} ms',
+  'Result view': 'Chế độ xem kết quả', 'Only the retained preview rows are shown': 'Chỉ hiển thị các hàng xem trước được giữ lại',
+  'Filter loaded rows': 'Lọc các hàng đã tải', 'Visible columns': 'Cột hiển thị', 'Column': 'Cột', '(unnamed)': '(không tên)',
+  'sort on server': 'sắp xếp trên máy chủ', 'sort loaded rows': 'sắp xếp các hàng đã tải',
+  'Waiting for rows…': 'Đang chờ các hàng…', 'No loaded rows match this filter.': 'Không có hàng đã tải nào khớp bộ lọc.', 'No rows returned.': 'Không có hàng nào.',
+  'Select a value': 'Chọn giá trị', 'True': 'Đúng', 'False': 'Sai', 'Value': 'Giá trị', 'Set NULL': 'Đặt NULL',
+  'Default': 'Mặc định', 'Omit': 'Bỏ trống', 'Empty string': 'Chuỗi rỗng', 'Equals': 'Bằng',
+  'Edit {name}': 'Sửa {name}', '{name} input mode': 'Cách nhập {name}', 'Data for {name}': 'Dữ liệu của {name}',
+  'Page {number}': 'Trang {number}', 'Review or discard changes before navigating': 'Xem lại hoặc bỏ các thay đổi trước khi chuyển trang',
+  'Changes apply in one transaction': 'Các thay đổi được áp dụng trong một giao dịch', 'Use column defaults': 'Dùng giá trị mặc định của cột', 'Applying…': 'Đang áp dụng…',
   'Some binary values are shortened. Only their previews are compared.': 'Một số giá trị nhị phân đã bị rút gọn. Chỉ phần xem trước được so sánh.',
   'Save plan': 'Lưu kế hoạch', 'Compare with': 'So sánh với', 'Delete': 'Xóa', 'Saved': 'Đã lưu',
   'Current plan only': 'Chỉ xem kế hoạch hiện tại', 'Plan saved.': 'Đã lưu kế hoạch.',
@@ -346,6 +357,7 @@ export const viErrors: Record<string, string> = {
   analyze_confirmation: 'Xác nhận cho phép cơ sở dữ liệu thực thi câu lệnh trước khi chạy EXPLAIN ANALYZE.',
   explain_analyze: 'Không thể đo hiệu năng câu lệnh này. Hãy dùng Xem kế hoạch.',
   explain_plan: 'Cơ sở dữ liệu không trả về kế hoạch thực thi có thể đọc được cho câu lệnh này.',
+  explain_cancelled: 'Đã hủy xem kế hoạch thực thi. Phiên đã đóng.',
   explain_timeout: 'Quá thời gian xem kế hoạch thực thi. Phiên đã đóng.',
   console_read_only: 'Console này ở chế độ chỉ đọc. RowQuill không xác nhận được câu lệnh này chỉ đọc dữ liệu nên đã không chạy.',
   read_only_session: 'Không thể duy trì giao dịch chỉ đọc. Phiên đã đóng.',

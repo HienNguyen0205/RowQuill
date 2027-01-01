@@ -15,6 +15,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
       - name: Read and verify the release version
         id: version
         shell: pwsh

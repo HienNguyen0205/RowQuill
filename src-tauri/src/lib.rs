@@ -156,6 +156,7 @@ pub fn run() {
             ipc::production_query_risks,
             ipc::transaction_action,
             ipc::explain_query,
+            ipc::cancel_explain,
             ipc::ack_rows,
             ipc::cancel_query,
             ipc::list_children,

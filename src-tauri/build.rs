@@ -38,6 +38,7 @@ fn main() {
             "transaction_status",
             "transaction_action",
             "explain_query",
+            "cancel_explain",
             "start_query",
             "production_query_risks",
             "ack_rows",

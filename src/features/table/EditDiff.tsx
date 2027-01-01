@@ -29,14 +29,13 @@ export function TableDialog({ title, description, onClose, busy, className = '',
   </dialog>;
 }
 
-const showValue = (value: string | null | undefined) => value === undefined ? 'Default' : value === null ? 'NULL' : value === '' ? 'Empty string' : value;
-
 export function EditDiff({ page, changes, report, applying, onClose, onApply, onDiscard }: {
   page: TablePage; changes: PendingEdit[]; report?: EditReport; applying: boolean;
   onClose: () => void; onApply: () => void; onDiscard: () => void;
 }) {
   const t = useMessage();
-  return <TableDialog title="Review table changes" description={`${page.table.object.schema}.${page.table.object.name} · Changes apply in one transaction`} onClose={onClose} busy={applying}>
+  const showValue = (value: string | null | undefined) => value === undefined ? t('Default') : value === null ? 'NULL' : value === '' ? t('Empty string') : value;
+  return <TableDialog title="Review table changes" description={`${page.table.object.schema}.${page.table.object.name} · ${t('Changes apply in one transaction')}`} onClose={onClose} busy={applying}>
     <div className="table-dialog-content diff-list">
       {report?.error && <p className="notice-error" role="alert">{report.operationIndex == null ? '' : `#${report.operationIndex + 1} · `}{errorMessage(report.error)}</p>}
       {changes.map(({ row, operation }, index) => <article key={row} className={index === report?.operationIndex ? 'diff-entry diff-error' : 'diff-entry'}>
@@ -48,7 +47,7 @@ export function EditDiff({ page, changes, report, applying, onClose, onApply, on
         {operation.kind !== 'delete' && <dl>{Object.entries(operation.values).map(([column, value]) => <div key={column}>
           <dt>{column}</dt><dd>{operation.kind === 'update' && <del>{showValue(page.rows[row]?.cells[page.table.columns.findIndex(field => field.name === column)])}</del>}<ins>{showValue(value)}</ins></dd>
         </div>)}</dl>}
-        {operation.kind === 'insert' && !Object.keys(operation.values).length && <p>Use column defaults</p>}
+        {operation.kind === 'insert' && !Object.keys(operation.values).length && <p>{t('Use column defaults')}</p>}
       </article>)}
     </div>
     <footer className="dialog-footer"><button className="quiet-button" disabled={applying} onClick={onDiscard}>{t('Discard all')}</button><div>

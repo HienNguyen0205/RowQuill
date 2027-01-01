@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import fixture from '../../../tests/fixtures/ipc/query-events.json';
 import type { QueryEvent } from '../../ipc/contracts';
+import { LocaleContext } from '../../app/strings';
 import { ResultsPreview } from './ResultsPreview';
 import { emptyResult, updateResult } from './results';
 
@@ -76,4 +77,16 @@ it('says the query is still running once the preview limit is reached', () => {
     view.rerender(<ResultsPreview result={{ ...running, status }} />);
     expect(screen.queryByText(notice)).toBeNull();
   }
+});
+
+it('shows result states in Vietnamese', () => {
+  const result = { ...emptyResult, status: 'succeeded' as const, truncated: true, columns: ['id'], rows: [] };
+  const show = (value: typeof emptyResult) => <LocaleContext.Provider value="vi-VN"><ResultsPreview result={value} /></LocaleContext.Provider>;
+  const view = render(show(result));
+  expect(screen.getByRole('group', { name: 'Chế độ xem kết quả' })).toBeTruthy();
+  expect(screen.getByTitle('Chỉ hiển thị các hàng xem trước được giữ lại').textContent).toBe('Đã giới hạn');
+  expect(screen.getByRole('textbox', { name: 'Lọc các hàng đã tải' })).toBeTruthy();
+  expect(screen.getByText('Không có hàng nào.')).toBeTruthy();
+  view.rerender(show({ ...result, status: 'running' }));
+  expect(screen.getByText('Đang chờ các hàng…')).toBeTruthy();
 });

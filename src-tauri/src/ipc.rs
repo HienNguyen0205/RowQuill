@@ -830,6 +830,15 @@ pub(crate) async fn explain_query(
         .await
 }
 
+#[tauri::command]
+pub(crate) fn cancel_explain(
+    window: WebviewWindow,
+    sessions: State<'_, Arc<Sessions>>,
+    session_id: String,
+) -> Result<(), AppError> {
+    sessions.cancel_explain(window.label(), &session_id)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ExplainStart {

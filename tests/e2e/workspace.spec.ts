@@ -92,6 +92,50 @@ test('asks before closing the window during a running explain', async ({ page })
   expect(await invocations(page)).toContain('plugin:window|destroy');
 });
 
+async function startExplain(page: Page) {
+  await mountFixture(page);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByText('SQL tools', { exact: true }).click();
+  await page.getByRole('button', { name: 'Explain analyze…' }).click();
+  await page.getByRole('button', { name: 'Execute with ANALYZE' }).click();
+  await expect.poll(() => invocations(page)).toContain('explain_query');
+}
+
+test('cancels a running explain analyze and frees the console', async ({ page }) => {
+  await startExplain(page);
+  const cancel = page.getByRole('button', { name: 'Cancel query' });
+  await expect(cancel).toBeEnabled();
+  await cancel.click();
+  await expect(page.locator('.workspace-notice')).toContainText('The execution plan was cancelled.');
+  await expect(cancel).toBeDisabled();
+  await expect(page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ })).toBeEnabled();
+  expect(await invocations(page)).toContain('cancel_explain');
+});
+
+test('closing the tab asks first and then stops its explain analyze', async ({ page }) => {
+  await startExplain(page);
+  let accept = false;
+  const messages: string[] = [];
+  page.on('dialog', prompt => { messages.push(prompt.message()); void (accept ? prompt.accept() : prompt.dismiss()); });
+  const close = page.getByRole('button', { name: 'Close Console 1' });
+  await close.click();
+  expect(messages).toEqual(['This console has a running query or an open transaction. Close it and lose uncommitted work?']);
+  expect(await invocations(page)).not.toContain('close_session');
+  accept = true;
+  await close.click();
+  await expect.poll(() => invocations(page)).toContain('close_session');
+  await expect(page.locator('.workspace-notice')).toHaveCount(0);
+});
+
+test('stops a running explain before the window closes', async ({ page }) => {
+  await startExplain(page);
+  answerPrompts(page, true);
+  await closeWindow(page);
+  const calls = await invocations(page);
+  expect(calls.filter(call => ['cancel_explain', 'explain cancelled', 'plugin:window|destroy'].includes(call)))
+    .toEqual(['cancel_explain', 'explain cancelled', 'plugin:window|destroy']);
+});
+
 test('stops a running query before the window closes', async ({ page }) => {
   await startQuery(page, { holdQuery: true });
   const messages = answerPrompts(page, true);

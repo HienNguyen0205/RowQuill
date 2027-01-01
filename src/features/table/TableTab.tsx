@@ -9,8 +9,10 @@ import { EditDiff, TableDialog, type PendingEdit } from './EditDiff';
 import { filtersForKey, indexForeignKeys, referencesForCell } from './foreignKeys';
 import './table.css';
 
-function ValueInput({ column, value, onChange, label = 'Value' }: { column: TableColumn; value: string; onChange: (value: string) => void; label?: string }) {
-  if (column.inputType === 'bool') return <select aria-label={label} value={value} data-autofocus onChange={event => onChange(event.target.value)}><option value="">Select a value</option><option value="true">True</option><option value="false">False</option></select>;
+function ValueInput({ column, value, onChange, label }: { column: TableColumn; value: string; onChange: (value: string) => void; label?: string }) {
+  const t = useMessage();
+  label ??= t('Value');
+  if (column.inputType === 'bool') return <select aria-label={label} value={value} data-autofocus onChange={event => onChange(event.target.value)}><option value="">{t('Select a value')}</option><option value="true">{t('True')}</option><option value="false">{t('False')}</option></select>;
   if (['text', 'varchar', 'bpchar'].includes(column.inputType ?? '')) return <textarea aria-label={label} rows={3} data-autofocus value={value} onChange={event => onChange(event.target.value)} />;
   return <input aria-label={label} data-autofocus value={value} onChange={event => onChange(event.target.value)} spellCheck={false} placeholder={column.dataType} />;
 }
@@ -19,7 +21,7 @@ function CellEditor({ column, initial, onClose, onSave }: { column: TableColumn;
   const t = useMessage();
   const [isNull, setNull] = useState(initial === null);
   const [value, setValue] = useState(initial ?? '');
-  return <TableDialog title={`Edit ${column.name}`} description={column.dataType} onClose={onClose}>
+  return <TableDialog title={t('Edit {name}').replace('{name}', column.name)} description={column.dataType} onClose={onClose}>
     <form onSubmit={event => {
       event.preventDefault();
       if (isNull) onSave(null);
@@ -29,7 +31,7 @@ function CellEditor({ column, initial, onClose, onSave }: { column: TableColumn;
       } else onSave(value);
     }}>
       <div className="table-dialog-content input-stack">{!isNull && <ValueInput column={column} value={value} onChange={setValue} />}
-        {column.nullable && <label><input type="checkbox" checked={isNull} onChange={event => setNull(event.target.checked)} /> Set NULL</label>}</div>
+        {column.nullable && <label><input type="checkbox" checked={isNull} onChange={event => setNull(event.target.checked)} /> <span>{t('Set NULL')}</span></label>}</div>
       <footer className="dialog-footer"><button type="button" className="quiet-button" onClick={onClose}>{t('Cancel')}</button><button className="primary-button" disabled={!isNull && column.inputType === 'bool' && !value}>{t('Stage change')}</button></footer>
     </form>
   </TableDialog>;
@@ -41,10 +43,10 @@ function NewRow({ columns, onClose, onSave }: { columns: TableColumn[]; onClose:
   return <TableDialog title="Insert row" description="Choose values or leave fields to database defaults." onClose={onClose}>
     <form onSubmit={event => { event.preventDefault(); onSave(Object.fromEntries(Object.entries(fields).map(([key, input]) => [key, input.mode === 'null' ? null : input.value]))); }}>
       <div className="table-dialog-content input-stack">{columns.filter(column => column.editable).map(column => <div className="insert-input" key={column.name}>
-        <label>{column.name} <small>{column.dataType}</small><select aria-label={`${column.name} input mode`} value={fields[column.name]?.mode ?? 'default'} onChange={event => {
+        <label>{column.name} <small>{column.dataType}</small><select aria-label={t('{name} input mode').replace('{name}', column.name)} value={fields[column.name]?.mode ?? 'default'} onChange={event => {
           const mode = event.target.value;
           setFields(current => { const next = { ...current }; if (mode === 'default') delete next[column.name]; else next[column.name] = { mode: mode === 'null' ? 'null' : 'value', value: current[column.name]?.value ?? '' }; return next; });
-        }}><option value="default">{column.hasDefault ? 'Default' : 'Omit'}</option><option value="value">Value</option>{column.nullable && <option value="null">NULL</option>}</select></label>
+        }}><option value="default">{t(column.hasDefault ? 'Default' : 'Omit')}</option><option value="value">{t('Value')}</option>{column.nullable && <option value="null">NULL</option>}</select></label>
         {fields[column.name]?.mode === 'value' && <ValueInput column={column} label={column.name} value={fields[column.name]?.value ?? ''} onChange={value => setFields(current => ({ ...current, [column.name]: { mode: 'value', value } }))} />}
       </div>)}</div>
       <footer className="dialog-footer"><button type="button" className="quiet-button" onClick={onClose}>{t('Cancel')}</button><button className="primary-button">{t('Stage insert')}</button></footer>
@@ -243,7 +245,7 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
   const updateSort = (sort: SortOrder) => {
     if (allowNavigate) setRequest(current => ({ ...current, cursor: null, sort: [{ column: columns[sort.column].name, descending: !sort.ascending }] }));
   };
-  return <section className="table-tab" aria-label={`Data for ${object.name}`}>
+  return <section className="table-tab" aria-label={t('Data for {name}').replace('{name}', object.name)}>
     <header className="table-tab-header"><Table2 size={20} /><div><span className="table-schema">{object.database} / {object.schema}</span><h2>{object.name}</h2></div>
       <div className="table-tab-buttons"><button className="quiet-button" disabled={loading || applying} onClick={refresh}><RefreshCw size={14} /> {t('Reload')}</button>
         <button className="quiet-button" disabled={!mutable || !page?.canInsert} onClick={() => setInsert(true)}><Plus size={15} /> {t('Insert row')}</button>
@@ -251,7 +253,7 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
     </header>
     <form className="table-filter" onSubmit={event => { event.preventDefault(); if (allowNavigate && filterColumn) applyFilters([{ column: filterColumn, value: filterNull ? null : filterValue }]); }}>
       <Filter size={15} /><select aria-label={t('Filter column')} value={filterColumn} onChange={event => setFilterColumn(event.target.value)} disabled={!allowNavigate}><option value="">{t('Filter on server')}</option>{columns.filter(column => column.inputType).map(column => <option key={column.name}>{column.name}</option>)}</select>
-      <input aria-label={t('Filter value')} disabled={!allowNavigate || !filterColumn || filterNull} placeholder="Equals" value={filterValue} onChange={event => setFilterValue(event.target.value)} />
+      <input aria-label={t('Filter value')} disabled={!allowNavigate || !filterColumn || filterNull} placeholder={t('Equals')} value={filterValue} onChange={event => setFilterValue(event.target.value)} />
       <label><input type="checkbox" checked={filterNull} disabled={!allowNavigate || !filterColumn} onChange={event => setFilterNull(event.target.checked)} /> NULL</label>
       <button className="quiet-button" disabled={!allowNavigate || !filterColumn}>{t('Filter')}</button>
       {request.reference && request.filters.map(({ column, value }) => <code className="reference-filter" key={column} title={`${column} = ${value}`}>{column} = {value === '' ? "''" : value}</code>)}
@@ -265,9 +267,9 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
       insertDefaults={{ engine, schema: object.schema ?? undefined, table: object.name }}
       table={{ id, marks: display.marks, onSort: updateSort, onEdit: editCell, onDelete: stageDelete, referenceAt, reference: request.reference,
         sort: selectedSort ? { column: columns.findIndex(column => column.name === selectedSort.column), ascending: !selectedSort.descending } : undefined }} />}
-    <footer className="table-paging"><span aria-live="polite">Page {Math.floor((request.cursor ?? 0) / request.pageSize) + 1}{changes.length > 0 && ' · Review or discard changes before navigating'}</span>
-      <div><button className="icon-button" aria-label="Previous page" disabled={!allowNavigate || !request.cursor} onClick={() => setRequest(current => ({ ...current, cursor: Math.max(0, (current.cursor ?? 0) - current.pageSize) }))}><ChevronLeft size={17} /></button>
-      <button className="icon-button" aria-label="Next page" disabled={!allowNavigate || page?.nextCursor == null} onClick={() => setRequest(current => ({ ...current, cursor: page?.nextCursor ?? null }))}><ChevronRight size={17} /></button></div>
+    <footer className="table-paging"><span aria-live="polite">{t('Page {number}').replace('{number}', String(Math.floor((request.cursor ?? 0) / request.pageSize) + 1))}{changes.length > 0 && ` · ${t('Review or discard changes before navigating')}`}</span>
+      <div><button className="icon-button" aria-label={t('Previous page')} disabled={!allowNavigate || !request.cursor} onClick={() => setRequest(current => ({ ...current, cursor: Math.max(0, (current.cursor ?? 0) - current.pageSize) }))}><ChevronLeft size={17} /></button>
+      <button className="icon-button" aria-label={t('Next page')} disabled={!allowNavigate || page?.nextCursor == null} onClick={() => setRequest(current => ({ ...current, cursor: page?.nextCursor ?? null }))}><ChevronRight size={17} /></button></div>
     </footer>
     {choice && <TableDialog title="Choose a referenced row" icon={<ArrowUpRight size={18} />} onClose={() => setChoice(undefined)}>
       <div className="table-dialog-content input-stack">{choice.keys.map((key, index) =>

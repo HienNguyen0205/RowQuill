@@ -28,6 +28,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const exports: unknown[] = [];
     const textExports: unknown[] = [];
     let cancelExport: (() => void) | undefined;
+    let stopExplain: (() => void) | undefined;
     const history: unknown[] = [];
     let releaseRemoval: (() => void) | undefined;
     const plans: (NewPlan & { id: number; createdAt: number })[] = [];
@@ -294,7 +295,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             sessionEngines.set(session, profiles.find((item: typeof example) => item.id === args.connectionId)?.engine ?? 'postgres');
             return session;
           }
-          case 'close_session': case 'release_result': return;
+          case 'close_session': case 'cancel_explain': stopExplain?.(); stopExplain = undefined; return;
+          case 'release_result': return;
           case 'cancel_query': if (!ignoreCancel) window.setTimeout(() => finishQuery?.('cancelled'), 200); return;
           case 'list_plans': return plans.filter(p => p.connectionId === args.connectionId && p.engine === args.engine);
           case 'load_plan': return plans.find(p => p.id === args.id);
@@ -311,7 +313,9 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'explain_query': {
             const { sessionId, mode } = args.request as { sessionId: string; mode: string };
             const engine = sessionEngines.get(sessionId);
-            if (engine === 'postgres') return new Promise(() => {});
+            if (engine === 'postgres') return new Promise((_, reject) => {
+              stopExplain = () => { invocations.push('explain cancelled'); reject({ code: 'explain_cancelled', message: 'The execution plan was cancelled. The session was closed.', retryable: true }); };
+            });
             return { sessionStatus: 'idle', analyzed: mode === 'analyze', root: {
               nodeType: 'Query', children: [{ nodeType: engine === 'mysql' ? 'Table scan on orders' : 'SCAN orders', children: [] }],
             } };

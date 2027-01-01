@@ -266,11 +266,11 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
 
   return <div className="result-grid">
     <div className="grid-tools">
-      {!table && <label className="grid-filter"><Search size={14} /><input aria-label="Filter loaded rows" placeholder="Filter loaded rows" value={filter} onChange={event => { setFilter(event.target.value); setSelection(home); }} /></label>}
+      {!table && <label className="grid-filter"><Search size={14} /><input aria-label={t('Filter loaded rows')} placeholder={t('Filter loaded rows')} value={filter} onChange={event => { setFilter(event.target.value); setSelection(home); }} /></label>}
       <select aria-label={t('Row density')} value={density} onChange={event => onDensity(event.target.value as Density)}><option value="compact">{t('Compact')}</option><option value="normal">{t('Normal')}</option><option value="comfortable">{t('Comfortable')}</option></select>
-      <div className="grid-column-tools"><button className="icon-button" aria-label="Visible columns" aria-expanded={columnsOpen} onClick={() => setColumnsOpen(value => !value)}><Columns3 size={16} /></button>
-        {columnsOpen && <div className="grid-columns" role="group" aria-label="Visible columns" onKeyDown={event => { if (event.key === 'Escape') setColumnsOpen(false); }}>
-          {columns.map((name, index) => <label key={index}><input type="checkbox" aria-label={`${name || 'Column'} ${index + 1}`} checked={!hidden.includes(index)} disabled={visibleColumns.length === 1 && !hidden.includes(index)} onChange={() => { setSelection(home); setHidden(current => current.includes(index) ? current.filter(item => item !== index) : [...current, index]); if (sort?.column === index) setSort(undefined); }} />{name || `Column ${index + 1}`}</label>)}
+      <div className="grid-column-tools"><button className="icon-button" aria-label={t('Visible columns')} aria-expanded={columnsOpen} onClick={() => setColumnsOpen(value => !value)}><Columns3 size={16} /></button>
+        {columnsOpen && <div className="grid-columns" role="group" aria-label={t('Visible columns')} onKeyDown={event => { if (event.key === 'Escape') setColumnsOpen(false); }}>
+          {columns.map((name, index) => <label key={index}><input type="checkbox" aria-label={`${name || t('Column')} ${index + 1}`} checked={!hidden.includes(index)} disabled={visibleColumns.length === 1 && !hidden.includes(index)} onChange={() => { setSelection(home); setHidden(current => current.includes(index) ? current.filter(item => item !== index) : [...current, index]); if (sort?.column === index) setSort(undefined); }} />{name || `${t('Column')} ${index + 1}`}</label>)}
         </div>}
       </div>
       <div className="grid-actions">
@@ -291,12 +291,12 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
           <div className="grid-header" role="row" aria-rowindex={1}>
             <div className="grid-number" role="columnheader" style={{ width: rowNumberWidth }}>#</div>
             {columnItems.map(item => { const id = visibleColumns[item.index]; return <button type="button" className="grid-column" role="columnheader" key={id} aria-colindex={item.index + 2} aria-sort={displaySort?.column === id ? (displaySort.ascending ? 'ascending' : 'descending') : 'none'}
-              style={{ left: item.start, width: item.size }} title={`${columns[id]} · ${table ? 'sort on server' : 'sort loaded rows'}`} onClick={() => {
+              style={{ left: item.start, width: item.size }} title={`${columns[id]} · ${t(table ? 'sort on server' : 'sort loaded rows')}`} onClick={() => {
                 const next = { column: id, ascending: displaySort?.column !== id || !displaySort.ascending };
                 if (table) table.onSort(next); else setSort(next);
                 setSelection(home); vertical.scrollToOffset(0);
               }}>
-              <span>{columns[id] || '(unnamed)'}</span>{displaySort?.column === id && (displaySort.ascending ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+              <span>{columns[id] || t('(unnamed)')}</span>{displaySort?.column === id && (displaySort.ascending ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
             </button>; })}
           </div>
           {rowItems.map(item => <div className="grid-row" role="row" key={rowIds[item.index]} aria-rowindex={item.index + 2} data-source-row={rowIds[item.index]} style={{ transform: `translateY(${item.start}px)`, height: item.size }}>
@@ -318,7 +318,7 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
             {entrances && rowIds[item.index] < 12 && <span className="row-ink" aria-hidden="true" />}
           </div>)}
         </div>
-        {!rowIds.length && <p className="table-no-rows">{running ? 'Waiting for rows…' : table?.reference ? t('No matching row is visible for this foreign key.') : filter ? 'No loaded rows match this filter.' : 'No rows returned.'}</p>}
+        {!rowIds.length && <p className="table-no-rows">{t(running ? 'Waiting for rows…' : table?.reference ? 'No matching row is visible for this foreign key.' : filter ? 'No loaded rows match this filter.' : 'No rows returned.')}</p>}
       </div>
       {inspect && rowId !== undefined && <CellInspector value={value} title={columns[columnId]} row={active.row + 1} close={() => { setInspect(false); scroll.current?.focus(); }} copy={() => copyText(value ?? 'NULL')} />}
     </div>

@@ -1,5 +1,8 @@
-.results-bar { overflow-x: auto; flex-shrink: 0; }
-.result-switch { white-space: nowrap; }
+/* A visible scrollbar would push the grid down while a query runs. */
+.results-bar { overflow-x: auto; scrollbar-width: none; flex-shrink: 0; gap: 12px; }
+.result-switch { white-space: nowrap; flex-shrink: 0; }
+.result-meta { min-width: 0; white-space: nowrap; }
+.result-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .result-comparison { overflow: auto; padding: 12px; }
 .comparison-options { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .comparison-options span { color: var(--muted); }
