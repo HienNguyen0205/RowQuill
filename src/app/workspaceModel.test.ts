@@ -4,6 +4,8 @@ import { defaultLayout, draftOf, holdsWork, sameWorkspace, workspaceWriter } fro
 
 it('restores_unsaved_tabs_and_layout_without_restoring_session', async () => {
   const input = { id: 'first', title: 'notes.sql', text: 'select 2', savedText: 'select 1', connectionId: 'pg', eol: '\n', path: 'D:/notes.sql', selection: { anchorUtf16: 2, focusUtf16: 4 }, sessionId: 'gone' } as WorkspaceDraft & { sessionId: string };
+  const pinned = { ...input, pinned: { columns: ['id'], rows: [['1']], pinnedAt: 123, truncated: false } };
+  expect(draftOf(pinned)).not.toHaveProperty('pinned');
   const snapshot = { activeId: input.id, tabs: [draftOf(input)], layout: { ...defaultLayout, explorerWidth: 300 } };
   const copy = JSON.parse(JSON.stringify(snapshot)) as WorkspaceSnapshot;
   expect(copy.tabs[0]).not.toHaveProperty('sessionId');

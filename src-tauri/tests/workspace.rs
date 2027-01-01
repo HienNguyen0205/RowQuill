@@ -1,9 +1,9 @@
 use rowquill::{
     postgres::connection::profile_from_url,
-    profiles::Profiles,
+    profiles::{Engine, Profiles},
     secrets::MemorySecrets,
     sql_span::TextSelection,
-    workspace::{Draft, Layout, Workspace, WorkspaceSnapshot},
+    workspace::{Draft, Layout, NewPlan, Workspace, WorkspaceSnapshot},
 };
 use std::sync::Arc;
 
@@ -61,7 +61,145 @@ fn upgrades_an_mvp_workspace_with_profiles_history_and_unsaved_sql() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
+}
+
+#[test]
+fn upgrades_v3_without_losing_snippets_and_refuses_a_future_version() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(include_str!("../migrations/001_init.sql"))
+        .unwrap();
+    old.execute_batch(include_str!("../migrations/002_workspace.sql"))
+        .unwrap();
+    old.execute_batch(include_str!("../migrations/003_productivity.sql"))
+        .unwrap();
+    old.execute(
+        "INSERT INTO productivity VALUES (1, ?1)",
+        [r#"{"snippets":[{"id":"s","title":"test","sql":"SELECT 1"}]}"#],
+    )
+    .unwrap();
+    let workspace = Workspace::open(&path).unwrap();
+    assert_eq!(
+        workspace.productivity().unwrap().snippets[0].sql,
+        "SELECT 1"
+    );
+    assert!(workspace.plans("local", Engine::Sqlite).unwrap().is_empty());
+    old.execute_batch("PRAGMA user_version = 5").unwrap();
+    assert_eq!(
+        Workspace::open(&path).err().unwrap().code,
+        "storage_version"
+    );
+}
+
+fn sample_plan() -> NewPlan {
+    NewPlan {
+        connection_id: "local".into(),
+        connection_label: "Test".into(),
+        engine: Engine::Postgres,
+        sql: "SELECT 1".into(),
+        plan: serde_json::json!({
+            "root": {"nodeType": "Result", "children": []},
+            "analyzed": false
+        }),
+    }
+}
+
+#[test]
+fn saved_plans_round_trip_by_connection_and_engine() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let workspace = Workspace::open(&path).unwrap();
+    let first = workspace.save_plan(&sample_plan()).unwrap();
+    let mut plan = sample_plan();
+    plan.sql = format!("SELECT '{}'", "ắ".repeat(205));
+    plan.plan["sessionStatus"] = "idle".into();
+    let second = workspace.save_plan(&plan).unwrap();
+    workspace
+        .save_plan(&NewPlan {
+            engine: Engine::Sqlite,
+            ..sample_plan()
+        })
+        .unwrap();
+    workspace
+        .save_plan(&NewPlan {
+            connection_id: "other".into(),
+            ..sample_plan()
+        })
+        .unwrap();
+    drop(workspace);
+
+    let reopened = Workspace::open(&path).unwrap();
+    let summaries = reopened.plans("local", Engine::Postgres).unwrap();
+    assert_eq!(
+        summaries.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        [second, first]
+    );
+    assert_eq!(
+        summaries[0].sql,
+        plan.sql.chars().take(200).collect::<String>()
+    );
+    assert_eq!(summaries[0].connection_label, "Test");
+    assert!(summaries[0].created_at >= 1_000_000_000_000);
+    let loaded = reopened.plan(second).unwrap();
+    assert_eq!(loaded.id, second);
+    assert_eq!(loaded.sql, plan.sql);
+    assert_eq!(loaded.plan, sample_plan().plan);
+    assert_eq!(loaded.created_at, summaries[0].created_at);
+    reopened.delete_plan(second).unwrap();
+    assert!(reopened.plan(second).is_err());
+    assert_eq!(reopened.plans("local", Engine::Postgres).unwrap().len(), 1);
+    assert_eq!(reopened.plan(first).unwrap().sql, "SELECT 1");
+}
+
+#[test]
+fn deleted_plan_handles_never_refer_to_another_connection() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = Workspace::open(&directory.path().join("workspace.sqlite")).unwrap();
+    let mut plan = sample_plan();
+    let deleted = workspace.save_plan(&plan).unwrap();
+    workspace.delete_plan(deleted).unwrap();
+    plan.connection_id = "another".into();
+    let fresh = workspace.save_plan(&plan).unwrap();
+    assert_ne!(fresh, deleted);
+    assert!(workspace.plan(deleted).is_err());
+}
+
+#[test]
+fn saved_plans_have_limits() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = Workspace::open(&directory.path().join("workspace.sqlite")).unwrap();
+    let mut large = sample_plan();
+    large.plan["root"]["nodeType"] = "x".repeat(1024 * 1024).into();
+    assert_eq!(workspace.save_plan(&large).unwrap_err().code, "plan_size");
+    let mut sensitive = sample_plan();
+    sensitive.sql = "CREATE USER u IDENTIFIED BY 'x'".into();
+    assert_eq!(
+        workspace.save_plan(&sensitive).unwrap_err().code,
+        "plan_password"
+    );
+    sensitive.sql = "SELECT * FROM t".into();
+    sensitive.plan["root"]["nodeType"] = "Filter: (password = 'x')".into();
+    assert_eq!(
+        workspace.save_plan(&sensitive).unwrap_err().code,
+        "plan_password"
+    );
+    let plan = sample_plan();
+    let first = workspace.save_plan(&plan).unwrap();
+    for _ in 1..100 {
+        workspace.save_plan(&plan).unwrap();
+    }
+    let other = NewPlan {
+        connection_id: "other".into(),
+        ..sample_plan()
+    };
+    assert_eq!(workspace.save_plan(&other).unwrap_err().code, "plan_limit");
+    let saved = workspace.plans("local", Engine::Postgres).unwrap();
+    assert_eq!(saved.len(), 100);
+    assert_eq!(saved.last().unwrap().id, first);
+    workspace.delete_plan(first).unwrap();
+    workspace.save_plan(&other).unwrap();
 }
 
 #[test]

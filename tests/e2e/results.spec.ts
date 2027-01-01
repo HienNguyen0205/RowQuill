@@ -1,6 +1,27 @@
 import { expect, test } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
+test('pins a result across runs, compares the loaded rows and unpins', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  const run = page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ });
+  await run.click();
+  await page.getByRole('button', { name: 'Pin result' }).click();
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('SELECT * FROM changed_orders');
+  await run.click();
+  await expect(page.getByRole('gridcell', { name: 'New city' })).toBeVisible();
+  await page.getByRole('button', { name: 'Compare', exact: true }).click();
+  for (const label of ['1 Added', '1 Removed', '1 Changed']) await expect(page.getByText(label, { exact: true })).toBeVisible();
+  const pinned = page.getByRole('button', { name: /^Pinned/ });
+  await pinned.click();
+  await expect(page.getByRole('button', { name: 'Export results' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Unpin result' }).click();
+  await expect(pinned).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Compare', exact: true })).toHaveCount(0);
+});
+
 test('copies the selection and exports visible results in the chosen format', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => {
@@ -78,6 +99,19 @@ test('large results stay virtualized and export exactly the visible rows and col
   expect(spec.rowIds).toEqual([0]);
   expect(spec.columnIds).toHaveLength(11);
   expect(spec.columnIds).not.toContain(1);
+});
+
+test('the grid stays in place when the query finishes', async ({ page }) => {
+  await mountFixture(page, { holdQuery: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ }).click();
+  const progress = page.getByRole('status').filter({ hasText: 'Running query' });
+  await expect(progress).toBeVisible();
+  const header = page.getByRole('grid', { name: 'Query result grid' }).getByRole('columnheader', { name: 'n', exact: true });
+  const before = await header.boundingBox();
+  await page.evaluate(() => (window as unknown as { __rowquillFixture: { finishQuery(status: string): void } }).__rowquillFixture.finishQuery('succeeded'));
+  await expect(progress).toHaveCount(0);
+  expect(await header.boundingBox()).toEqual(before);
 });
 
 test('keeps rows interactive and only animates the first 12 rows of each result set', async ({ page }) => {

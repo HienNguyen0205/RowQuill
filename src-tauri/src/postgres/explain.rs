@@ -9,7 +9,7 @@ pub enum ExplainMode {
     Analyze,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all(serialize = "camelCase"))]
 pub struct PlanNode {
     #[serde(rename(deserialize = "Node Type"))]
@@ -54,19 +54,18 @@ struct Payload {
     execution_time: Option<f64>,
 }
 
-pub(crate) fn explain_sql(
+pub(crate) fn validate_request(
     sql: &str,
     mode: ExplainMode,
     confirmed: bool,
-) -> Result<String, AppError> {
+) -> Result<(), AppError> {
     if mode == ExplainMode::Analyze && !confirmed {
         return Err(AppError::new(
             "analyze_confirmation",
-            "Confirm that PostgreSQL may execute this statement before running EXPLAIN ANALYZE.",
+            "Confirm that the database may execute this statement before running EXPLAIN ANALYZE.",
             false,
         ));
     }
-    validate_single_query(sql)?;
     if sql.len() > 8 * 1024 * 1024 {
         return Err(AppError::new(
             "explain_sql",
@@ -74,6 +73,22 @@ pub(crate) fn explain_sql(
             false,
         ));
     }
+    Ok(())
+}
+
+pub(crate) fn timed_out(limit: std::time::Duration) -> AppError {
+    AppError::new(
+        "explain_timeout",
+        format!(
+            "The execution plan exceeded its {}-second time limit. The session was closed.",
+            limit.as_secs()
+        ),
+        true,
+    )
+}
+
+pub(crate) fn explain_sql(sql: &str, mode: ExplainMode) -> Result<String, AppError> {
+    validate_single_query(sql)?;
     let analyze = if mode == ExplainMode::Analyze {
         ", ANALYZE TRUE"
     } else {

@@ -1,0 +1,9 @@
+.plan-tools, .plan-tools label, .plan-diff li, .node-metrics { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.plan-tools { margin: 8px 0; }
+.plan-tools select { max-width: min(420px, 45vw); }
+.plan-comparison { max-width: 100%; }
+.plan-statements { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.plan-statements .plan-sql { max-height: 120px; overflow: auto; margin: 4px 0; }
+.plan-diff { list-style: none; padding: 0; margin: 8px 0; }
+.plan-diff li { border-bottom: 1px solid var(--line); padding-block: 5px; overflow-wrap: anywhere; }
+.node-metrics { color: var(--muted); font: 12px var(--mono); }

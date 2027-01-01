@@ -48,6 +48,14 @@ enum SessionDriver {
 }
 
 impl SessionDriver {
+    fn engine(&self) -> Engine {
+        match self {
+            Self::Postgres { .. } => Engine::Postgres,
+            Self::Mysql(_) => Engine::Mysql,
+            Self::Sqlite(_) => Engine::Sqlite,
+        }
+    }
+
     async fn status(&self) -> SessionStatus {
         match self {
             Self::Postgres {
@@ -125,8 +133,8 @@ struct SessionCommand<'a> {
     sessions: &'a Sessions,
     id: &'a str,
     token: String,
-    connection: Arc<PgConnection>,
-    observer: Arc<SessionObserver>,
+    driver: SessionDriver,
+    limit: Duration,
     retire: bool,
     read_only: bool,
 }
@@ -327,7 +335,7 @@ impl Sessions {
                 false,
             ));
         }
-        let (driver, ranges, run, read_only) = {
+        let (driver, engine, ranges, run, read_only) = {
             let mut registry = self.registry();
             if registry.runs.contains_key(&run_id) {
                 return Err(AppError::new(
@@ -348,23 +356,21 @@ impl Sessions {
                     true,
                 ));
             }
-            let ranges = match (&session.driver, mode) {
-                (SessionDriver::Postgres { .. }, QueryMode::Statement) => {
-                    sql_span::validate_single_query(&sql)?;
+            let engine = session.driver.engine();
+            let ranges = match mode {
+                QueryMode::Script => sql_span::script_ranges(&sql, engine)?,
+                QueryMode::Statement => {
+                    if engine == Engine::Postgres {
+                        sql_span::validate_single_query(&sql)?;
+                    } else if sql.trim().is_empty() {
+                        return Err(AppError::new(
+                            "no_statement",
+                            "Place the cursor in a SQL statement or select one.",
+                            false,
+                        ));
+                    }
                     std::iter::once(0..sql.len()).collect()
                 }
-                (SessionDriver::Postgres { .. }, QueryMode::Script) => {
-                    sql_span::script_ranges(&sql)?
-                }
-                (_, QueryMode::Statement) if !sql.trim().is_empty() => Vec::new(),
-                (_, QueryMode::Statement) => {
-                    return Err(AppError::new(
-                        "no_statement",
-                        "Place the cursor in a SQL statement or select one.",
-                        false,
-                    ));
-                }
-                (_, QueryMode::Script) => return Err(driver::unsupported()),
             };
             session.active = Some(run_id.clone());
             let driver = session.driver.clone();
@@ -376,17 +382,12 @@ impl Sessions {
                 send,
             ));
             registry.runs.insert(run_id.clone(), run.clone());
-            (driver, ranges, run, read_only)
+            (driver, engine, ranges, run, read_only)
         };
         let session_id = session_id.to_owned();
         let sessions = self.clone();
         tokio::spawn(async move {
             let (mut finished, close) = query::contained(&run, async {
-                let engine = match &driver {
-                    SessionDriver::Postgres { .. } => Engine::Postgres,
-                    SessionDriver::Mysql(_) => Engine::Mysql,
-                    SessionDriver::Sqlite(_) => Engine::Sqlite,
-                };
                 if read_only && let Err(error) = console_safety::require_read_only(engine, &sql) {
                     let finished = query::finished(
                         &run,
@@ -403,9 +404,11 @@ impl Sessions {
                         query::execute(connection, &run, &sql, &ranges, read_only).await
                     }
                     SessionDriver::Mysql(connection) => {
-                        connection.execute(&run, &sql, read_only).await
+                        connection.execute(&run, &sql, &ranges, read_only).await
                     }
-                    SessionDriver::Sqlite(connection) => connection.execute(run.clone(), sql).await,
+                    SessionDriver::Sqlite(connection) => {
+                        connection.execute(run.clone(), sql, ranges).await
+                    }
                 }
             })
             .await;
@@ -456,21 +459,14 @@ impl Sessions {
                 true,
             ));
         }
-        let SessionDriver::Postgres {
-            connection,
-            observer,
-        } = &session.driver
-        else {
-            return Err(driver::unsupported());
-        };
         let token = Uuid::new_v4().to_string();
         session.active = Some(token.clone());
         Ok(SessionCommand {
             sessions: self,
             id,
             token,
-            connection: connection.clone(),
-            observer: observer.clone(),
+            driver: session.driver.clone(),
+            limit: session.query_timeout,
             retire: true,
             read_only: session.read_only,
         })
@@ -484,12 +480,20 @@ impl Sessions {
         confirm_unknown: bool,
     ) -> Result<TransactionReport, AppError> {
         let mut command = self.reserve(owner, id)?;
+        let SessionDriver::Postgres {
+            connection,
+            observer,
+        } = &command.driver
+        else {
+            command.retire = false;
+            return Err(driver::unsupported());
+        };
         if command.read_only {
             command.retire = false;
             return Err(console_safety::read_only_error());
         }
         if matches!(action, TransactionAction::Commit) {
-            let error = match command.observer.status(&command.connection).await {
+            let error = match observer.status(connection).await {
                 SessionStatus::Unknown if !confirm_unknown => Some(AppError::new(
                     "transaction_unknown",
                     "Confirm committing a transaction whose state could not be verified.",
@@ -512,13 +516,11 @@ impl Sessions {
             TransactionAction::Commit => "COMMIT",
             TransactionAction::Rollback => "ROLLBACK",
         };
-        let result = tokio::time::timeout(
-            Duration::from_secs(15),
-            command.connection.client.simple_query(sql),
-        )
-        .await;
+        let result =
+            tokio::time::timeout(Duration::from_secs(15), connection.client.simple_query(sql))
+                .await;
         let (status, error) = match result {
-            Ok(Ok(_)) => (command.observer.status(&command.connection).await, None),
+            Ok(Ok(_)) => (observer.status(connection).await, None),
             Ok(Err(error))
                 if error.as_db_error().is_some()
                     && !error.is_closed()
@@ -526,7 +528,7 @@ impl Sessions {
                         || commit_was_rejected(&error)) =>
             {
                 (
-                    command.observer.status(&command.connection).await,
+                    observer.status(connection).await,
                     Some(crate::postgres::table::table_error(error)),
                 )
             }
@@ -560,21 +562,43 @@ impl Sessions {
         mode: ExplainMode,
         confirmed: bool,
     ) -> Result<ExplainPlan, AppError> {
-        let explain_sql = explain::explain_sql(sql, mode, confirmed)?;
+        explain::validate_request(sql, mode, confirmed)?;
         let mut command = self.reserve(owner, id)?;
         if command.read_only {
             let allowed = if mode == ExplainMode::Analyze {
                 Err(console_safety::read_only_error())
             } else {
-                console_safety::require_read_only(Engine::Postgres, sql)
+                console_safety::require_read_only(command.driver.engine(), sql)
             };
             if let Err(error) = allowed {
                 command.retire = false;
                 return Err(error);
             }
         }
-        let limit = command.observer.profile.query_timeout_seconds;
-        let client = &command.connection.client;
+        let limit = command.limit;
+        let SessionDriver::Postgres {
+            connection,
+            observer,
+        } = &command.driver
+        else {
+            let (root, closed) = match &command.driver {
+                SessionDriver::Mysql(conn) => conn.explain(sql, mode, limit).await,
+                SessionDriver::Sqlite(conn) => conn.explain(sql, mode, limit).await,
+                SessionDriver::Postgres { .. } => unreachable!(),
+            };
+            command.retire = closed;
+            return Ok(ExplainPlan {
+                root: root?,
+                planning_time: None,
+                execution_time: None,
+                analyzed: mode == ExplainMode::Analyze,
+                session_status: command.driver.status().await,
+            });
+        };
+        command.retire = false;
+        let explain_sql = explain::explain_sql(sql, mode)?;
+        command.retire = true;
+        let client = &connection.client;
         let read_only = command.read_only;
         let plan = async {
             if read_only {
@@ -592,24 +616,17 @@ impl Sessions {
             }
             result
         };
-        match tokio::time::timeout(Duration::from_secs(limit.into()), plan).await {
+        match tokio::time::timeout(limit, plan).await {
             Ok(result) => {
                 command.retire = client.is_closed()
                     || matches!(&result, Err(error) if error.code == "read_only_session");
                 let mut plan = result?;
-                plan.session_status = command.observer.status(&command.connection).await;
+                plan.session_status = observer.status(connection).await;
                 Ok(plan)
             }
             Err(_) => {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(5), command.connection.cancel()).await;
-                Err(AppError::new(
-                    "explain_timeout",
-                    format!(
-                        "The execution plan exceeded its {limit}-second time limit. The session was closed."
-                    ),
-                    true,
-                ))
+                let _ = tokio::time::timeout(Duration::from_secs(5), connection.cancel()).await;
+                Err(explain::timed_out(limit))
             }
         }
     }

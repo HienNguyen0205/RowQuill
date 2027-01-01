@@ -1,21 +1,26 @@
-use super::{charge_page, child, hex_bytes, page_query, qualified, read_only_page, unavailable};
+use super::plan;
+use super::{
+    Access, charge_page, child, hex_bytes, page_query, qualified, table_page, unavailable,
+};
+use crate::postgres::explain::{self, ExplainMode, PlanNode};
 use crate::{
     catalog::{ObjectKind, ObjectRef},
     error::AppError,
     postgres::{
         connection::ConnectionTest,
         details::{ForeignKey, ObjectDetails},
-        table::{Column, TableBrowseRequest, TablePage, TableRow},
+        table::{Column, RowIdentity, TableBrowseRequest, TablePage, TableRow},
     },
     profiles::ConnectionProfile,
     query::{self, Cells, Progress, ResultBatch, Run, RunStatus, SessionStatus, Stop},
-    sql_span::{sqlite_query_span, starts_commit},
+    sql_span::{sqlite_query_span, starts_commit, utf16_offset},
 };
 use rusqlite::{
     Batch, Connection, Error, ErrorCode, InterruptHandle, OpenFlags, OptionalExtension, Row,
     fallible_iterator::FallibleIterator, params, params_from_iter, types::ValueRef,
 };
 use std::{
+    ops::Range,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -29,7 +34,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-fn worker_error() -> AppError {
+pub(super) fn worker_error() -> AppError {
     AppError::new(
         "sqlite_worker",
         "The SQLite worker stopped before the operation finished.",
@@ -162,10 +167,67 @@ impl Session {
         }
     }
 
+    pub(crate) async fn explain(
+        self: &Arc<Self>,
+        sql: &str,
+        mode: ExplainMode,
+        limit: Duration,
+    ) -> (Result<PlanNode, AppError>, bool) {
+        if mode == ExplainMode::Analyze {
+            return (
+                Err(AppError::new(
+                    "explain_analyze",
+                    "SQLite does not measure query plans. Use Explain instead.",
+                    false,
+                )),
+                false,
+            );
+        }
+        let worker = self.clone();
+        let sql = sql.to_owned();
+        let task = spawn_blocking(move || {
+            let sql = &sql[crate::sql_span::sqlite_query_span(&sql)?];
+            // PRAGMAs may have side effects even at prepare time.
+            match crate::sql_span::sqlite_word(sql)
+                .0
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "SELECT" | "WITH" | "VALUES" | "INSERT" | "REPLACE" | "UPDATE" | "DELETE" => (),
+                _ => return Err(plan::unreadable()),
+            }
+            let conn = worker.conn.lock().map_err(|_| worker_error())?;
+            let text = format!("EXPLAIN QUERY PLAN\n{sql}");
+            let mut statements = Batch::new(&conn, &text);
+            let mut stmt = statements
+                .next()
+                .map_err(query_error)?
+                .ok_or_else(plan::unreadable)?;
+            if statements.next().map_err(query_error)?.is_some() {
+                return Err(query_error(Error::MultipleStatement));
+            }
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(3)?)))
+                .map_err(query_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(query_error)?;
+            plan::sqlite_tree(rows)
+        });
+        match timeout(limit, task).await {
+            Ok(Ok(result)) => (result, false),
+            Ok(Err(_)) => (Err(worker_error()), true),
+            Err(_) => {
+                self.interrupt.interrupt();
+                (Err(explain::timed_out(limit)), true)
+            }
+        }
+    }
+
     pub(crate) async fn execute(
         self: &Arc<Self>,
         run: Arc<Run>,
         sql: String,
+        ranges: Vec<Range<usize>>,
     ) -> (query::QueryEvent, bool) {
         let started = Instant::now();
         let worker = self.clone();
@@ -177,11 +239,7 @@ impl Session {
             conn.progress_handler(1_000, Some(move || stop.stop_reason() != Stop::None))
                 .map_err(|_| worker_error())?;
             let mut progress = Progress::default();
-            let result = if worker_run.stop_reason() == Stop::None {
-                receive(&conn, &worker_run, &sql, &mut progress, &runtime)
-            } else {
-                Ok(Completion::Skipped)
-            };
+            let result = receive_script(&conn, &worker_run, &sql, &ranges, &mut progress, &runtime);
             worker
                 .autocommit
                 .store(conn.is_autocommit(), Ordering::Relaxed);
@@ -264,10 +322,42 @@ fn sqlite_outcome(
     }
 }
 
+fn receive_script(
+    conn: &Connection,
+    run: &Run,
+    sql: &str,
+    ranges: &[Range<usize>],
+    progress: &mut Progress,
+    runtime: &Handle,
+) -> Result<Completion, AppError> {
+    let mut completion = Completion::Skipped;
+    for (index, range) in ranges.iter().enumerate() {
+        if run.stop_reason() != Stop::None {
+            return Ok(Completion::Skipped);
+        }
+        completion = receive(
+            conn,
+            run,
+            &sql[range.clone()],
+            index as u32,
+            progress,
+            runtime,
+        )
+        .map_err(|mut error| {
+            if ranges.len() > 1 {
+                error.sql_position = Some(utf16_offset(&sql[..range.start]));
+            }
+            error
+        })?;
+    }
+    Ok(completion)
+}
+
 fn receive(
     conn: &Connection,
     run: &Run,
     sql: &str,
+    index: u32,
     progress: &mut Progress,
     runtime: &Handle,
 ) -> Result<Completion, AppError> {
@@ -281,7 +371,7 @@ fn receive(
     }
     let write = !statement.readonly() || starts_commit(sql);
     let columns: Vec<_> = statement.column_names().map(str::to_owned).collect();
-    let mut batch = ResultBatch::new(run, progress, 0);
+    let mut batch = ResultBatch::new(run, progress, index);
     let count = columns.len();
     batch.start(columns);
     if run.stop_reason() != Stop::None {
@@ -367,8 +457,11 @@ pub(super) async fn children(
     }).await
 }
 
-fn columns(conn: &Connection, object: &ObjectRef) -> Result<(Vec<Column>, Vec<String>), AppError> {
-    let mut statement = conn.prepare("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_xinfo(?, 'main') WHERE hidden <> 1 ORDER BY cid").map_err(query_error)?;
+pub(super) fn columns(
+    conn: &Connection,
+    object: &ObjectRef,
+) -> Result<(Vec<Column>, Vec<String>), AppError> {
+    let mut statement = conn.prepare("SELECT name, type, \"notnull\", dflt_value, pk, hidden FROM pragma_table_xinfo(?, 'main') WHERE hidden <> 1 ORDER BY cid").map_err(query_error)?;
     let mut keys = Vec::new();
     let rows = statement
         .query_map([&object.name], |row| {
@@ -378,9 +471,14 @@ fn columns(conn: &Connection, object: &ObjectRef) -> Result<(Vec<Column>, Vec<St
             if primary_key > 0 {
                 keys.push((primary_key, name.clone()));
             }
+            let blob = data_type.to_ascii_uppercase().contains("BLOB");
+            let editable = row.get::<_, i64>(5)? == 0
+                && !blob
+                && !data_type.is_empty()
+                && !data_type.eq_ignore_ascii_case("ANY");
             Ok(Column {
                 name,
-                input_type: (!data_type.eq_ignore_ascii_case("BLOB")).then(|| "text".into()),
+                input_type: (!blob).then(|| "text".into()),
                 data_type: if data_type.is_empty() {
                     "ANY".into()
                 } else {
@@ -388,14 +486,29 @@ fn columns(conn: &Connection, object: &ObjectRef) -> Result<(Vec<Column>, Vec<St
                 },
                 type_oid: 0,
                 nullable: !row.get::<_, bool>(2)? && primary_key == 0,
-                editable: false,
+                editable,
                 has_default: row.get::<_, Option<String>>(3)?.is_some(),
             })
         })
         .map_err(query_error)?;
-    let columns: Vec<_> = rows.collect::<Result<_, _>>().map_err(query_error)?;
+    let mut columns: Vec<_> = rows.collect::<Result<_, _>>().map_err(query_error)?;
     if columns.is_empty() {
         return Err(unavailable());
+    }
+    // Only an INTEGER PRIMARY KEY alias of the rowid gets an implicit default.
+    if let [(_, key)] = keys.as_slice()
+        && let Some(column) = columns
+            .iter_mut()
+            .find(|c| &c.name == key && c.data_type.eq_ignore_ascii_case("INTEGER"))
+        && !conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_index_list(?, 'main') WHERE origin = 'pk')",
+                [&object.name],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(query_error)?
+    {
+        column.has_default = true;
     }
     keys.sort_by_key(|key| key.0);
     Ok((columns, keys.into_iter().map(|(_, name)| name).collect()))
@@ -422,6 +535,17 @@ pub(super) fn row_id(
     }))
 }
 
+pub(super) fn version(row: &Row<'_>, count: usize) -> String {
+    use std::borrow::Cow;
+    super::row_version((0..count).map(|index| match row.get_ref_unwrap(index) {
+        ValueRef::Null => (0, Cow::Borrowed(&[][..])),
+        ValueRef::Integer(n) => (1, Cow::Owned(n.to_le_bytes().to_vec())),
+        ValueRef::Real(n) => (2, Cow::Owned(n.to_le_bytes().to_vec())),
+        ValueRef::Text(bytes) => (3, Cow::Borrowed(bytes)),
+        ValueRef::Blob(bytes) => (4, Cow::Borrowed(bytes)),
+    }))
+}
+
 pub(super) async fn browse(
     profile: &ConnectionProfile,
     request: &TableBrowseRequest,
@@ -433,6 +557,13 @@ pub(super) async fn browse(
     read(profile, move |conn| {
         let (columns, keys) = columns(conn, &request.object)?;
         let row_id = row_id(conn, &request.object.name, &columns)?;
+        let reason = if profile_copy.sqlite_read_only {
+            Some("The SQLite file is open read-only.")
+        } else if row_id.is_none() {
+            Some("Only ordinary SQLite tables with an accessible rowid can be edited.")
+        } else {
+            None
+        };
         let (sql, values) = page_query(
             profile_copy.engine,
             &request,
@@ -466,23 +597,48 @@ pub(super) async fn browse(
             .map_err(query_error)?;
         let mut rows = Vec::new();
         let mut bytes = 0;
+        let mut render_real = conn
+            .prepare("SELECT CAST(? AS TEXT)")
+            .map_err(query_error)?;
         while let Some(row) = raw.next().map_err(query_error)? {
-            let Cells { values, binary } = cells(row, columns.len());
+            let Cells { mut values, binary } = cells(row, columns.len());
+            // Match SQLite's text filters without rounding the raw REAL used for the version.
+            for (index, value) in values.iter_mut().enumerate() {
+                if columns[index].input_type.is_some()
+                    && let ValueRef::Real(n) = row.get_ref_unwrap(index)
+                {
+                    *value = Some(
+                        render_real
+                            .query_row([n], |r| r.get(0))
+                            .map_err(query_error)?,
+                    );
+                }
+            }
+            let identity = row_id.map(|_| RowIdentity {
+                original_pk: vec![row.get_unwrap::<_, i64>(columns.len()).to_string()],
+                row_version: version(row, columns.len()),
+            });
             let row = TableRow {
                 cells: values,
                 binary,
-                identity: None,
+                identity,
             };
             charge_page(&mut bytes, &row)?;
             rows.push(row);
         }
-        Ok(read_only_page(
+        Ok(table_page(
             &profile_copy,
             &request,
             columns,
             keys,
             foreign_keys,
             rows,
+            Access {
+                reason,
+                insert: true,
+                update: true,
+                delete: true,
+            },
         ))
     })
     .await

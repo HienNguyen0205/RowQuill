@@ -1,13 +1,16 @@
 use crate::catalog::{Catalog, CatalogPage, ObjectRef};
 use crate::export::{self, ExportReport, ExportSpec, ResultCache};
 use crate::postgres::{
-    edits::{self, EditBatch, EditReport},
+    edits::{EditBatch, EditReport},
     table::{TableBrowseRequest, TablePage},
 };
 use crate::sql_assist::{self, CompletionItem, CompletionRequest};
 use crate::sql_parameters::{self, ParameterValues};
 use crate::sql_span::{self, StatementSpan, TextSelection};
-use crate::workspace::{HistoryPage, ProductivitySettings, Workspace, WorkspaceSnapshot};
+use crate::workspace::{
+    HistoryPage, NewPlan, PlanSummary, ProductivitySettings, SavedPlan, Workspace,
+    WorkspaceSnapshot,
+};
 use crate::{
     driver,
     error::AppError,
@@ -80,18 +83,6 @@ pub(crate) fn credentials<'a>(
         ssh: ssh.as_deref().map(String::as_str),
         reuse_tunnel,
     }
-}
-
-async fn connect_saved(
-    profiles: &Profiles,
-    profile: &ConnectionProfile,
-) -> Result<connection::PgConnection, AppError> {
-    if profile.engine != Engine::Postgres {
-        return Err(driver::unsupported());
-    }
-    let password = profiles.database_secret_for(profile).await?;
-    let ssh = profiles.ssh_password_for(profile)?;
-    connection::connect_with_credentials(profile, credentials(&password, &ssh, true)).await
 }
 
 #[tauri::command]
@@ -345,14 +336,9 @@ pub(crate) async fn apply_table_edits(
     request: EditBatch,
 ) -> Result<EditReport, AppError> {
     let profile = profiles.get(&request.table.object.connection_id)?;
-    if profile.engine != Engine::Postgres {
-        return Err(driver::unsupported());
-    }
-    if let Some(report) = edits::reject_retargeted(&profile, &request) {
-        return Ok(report);
-    }
-    let mut connection = connect_saved(&profiles, &profile).await?;
-    Ok(edits::apply(&mut connection.client, &profile, &request).await)
+    let password = profiles.database_secret_for(&profile).await?;
+    let ssh = profiles.ssh_password_for(&profile)?;
+    driver::apply_edits(&profile, credentials(&password, &ssh, true), &request).await
 }
 
 #[tauri::command]
@@ -884,6 +870,30 @@ pub(crate) fn save_productivity_settings(
     settings: ProductivitySettings,
 ) -> Result<(), AppError> {
     workspace.save_productivity(&settings)
+}
+
+#[tauri::command]
+pub(crate) fn save_plan(workspace: State<'_, Workspace>, plan: NewPlan) -> Result<i64, AppError> {
+    workspace.save_plan(&plan)
+}
+
+#[tauri::command]
+pub(crate) fn list_plans(
+    workspace: State<'_, Workspace>,
+    connection_id: String,
+    engine: Engine,
+) -> Result<Vec<PlanSummary>, AppError> {
+    workspace.plans(&connection_id, engine)
+}
+
+#[tauri::command]
+pub(crate) fn load_plan(workspace: State<'_, Workspace>, id: i64) -> Result<SavedPlan, AppError> {
+    workspace.plan(id)
+}
+
+#[tauri::command]
+pub(crate) fn delete_plan(workspace: State<'_, Workspace>, id: i64) -> Result<(), AppError> {
+    workspace.delete_plan(id)
 }
 
 #[tauri::command]

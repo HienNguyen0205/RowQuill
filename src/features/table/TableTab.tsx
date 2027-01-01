@@ -38,7 +38,7 @@ function CellEditor({ column, initial, onClose, onSave }: { column: TableColumn;
 function NewRow({ columns, onClose, onSave }: { columns: TableColumn[]; onClose: () => void; onSave: (values: EditValues) => void }) {
   const t = useMessage();
   const [fields, setFields] = useState<Record<string, { mode: 'value' | 'null'; value: string }>>({});
-  return <TableDialog title="Insert row" description="Choose values or leave fields to PostgreSQL defaults." onClose={onClose}>
+  return <TableDialog title="Insert row" description="Choose values or leave fields to database defaults." onClose={onClose}>
     <form onSubmit={event => { event.preventDefault(); onSave(Object.fromEntries(Object.entries(fields).map(([key, input]) => [key, input.mode === 'null' ? null : input.value]))); }}>
       <div className="table-dialog-content input-stack">{columns.filter(column => column.editable).map(column => <div className="insert-input" key={column.name}>
         <label>{column.name} <small>{column.dataType}</small><select aria-label={`${column.name} input mode`} value={fields[column.name]?.mode ?? 'default'} onChange={event => {
@@ -162,6 +162,11 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
     const row = display.displayIds[displayRow];
     const prior = changes.find(change => change.row === row)?.operation;
     if (!mutable || !column?.editable || prior?.kind === 'delete' || (prior?.kind !== 'insert' && !page?.canUpdate)) return;
+    if (page?.rows[row]?.binary?.includes(index)) {
+      setError(t('Binary values cannot be edited in the grid.'));
+      return;
+    }
+    setError('');
     setCell({ index: row, column, value: display.rows[displayRow][index] });
   }
 

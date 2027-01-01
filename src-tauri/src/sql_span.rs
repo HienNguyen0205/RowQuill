@@ -16,7 +16,7 @@ pub struct StatementSpan {
     pub end_utf16: u32,
 }
 
-fn utf16_offset(text: &str) -> u32 {
+pub(crate) fn utf16_offset(text: &str) -> u32 {
     text.encode_utf16().count() as u32
 }
 
@@ -214,7 +214,7 @@ pub(crate) fn parameter_ranges(
     while i < bytes.len() {
         if line_comment(bytes, i, engine) {
             i = sql[i..]
-                .find(['\n', '\r'])
+                .find(|ch| line_end(ch, engine))
                 .map_or(bytes.len(), |end| i + end);
         } else if bytes[i..].starts_with(b"/*") {
             i = comment_end(sql, i, engine).unwrap_or(bytes.len());
@@ -276,13 +276,17 @@ pub(crate) fn parameter_ranges(
     Ok(ranges)
 }
 
-fn sqlite_word(mut text: &str) -> (&str, &str) {
+fn line_end(ch: char, engine: Engine) -> bool {
+    ch == '\n' || (ch == '\r' && engine == Engine::Postgres)
+}
+
+pub(crate) fn sqlite_word(mut text: &str) -> (&str, &str) {
     loop {
         text = text.trim_start_matches(|character: char| {
             character.is_ascii_whitespace() || character == '\u{feff}'
         });
         if let Some(line) = text.strip_prefix("--") {
-            text = line.find(['\r', '\n']).map_or("", |end| &line[end..]);
+            text = line.find('\n').map_or("", |end| &line[end..]);
         } else if let Some(comment) = text.strip_prefix("/*") {
             text = comment.find("*/").map_or("", |end| &comment[end + 2..]);
         } else {
@@ -455,7 +459,7 @@ fn compound_word(mut text: &str, engine: Engine) -> Result<(&str, &str), AppErro
             })
         {
             text = text
-                .find(['\n', '\r'])
+                .find(|ch| line_end(ch, engine))
                 .map_or("", |newline| &text[newline..]);
         } else {
             let end = text
@@ -511,7 +515,7 @@ fn statements(
                 i += 1;
                 while bytes
                     .get(i)
-                    .is_some_and(|byte| !matches!(byte, b'\n' | b'\r'))
+                    .is_some_and(|byte| !line_end(char::from(*byte), engine))
                 {
                     i += 1;
                 }
@@ -571,6 +575,12 @@ fn statements(
     }
     if !compound.blocks.is_empty() {
         return Err(compound_statement());
+    }
+    if let Some(segment) = sqlite_trigger_segment {
+        let (word, rest) = sqlite_word(&text[segment..]);
+        if !word.eq_ignore_ascii_case("end") || sqlite_word(rest) != ("", "") {
+            return Err(incomplete());
+        }
     }
     if let Some(start) = start {
         ranges.push(start..text.trim_end().len());
@@ -678,8 +688,9 @@ pub(crate) fn sqlite_query_span(sql: &str) -> Result<Range<usize>, AppError> {
     }
 }
 
-pub(crate) fn script_ranges(sql: &str) -> Result<Vec<Range<usize>>, AppError> {
-    let ranges = statements(sql, None, false, Engine::Postgres)?;
+pub(crate) fn script_ranges(sql: &str, engine: Engine) -> Result<Vec<Range<usize>>, AppError> {
+    let legacy = engine == Engine::Mysql;
+    let ranges = statements(sql, None, legacy, engine)?;
     if ranges.is_empty() {
         return Err(empty());
     }
@@ -690,12 +701,20 @@ pub(crate) fn script_ranges(sql: &str) -> Result<Vec<Range<usize>>, AppError> {
             false,
         ));
     }
-    if sql.contains('\\')
-        && statements(sql, None, true, Engine::Postgres).is_ok_and(|legacy| legacy != ranges)
+    if engine != Engine::Sqlite
+        && sql.contains('\\')
+        && match statements(sql, None, !legacy, engine) {
+            Ok(alternative) => alternative != ranges,
+            Err(_) => engine == Engine::Mysql,
+        }
     {
         return Err(AppError::new(
             "ambiguous_statement",
-            "Use explicit E-prefixed or dollar-quoted strings to disambiguate script boundaries.",
+            if engine == Engine::Mysql {
+                "Run the statements one at a time when MySQL backslash escaping changes their boundaries."
+            } else {
+                "Use explicit E-prefixed or dollar-quoted strings to disambiguate script boundaries."
+            },
             false,
         ));
     }
@@ -707,11 +726,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scripts_split_by_engine_rules() {
+        let split = |engine, sql: &str| {
+            script_ranges(sql, engine).map(|ranges| {
+                ranges
+                    .into_iter()
+                    .map(|range| sql[range].to_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            split(Engine::Mysql, "SELECT 'a;b'; # x;\nSELECT `c;d`; -- end").unwrap(),
+            ["SELECT 'a;b';", "SELECT `c;d`;"]
+        );
+        let trigger = "CREATE TRIGGER t AFTER INSERT ON a BEGIN DELETE FROM b; DELETE FROM c; END;";
+        assert!(split(Engine::Sqlite, trigger.trim_end_matches(';')).is_ok());
+        assert!(
+            split(
+                Engine::Sqlite,
+                &format!(
+                    "INSERT INTO t VALUES(1); {}",
+                    trigger.trim_end_matches("END;")
+                )
+            )
+            .is_err()
+        );
+        for engine in [Engine::Mysql, Engine::Sqlite] {
+            assert_eq!(
+                split(engine, "SELECT 1; -- comment\rDELETE FROM t;\r\nSELECT 2;").unwrap(),
+                ["SELECT 1;", "SELECT 2;"]
+            );
+        }
+        assert_eq!(
+            split(Engine::Mysql, r"INSERT INTO t VALUES(1); SELECT 'a\'b'")
+                .unwrap_err()
+                .code,
+            "ambiguous_statement"
+        );
+        assert_eq!(
+            split(Engine::Sqlite, &format!("{trigger}\nSELECT 1;")).unwrap(),
+            [trigger, "SELECT 1;"]
+        );
+        for (engine, sql, code) in [
+            (
+                Engine::Mysql,
+                r"SELECT 'a\'; SELECT 2; -- '",
+                "ambiguous_statement",
+            ),
+            (
+                Engine::Mysql,
+                "DELIMITER //\nSELECT 1//",
+                "compound_statement",
+            ),
+            (
+                Engine::Mysql,
+                "SELECT 1;\n/*!40101 SET NAMES utf8mb4 */;",
+                "compound_statement",
+            ),
+            (Engine::Sqlite, " -- nothing\n", "no_statement"),
+        ] {
+            assert_eq!(split(engine, sql).unwrap_err().code, code, "{sql}");
+        }
+        assert_eq!(
+            split(Engine::Sqlite, &"SELECT 1;".repeat(201))
+                .unwrap_err()
+                .code,
+            "script_size"
+        );
+    }
+
+    #[test]
     fn script_keeps_an_atomic_body_whole() {
         let routine =
             "CREATE FUNCTION f() RETURNS void BEGIN ATOMIC DELETE FROM a; DELETE FROM b; END;";
         let script = format!("{routine}\nSELECT 2;");
-        let spans = script_ranges(&script).unwrap();
+        let spans = script_ranges(&script, Engine::Postgres).unwrap();
         assert_eq!(
             [&script[spans[0].clone()], &script[spans[1].clone()]],
             [routine, "SELECT 2;"]
@@ -721,7 +810,7 @@ mod tests {
 
     #[test]
     fn script_does_not_run_trailing_unicode_whitespace() {
-        let ranges = script_ranges("SELECT 1; \u{a0}").unwrap();
+        let ranges = script_ranges("SELECT 1; \u{a0}", Engine::Postgres).unwrap();
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0], 0..9);
     }

@@ -4,7 +4,9 @@ use rowquill::{
     monitor::{self, LockCoverage},
     postgres::{
         connection::ConnectCredentials,
-        table::{Filter, Sort, TableBrowseRequest},
+        edits::{EditBatch, EditOperation, EditReport, EditStatus},
+        explain::ExplainMode,
+        table::{Filter, Sort, TableBrowseRequest, TablePage},
     },
     profiles::Engine,
     profiles::{ConnectionProfile, CredentialChange, Profiles},
@@ -326,6 +328,159 @@ async fn query(sessions: &Arc<Sessions>, session: &str, sql: &str) -> Vec<Vec<Op
     rows
 }
 
+#[tokio::test]
+async fn sqlite_explains_queries_without_running_them() {
+    let (_dir, sessions, session) = sqlite_script_session(false).await;
+    query(
+        &sessions,
+        &session,
+        "CREATE TABLE t(id INTEGER PRIMARY KEY,v)",
+    )
+    .await;
+    query(&sessions, &session, "INSERT INTO t VALUES(1, 5)").await;
+    let plan = sessions
+        .explain(
+            "test",
+            &session,
+            "DELETE FROM t WHERE id = 1;",
+            ExplainMode::Plan,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(plan.root.node_type.contains("SEARCH t"));
+    assert!(!plan.analyzed);
+    assert_eq!(
+        query(&sessions, &session, "SELECT count(*) FROM t").await,
+        [[Some("1".into())]]
+    );
+    for sql in [
+        "PRAGMA user_version = 9",
+        "CREATE TABLE z(a)",
+        "SELECT 1; DELETE FROM t",
+        "SELECT 1; PRAGMA user_version = 9",
+    ] {
+        assert!(
+            sessions
+                .explain("test", &session, sql, ExplainMode::Plan, false)
+                .await
+                .is_err(),
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        query(&sessions, &session, "PRAGMA user_version").await,
+        [[Some("0".into())]]
+    );
+    let refused = sessions
+        .explain("test", &session, "SELECT 1", ExplainMode::Analyze, true)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "explain_analyze");
+}
+
+async fn mysql_explain_session() -> (Arc<Sessions>, String) {
+    let (mut profile, password) = mysql_fixture();
+    profile.query_timeout_seconds = 10;
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    (sessions, session)
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_explains_and_analyzes_a_query() {
+    let (sessions, id) = mysql_explain_session().await;
+    query(&sessions, &id, "CREATE TEMPORARY TABLE t(id INT)").await;
+    query(&sessions, &id, "INSERT INTO t VALUES(1),(2)").await;
+    let sql = "SELECT * FROM t";
+    let plan = sessions
+        .explain("test", &id, sql, ExplainMode::Plan, false)
+        .await
+        .unwrap();
+    assert!(plan.root.total_cost.is_some());
+    assert!(plan.root.actual_rows.is_none());
+    assert_eq!(
+        sessions
+            .explain("test", &id, sql, ExplainMode::Analyze, false)
+            .await
+            .unwrap_err()
+            .code,
+        "analyze_confirmation"
+    );
+    let plan = sessions
+        .explain("test", &id, sql, ExplainMode::Analyze, true)
+        .await
+        .unwrap();
+    assert_eq!(plan.root.actual_rows, Some(2.));
+    assert!(
+        sessions
+            .explain("test", &id, "SELECT 1; SELECT 2", ExplainMode::Plan, false)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_explains_a_single_table_write_without_running_it() {
+    let (sessions, id) = mysql_explain_session().await;
+    query(
+        &sessions,
+        &id,
+        "CREATE TEMPORARY TABLE t(id INT PRIMARY KEY,n INT)",
+    )
+    .await;
+    query(&sessions, &id, "INSERT INTO t VALUES(1,1),(2,2),(3,3)").await;
+    let sql = "UPDATE t SET n=5 WHERE id=2";
+    let plan = sessions
+        .explain("test", &id, sql, ExplainMode::Plan, false)
+        .await
+        .unwrap();
+    assert_eq!(plan.root.node_type, "UPDATE (range)");
+    assert_eq!(plan.root.relation_name.as_deref(), Some("t"));
+    assert_eq!(plan.root.index_name.as_deref(), Some("PRIMARY"));
+    assert_eq!(
+        sessions
+            .explain("test", &id, sql, ExplainMode::Analyze, true)
+            .await
+            .unwrap_err()
+            .code,
+        "explain_analyze"
+    );
+    assert_eq!(
+        query(&sessions, &id, "SELECT n FROM t WHERE id=2").await,
+        [[Some("2".into())]]
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_explain_timeout_closes_the_session() {
+    let (sessions, id) = mysql_explain_session().await;
+    let error = sessions
+        .explain("test", &id, "SELECT SLEEP(30)", ExplainMode::Analyze, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "explain_timeout");
+    assert!(sessions.profile_id("test", &id).is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_explain_keeps_an_open_transaction() {
+    let (sessions, id) = mysql_explain_session().await;
+    query(&sessions, &id, "START TRANSACTION").await;
+    let plan = sessions
+        .explain("test", &id, "SELECT 1", ExplainMode::Plan, false)
+        .await
+        .unwrap();
+    assert_eq!(plan.session_status, SessionStatus::InTransaction);
+}
+
 fn mysql_fixture() -> (ConnectionProfile, String) {
     let port: u16 = std::env::var("ROWQUILL_TEST_MYSQL_PORT")
         .expect("use the disposable MySQL fixture")
@@ -626,7 +781,7 @@ async fn mysql_connection_metadata_browse_decode_and_cancel() {
         .await
         .unwrap();
     assert_eq!(page.next_cursor, Some(1));
-    assert!(!page.editable);
+    assert!(page.editable);
     request.filters.push(Filter {
         column: "id".into(),
         value: Some("18446744073709551614".into()),
@@ -843,6 +998,514 @@ fn sqlite_or_mysql_object(profile: &ConnectionProfile, schema: &str, name: &str)
         relation: None,
         data_type: None,
     }
+}
+
+fn sqlite_grid(sql: &str) -> (tempfile::TempDir, ConnectionProfile, rusqlite::Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("grid.sqlite");
+    let profile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "SQLite", "database": "grid.sqlite",
+        "sqlitePath": file, "environment": "local", "saveHistory": false
+    })).unwrap();
+    let conn = rusqlite::Connection::open(&file).unwrap();
+    conn.execute_batch(sql).unwrap();
+    (dir, profile, conn)
+}
+
+fn grid_credentials(password: Option<&str>) -> ConnectCredentials<'_> {
+    ConnectCredentials {
+        database: password,
+        ..Default::default()
+    }
+}
+
+async fn grid_page(profile: &ConnectionProfile, password: Option<&str>, name: &str) -> TablePage {
+    let schema = if profile.engine == Engine::Sqlite {
+        "main"
+    } else {
+        &profile.database
+    };
+    driver::browse(
+        profile,
+        grid_credentials(password),
+        &TableBrowseRequest {
+            object: sqlite_or_mysql_object(profile, schema, name),
+            cursor: None,
+            page_size: 10,
+            filters: vec![],
+            sort: vec![],
+        },
+    )
+    .await
+    .unwrap()
+}
+
+fn grid_update(page: &TablePage, row: usize, column: &str, value: &str) -> EditOperation {
+    EditOperation::Update {
+        identity: page.rows[row].identity.clone().unwrap(),
+        values: [(column.to_owned(), Some(value.to_owned()))].into(),
+    }
+}
+
+async fn grid_edit(
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    page: &TablePage,
+    operations: Vec<EditOperation>,
+) -> EditReport {
+    driver::apply_edits(
+        profile,
+        grid_credentials(password),
+        &EditBatch {
+            table: page.table.clone(),
+            operations,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+fn grid_changes(page: &TablePage) -> Vec<EditOperation> {
+    vec![
+        grid_update(page, 0, "name", "Hà Nội"),
+        EditOperation::Delete {
+            identity: page.rows[1].identity.clone().unwrap(),
+        },
+        EditOperation::Insert {
+            values: [("name".into(), Some("new".into()))].into(),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn sqlite_grid_edits_commit_together() {
+    let (_dir, profile, _) = sqlite_grid(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT NOT NULL, n INT, g AS (upper(name)), b BLOB, loose, a ANY);
+         INSERT INTO t(name,b) VALUES ('one',X'FF'), ('two',NULL);"
+    );
+    let page = grid_page(&profile, None, "t").await;
+    assert!(page.editable && page.can_insert && page.can_update && page.can_delete);
+    assert!(page.table.columns[0].has_default);
+    assert!(page.table.columns[3..].iter().all(|c| !c.editable));
+    let report = grid_edit(&profile, None, &page, grid_changes(&page)).await;
+    assert_eq!(report.status, EditStatus::Committed, "{report:?}");
+    let after = grid_page(&profile, None, "t").await;
+    assert_eq!(after.rows.len(), 2);
+    assert_eq!(after.rows[0].cells[1].as_deref(), Some("Hà Nội"));
+    assert_eq!(after.rows[0].cells[4].as_deref(), Some("0xff"));
+    assert_eq!(after.rows[1].cells[1].as_deref(), Some("new"));
+}
+
+#[tokio::test]
+async fn sqlite_grid_never_replaces_another_row_on_a_unique_conflict() {
+    let (_dir, profile, _) = sqlite_grid(
+        "CREATE TABLE t(name TEXT UNIQUE ON CONFLICT REPLACE);
+         INSERT INTO t VALUES ('one'), ('two');",
+    );
+    let page = grid_page(&profile, None, "t").await;
+    for operation in [
+        grid_update(&page, 1, "name", "one"),
+        EditOperation::Insert {
+            values: [("name".into(), Some("one".into()))].into(),
+        },
+    ] {
+        let report = grid_edit(&profile, None, &page, vec![operation]).await;
+        assert_eq!(report.status, EditStatus::Failed);
+        let after = grid_page(&profile, None, "t").await;
+        assert_eq!(after.rows.len(), 2);
+        for (old, new) in page.rows.iter().zip(after.rows) {
+            assert_eq!(old.cells, new.cells);
+            assert_eq!(
+                old.identity.as_ref().unwrap().original_pk,
+                new.identity.unwrap().original_pk
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn sqlite_grid_refuses_a_row_changed_after_loading() {
+    let (_dir, profile, conn) = sqlite_grid(
+        "CREATE TABLE t(name TEXT, n INT, b BLOB);
+         INSERT INTO t VALUES ('one',1,NULL), ('two',2,zeroblob(65537));",
+    );
+    for sql in [
+        "UPDATE t SET n = 3 WHERE rowid = 2",
+        "UPDATE t SET b = CAST(zeroblob(65536) || X'01' AS BLOB) WHERE rowid = 2",
+        "ALTER TABLE t ADD COLUMN note TEXT",
+    ] {
+        let page = grid_page(&profile, None, "t").await;
+        conn.execute_batch(sql).unwrap();
+        let changes = vec![
+            grid_update(&page, 0, "name", "a"),
+            grid_update(&page, 1, "name", "b"),
+        ];
+        let report = grid_edit(&profile, None, &page, changes).await;
+        assert_eq!(report.status, EditStatus::Conflict, "{report:?}");
+        assert_eq!(
+            report.operation_index,
+            sql.starts_with("UPDATE").then_some(1)
+        );
+        assert_eq!(
+            grid_page(&profile, None, "t").await.rows[0].cells[0].as_deref(),
+            Some("one")
+        );
+    }
+}
+
+#[tokio::test]
+async fn sqlite_grid_uses_the_real_row_id() {
+    let (_dir, profile, _) = sqlite_grid(
+        "CREATE TABLE t(rowid TEXT, v TEXT); INSERT INTO t VALUES ('2','first'), ('1',X'4142');",
+    );
+    let page = grid_page(&profile, None, "t").await;
+    let report = grid_edit(
+        &profile,
+        None,
+        &page,
+        vec![grid_update(&page, 0, "v", "ok")],
+    )
+    .await;
+    assert_eq!(report.status, EditStatus::Committed);
+    let report = grid_edit(
+        &profile,
+        None,
+        &page,
+        vec![grid_update(&page, 1, "v", "blocked")],
+    )
+    .await;
+    assert_eq!(report.status, EditStatus::Failed);
+    let after = grid_page(&profile, None, "t").await;
+    assert_eq!(after.rows[0].cells[1].as_deref(), Some("ok"));
+    assert_eq!(after.rows[1].binary, [1]);
+}
+
+#[tokio::test]
+async fn sqlite_grid_keeps_numbers_numeric() {
+    let (_dir, profile, conn) = sqlite_grid("CREATE TABLE t(n INT); INSERT INTO t DEFAULT VALUES;");
+    let page = grid_page(&profile, None, "t").await;
+    for value in ["abc", "NaN", "1e999"] {
+        let report = grid_edit(
+            &profile,
+            None,
+            &page,
+            vec![grid_update(&page, 0, "n", value)],
+        )
+        .await;
+        assert_eq!(report.status, EditStatus::Failed);
+        assert_eq!(report.error.unwrap().code, "edit_value");
+    }
+    let report = grid_edit(
+        &profile,
+        None,
+        &page,
+        vec![
+            grid_update(&page, 0, "n", "42"),
+            EditOperation::Insert {
+                values: Default::default(),
+            },
+        ],
+    )
+    .await;
+    assert_eq!(report.status, EditStatus::Committed);
+    assert_eq!(
+        conn.query_row("SELECT group_concat(typeof(n)) FROM t", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "integer,null"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_grid_explains_why_a_table_is_read_only() {
+    let (_dir, mut profile, _) = sqlite_grid(
+        "CREATE TABLE t(n TEXT); CREATE VIEW v AS SELECT * FROM t;
+         CREATE TABLE w(n TEXT PRIMARY KEY) WITHOUT ROWID; CREATE VIRTUAL TABLE f USING fts5(n);",
+    );
+    for name in ["v", "w", "f", "file", "grid"] {
+        profile.sqlite_read_only = name == "file";
+        profile.grid_read_only = name == "grid";
+        let table = if name.len() == 1 { name } else { "t" };
+        let page = grid_page(&profile, None, table).await;
+        assert!(!page.editable && page.read_only_reason.is_some());
+        let report = grid_edit(
+            &profile,
+            None,
+            &page,
+            vec![EditOperation::Insert {
+                values: Default::default(),
+            }],
+        )
+        .await;
+        assert_eq!(report.status, EditStatus::Failed);
+        assert_eq!(report.error.unwrap().code, "grid_read_only");
+    }
+}
+
+#[tokio::test]
+async fn sqlite_grid_detects_another_file() {
+    let (dir, mut profile, _) =
+        sqlite_grid("CREATE TABLE t(n TEXT); INSERT INTO t VALUES ('original');");
+    let page = grid_page(&profile, None, "t").await;
+    let copy = dir.path().join("copy.sqlite");
+    std::fs::copy(profile.sqlite_path.as_ref().unwrap(), &copy).unwrap();
+    profile.sqlite_path = Some(copy.to_str().unwrap().to_owned());
+    let report = grid_edit(
+        &profile,
+        None,
+        &page,
+        vec![grid_update(&page, 0, "n", "changed")],
+    )
+    .await;
+    assert_eq!(report.status, EditStatus::Conflict);
+    assert_eq!(
+        grid_page(&profile, None, "t").await.rows[0].cells[0].as_deref(),
+        Some("original")
+    );
+}
+
+struct MysqlGrid {
+    profile: ConnectionProfile,
+    password: String,
+    sessions: Arc<Sessions>,
+    console: String,
+}
+
+impl MysqlGrid {
+    async fn new() -> Self {
+        let (profile, password) = mysql_fixture();
+        let sessions = Arc::new(Sessions::default());
+        let console = sessions
+            .open("test", &profile, Some(&password))
+            .await
+            .unwrap();
+        Self {
+            profile,
+            password,
+            sessions,
+            console,
+        }
+    }
+
+    async fn sql(&self, sql: &str) {
+        query(&self.sessions, &self.console, sql).await;
+    }
+
+    async fn table(&self, name: &str, columns: &str, seed: &str) -> TablePage {
+        self.sql(&format!("DROP TABLE IF EXISTS {name}")).await;
+        self.sql(&format!("CREATE TABLE {name} {columns}")).await;
+        if !seed.is_empty() {
+            self.sql(&format!("INSERT INTO {name} {seed}")).await;
+        }
+        self.page(name).await
+    }
+
+    async fn page(&self, name: &str) -> TablePage {
+        grid_page(&self.profile, Some(&self.password), name).await
+    }
+
+    async fn edit(&self, page: &TablePage, operations: Vec<EditOperation>) -> EditReport {
+        grid_edit(&self.profile, Some(&self.password), page, operations).await
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_edits_commit_together() {
+    let db = MysqlGrid::new().await;
+    let page = db.table("grid_batch",
+        "(id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(32), s INT AS (length(name)) STORED,
+          v INT AS (length(name)) VIRTUAL, b BLOB, flag BIT, ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+        "(name) VALUES ('one'),('two')").await;
+    assert!(page.editable && page.can_insert && page.can_update && page.can_delete);
+    assert!(page.table.columns[0].has_default);
+    assert!(page.table.columns[2..6].iter().all(|c| !c.editable));
+    assert!(page.table.columns[6].editable && page.table.columns[6].has_default);
+    let report = db.edit(&page, grid_changes(&page)).await;
+    assert_eq!(report.status, EditStatus::Committed, "{report:?}");
+    let after = db.page("grid_batch").await;
+    assert_eq!(after.rows.len(), 2);
+    assert_eq!(after.rows[0].cells[1].as_deref(), Some("Hà Nội"));
+    assert_eq!(after.rows[1].cells[1].as_deref(), Some("new"));
+
+    let binary = db
+        .table(
+            "grid_binary",
+            "(id BINARY(16) PRIMARY KEY, name VARCHAR(32))",
+            "VALUES (X'00ff','old')",
+        )
+        .await;
+    assert!(!binary.table.columns[0].editable);
+    let report = db
+        .edit(&binary, vec![grid_update(&binary, 0, "name", "ok")])
+        .await;
+    assert_eq!(report.status, EditStatus::Committed, "{report:?}");
+    assert_eq!(
+        db.page("grid_binary").await.rows[0].cells[1].as_deref(),
+        Some("ok")
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_edits_the_exact_bigint_row() {
+    let db = MysqlGrid::new().await;
+    for (kind, seed) in [
+        (
+            "BIGINT",
+            "VALUES (9007199254740992,'first'),(9007199254740993,'second')",
+        ),
+        (
+            "BIGINT UNSIGNED",
+            "VALUES (18446744073709551614,'first'),(18446744073709551615,'second')",
+        ),
+    ] {
+        let page = db
+            .table(
+                "grid_big",
+                &format!("(id {kind} PRIMARY KEY, name VARCHAR(32))"),
+                seed,
+            )
+            .await;
+        let report = db
+            .edit(&page, vec![grid_update(&page, 1, "name", "ok")])
+            .await;
+        assert_eq!(report.status, EditStatus::Committed, "{report:?}");
+        let after = db.page("grid_big").await;
+        assert_eq!(after.rows[0].cells[1].as_deref(), Some("first"));
+        assert_eq!(after.rows[1].cells[1].as_deref(), Some("ok"));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_accepts_an_unchanged_value() {
+    let db = MysqlGrid::new().await;
+    let page = db
+        .table(
+            "grid_noop",
+            "(id INT PRIMARY KEY, name VARCHAR(32))",
+            "VALUES (1,'same')",
+        )
+        .await;
+    let report = db
+        .edit(&page, vec![grid_update(&page, 0, "name", "same")])
+        .await;
+    assert_eq!(report.status, EditStatus::Committed, "{report:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_refuses_a_row_changed_after_loading() {
+    let db = MysqlGrid::new().await;
+    let page = db
+        .table(
+            "grid_conflict",
+            "(id INT PRIMARY KEY, name VARCHAR(32), n INT)",
+            "VALUES (1,'one',1),(2,'two',2)",
+        )
+        .await;
+    db.sql("UPDATE grid_conflict SET n = 4 WHERE id = 2").await;
+    let report = db.edit(&page, grid_changes(&page)).await;
+    assert_eq!(report.status, EditStatus::Conflict, "{report:?}");
+    assert_eq!(report.operation_index, Some(1));
+    assert_eq!(
+        db.page("grid_conflict").await.rows[0].cells[1].as_deref(),
+        Some("one")
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_reports_a_locked_row() {
+    let db = MysqlGrid::new().await;
+    let page = db
+        .table(
+            "grid_lock",
+            "(id INT PRIMARY KEY, name VARCHAR(32))",
+            "VALUES (1,'old')",
+        )
+        .await;
+    db.sql("START TRANSACTION").await;
+    db.sql("SELECT id FROM grid_lock FOR UPDATE").await;
+    let report = tokio::time::timeout(
+        Duration::from_secs(10),
+        db.edit(&page, vec![grid_update(&page, 0, "name", "wrong")]),
+    )
+    .await
+    .unwrap();
+    db.sql("ROLLBACK").await;
+    assert_eq!(report.status, EditStatus::Failed, "{report:?}");
+    assert_eq!(report.operation_index, Some(0));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_blocks_schema_changes_until_commit() {
+    let db = MysqlGrid::new().await;
+    let page = db
+        .table(
+            "grid_schema",
+            "(id INT PRIMARY KEY, name VARCHAR(32))",
+            "VALUES (1,'old')",
+        )
+        .await;
+    db.sql("ALTER TABLE grid_schema ADD COLUMN n INT").await;
+    let report = db
+        .edit(
+            &page,
+            vec![EditOperation::Insert {
+                values: [("id".into(), Some("2".into()))].into(),
+            }],
+        )
+        .await;
+    assert_eq!(report.status, EditStatus::Conflict, "{report:?}");
+    assert_eq!(report.operation_index, None);
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_rejects_values_that_do_not_fit() {
+    let db = MysqlGrid::new().await;
+    let page = db
+        .table(
+            "grid_strict",
+            "(id INT PRIMARY KEY, kind ENUM('a','b'), stamp DATETIME)",
+            "VALUES (1,'a','2026-01-01 09:00:00')",
+        )
+        .await;
+    for (column, value) in [("kind", "c"), ("stamp", "yesterday")] {
+        let report = db
+            .edit(&page, vec![grid_update(&page, 0, column, value)])
+            .await;
+        assert_eq!(report.status, EditStatus::Failed, "{report:?}");
+        assert_eq!(
+            db.page("grid_strict").await.rows[0].cells,
+            page.rows[0].cells
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_grid_explains_why_a_table_is_read_only() {
+    let db = MysqlGrid::new().await;
+    for definition in [
+        "(id INT PRIMARY KEY) ENGINE=MyISAM",
+        "(id INT)",
+        "(id INT UNIQUE NOT NULL)",
+        "(id DECIMAL(18,2) PRIMARY KEY)",
+    ] {
+        let page = db.table("grid_readonly", definition, "").await;
+        assert!(
+            !page.editable && page.read_only_reason.is_some(),
+            "{definition}"
+        );
+    }
+    db.sql("CREATE OR REPLACE VIEW grid_view AS SELECT id FROM grid_readonly")
+        .await;
+    let page = db.page("grid_view").await;
+    assert!(!page.editable && page.read_only_reason.is_some());
 }
 
 // Every page of a ten-row browse, in order.
@@ -1107,7 +1770,7 @@ async fn sqlite_uses_existing_files_and_supports_catalog_query_preview_and_inter
         .await
         .unwrap();
     assert_eq!(page.next_cursor, Some(1));
-    assert!(!page.editable);
+    assert!(page.editable);
     request.filters.push(Filter {
         column: "id".into(),
         value: Some("9223372036854775806".into()),
@@ -1633,4 +2296,294 @@ async fn mysql_text_fallback_never_runs_a_second_statement() {
         [vec![Some("1".into())]]
     );
     query(&sessions, &session, &format!("DROP TABLE {table}")).await;
+}
+
+fn start_script(sessions: &Arc<Sessions>, session: &str, sql: &str) -> Run {
+    let id = Uuid::new_v4().to_string();
+    let (send, events) = mpsc::unbounded_channel();
+    sessions
+        .start_mode(
+            "test",
+            session,
+            id.clone(),
+            sql.to_owned(),
+            rowquill::query::QueryMode::Script,
+            Box::new(move |event| send.send(event).is_ok()),
+        )
+        .unwrap();
+    Run { id, events }
+}
+
+async fn run_script(
+    sessions: &Arc<Sessions>,
+    session: &str,
+    sql: &str,
+) -> (QueryEvent, Vec<(u32, Vec<Vec<Option<String>>>)>) {
+    let mut run = start_script(sessions, session, sql);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut sets = Vec::new();
+        while let Some(event) = run.events.recv().await {
+            match event {
+                QueryEvent::ResultStarted { result_index, .. } => {
+                    sets.push((result_index, Vec::new()));
+                }
+                QueryEvent::Rows {
+                    result_index,
+                    rows,
+                    batch_seq,
+                    ..
+                } => {
+                    let (index, cells) = sets.last_mut().unwrap();
+                    assert_eq!(*index, result_index);
+                    cells.extend(rows);
+                    sessions.ack("test", &run.id, batch_seq);
+                }
+                QueryEvent::Finished { .. } => return (event, sets),
+                _ => (),
+            }
+        }
+        panic!("missing script outcome")
+    })
+    .await
+    .unwrap()
+}
+
+async fn sqlite_script_session(read_only: bool) -> (tempfile::TempDir, Arc<Sessions>, String) {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("script.sqlite");
+    rusqlite::Connection::open(&file).unwrap();
+    let profile: ConnectionProfile = serde_json::from_value(json!({
+        "id": Uuid::new_v4().to_string(), "engine": "sqlite", "label": "SQLite", "database": "script.sqlite",
+        "sqlitePath": file, "environment": "local", "saveHistory": false
+    }))
+    .unwrap();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open_with_mode("test", &profile, None, read_only)
+        .await
+        .unwrap();
+    (directory, sessions, session)
+}
+
+#[tokio::test]
+async fn sqlite_script_keeps_each_result_and_stops_at_the_first_error() {
+    let (_dir, sessions, session) = sqlite_script_session(false).await;
+    let prefix =
+        "CREATE TABLE t(v INTEGER); INSERT INTO t VALUES (1),(2); SELECT v FROM t; /* 🪶 */ ";
+    let sql = format!("{prefix}SELECT nope; DELETE FROM t;");
+    let (finished, sets) = run_script(&sessions, &session, &sql).await;
+    assert!(
+        matches!(&finished, QueryEvent::Finished {
+            status: RunStatus::Failed, error: Some(error), session_closed: false, ..
+        } if error.sql_position == Some(prefix.encode_utf16().count() as u32)),
+        "{finished:?}"
+    );
+    assert_eq!(
+        sets,
+        [
+            (0, vec![]),
+            (1, vec![]),
+            (2, vec![vec![Some("1".into())], vec![Some("2".into())]]),
+        ]
+    );
+    assert_eq!(
+        query(&sessions, &session, "SELECT count(*) FROM t").await,
+        [[Some("2".into())]]
+    );
+}
+
+#[tokio::test]
+async fn sqlite_script_cancelled_between_statements_is_not_a_success() {
+    let (_dir, sessions, session) = sqlite_script_session(false).await;
+    query(&sessions, &session, "CREATE TABLE t(v INTEGER)").await;
+    let mut run = start_script(
+        &sessions,
+        &session,
+        "INSERT INTO t VALUES (1);
+         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000000000)
+         SELECT sum(i) FROM n;
+         INSERT INTO t VALUES (2);",
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match run.events.recv().await.unwrap() {
+                QueryEvent::ResultStarted {
+                    result_index: 1, ..
+                } => break,
+                event @ QueryEvent::Finished { .. } => panic!("{event:?}"),
+                _ => (),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    sessions.cancel("test", &run.id).unwrap();
+    let (finished, _) = finish(&sessions, run).await;
+    assert!(matches!(
+        finished,
+        QueryEvent::Finished {
+            status: RunStatus::Cancelled,
+            ..
+        }
+    ));
+    assert_eq!(
+        query(&sessions, &session, "SELECT v FROM t").await,
+        [[Some("1".into())]]
+    );
+}
+
+#[tokio::test]
+async fn sqlite_read_only_script_is_refused_as_a_whole() {
+    let (_dir, sessions, session) = sqlite_script_session(true).await;
+    let (finished, sets) = run_script(&sessions, &session, "SELECT 1; DELETE FROM t").await;
+    assert!(
+        matches!(&finished, QueryEvent::Finished {
+            status: RunStatus::Failed, error: Some(error), ..
+        } if error.code == "console_read_only"),
+        "{finished:?}"
+    );
+    assert!(sets.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_script_numbers_every_result_set() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let name = format!("rq_script_{}", Uuid::new_v4().simple());
+    query(
+        &sessions,
+        &session,
+        &format!("CREATE PROCEDURE {name}() BEGIN SELECT 1; SELECT 2; END"),
+    )
+    .await;
+    let sql = format!("CALL {name}(); SELECT 3;");
+    let (finished, sets) = run_script(&sessions, &session, &sql).await;
+    query(&sessions, &session, &format!("DROP PROCEDURE {name}")).await;
+    assert!(
+        matches!(
+            finished,
+            QueryEvent::Finished {
+                status: RunStatus::Succeeded,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+    let values: Vec<_> = sets
+        .iter()
+        .filter_map(|(_, rows)| rows.first()?[0].as_deref())
+        .collect();
+    assert_eq!(values, ["1", "2", "3"]);
+    let indexes: Vec<_> = sets.iter().map(|set| set.0).collect();
+    assert_eq!(indexes, (0..sets.len() as u32).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_script_stops_at_the_first_error_and_keeps_earlier_writes() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    query(&sessions, &session, "CREATE TEMPORARY TABLE t(v INT)").await;
+    let prefix = "INSERT INTO t VALUES (1); # 🪶\n";
+    let sql = format!("{prefix}INSERT INTO nope VALUES (1); INSERT INTO t VALUES (2);");
+    let (finished, _) = run_script(&sessions, &session, &sql).await;
+    assert!(
+        matches!(&finished, QueryEvent::Finished {
+            status: RunStatus::Failed, error: Some(error), session_closed: false, ..
+        } if error.sql_position == Some(prefix.encode_utf16().count() as u32)),
+        "{finished:?}"
+    );
+    assert_eq!(
+        query(&sessions, &session, "SELECT v FROM t").await,
+        [[Some("1".into())]]
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_script_cancelled_midway_is_not_a_success() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let observer = sessions
+        .open("test", &profile, Some(&password))
+        .await
+        .unwrap();
+    let table = format!("rq_cancel_{}", Uuid::new_v4().simple());
+    query(&sessions, &session, &format!("CREATE TABLE {table}(v INT)")).await;
+    let id = query(&sessions, &session, "SELECT CONNECTION_ID()").await[0][0]
+        .clone()
+        .unwrap();
+    let sql = format!("SELECT SLEEP(20); INSERT INTO {table} VALUES (9);");
+    let run = start_script(&sessions, &session, &sql);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let check = format!(
+            "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = {id} AND INFO LIKE '%SLEEP(20)%'"
+        );
+        while query(&sessions, &observer, &check).await[0][0].as_deref() != Some("1") {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("observe the running MySQL query before cancelling it");
+    sessions.cancel("test", &run.id).unwrap();
+    let (finished, _) = finish(&sessions, run).await;
+    let rows = query(&sessions, &observer, &format!("SELECT v FROM {table}")).await;
+    query(&sessions, &observer, &format!("DROP TABLE {table}")).await;
+    assert!(
+        matches!(
+            finished,
+            QueryEvent::Finished {
+                status: RunStatus::Cancelled,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+    assert!(rows.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_read_only_script_runs_in_one_transaction() {
+    let (profile, password) = mysql_fixture();
+    let sessions = Arc::new(Sessions::default());
+    let session = sessions
+        .open_with_mode("test", &profile, Some(&password), true)
+        .await
+        .unwrap();
+    let (finished, sets) = run_script(&sessions, &session, "SELECT 1; SELECT 2;").await;
+    assert!(
+        matches!(
+            finished,
+            QueryEvent::Finished {
+                status: RunStatus::Succeeded,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+    assert_eq!(
+        sets,
+        [
+            (0, vec![vec![Some("1".into())]]),
+            (1, vec![vec![Some("2".into())]])
+        ]
+    );
+    assert_eq!(
+        sessions.transaction_status("test", &session).await,
+        SessionStatus::Idle
+    );
 }

@@ -43,6 +43,8 @@ pub struct TableRef {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct TableEndpoint {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
     host: String,
     port: u16,
     user: String,
@@ -59,6 +61,7 @@ struct SshEndpoint {
 impl From<&ConnectionProfile> for TableEndpoint {
     fn from(profile: &ConnectionProfile) -> Self {
         Self {
+            path: profile.sqlite_path.clone(),
             host: profile.host.clone(),
             port: profile.port,
             user: profile.user.clone(),

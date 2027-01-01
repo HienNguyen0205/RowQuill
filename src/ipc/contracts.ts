@@ -113,7 +113,7 @@ export interface ServerSession {
 }
 export interface ServerActivity { sessions: ServerSession[]; lockCoverage: 'postgres' | 'innoDb' | 'activityOnly'; truncated: boolean }
 export interface TableColumn { name: string; dataType: string; typeOid: number; inputType: string | null; nullable: boolean; editable: boolean; hasDefault: boolean }
-export interface TableRef { object: ObjectRef; endpoint: { host: string; port: number; user: string; ssh: { host: string; port: number; user: string } | null }; oid: number; primaryKey: string[]; columns: TableColumn[] }
+export interface TableRef { object: ObjectRef; endpoint: { path?: string; host: string; port: number; user: string; ssh: { host: string; port: number; user: string } | null }; oid: number; primaryKey: string[]; columns: TableColumn[] }
 export interface RowIdentity { originalPk: string[]; rowVersion: string }
 export interface TableRow { cells: Row; binary?: number[]; identity: RowIdentity | null }
 export interface TableBrowseRequest {
@@ -162,6 +162,9 @@ export interface PlanNode {
   planRows?: number | null; actualRows?: number | null; actualTotalTime?: number | null; actualLoops?: number | null; children: PlanNode[];
 }
 export interface ExplainPlan { root: PlanNode; analyzed: boolean; planningTime?: number | null; executionTime?: number | null; sessionStatus: SessionStatus }
+export interface NewPlan { connectionId: string; connectionLabel: string; engine: Engine; sql: string; plan: Omit<ExplainPlan, 'sessionStatus'> }
+export interface PlanSummary { id: number; connectionLabel: string; sql: string; createdAt: number }
+export interface SavedPlan extends PlanSummary { plan: Omit<ExplainPlan, 'sessionStatus'> }
 export type Row = (string | null)[];
 export interface ExportSpec { runId: RunId; resultIndex: number; rowIds: number[]; columnIds: number[]; neutralizeFormulas: boolean; nullMarker: string }
 export interface ExportReport { rows: number }

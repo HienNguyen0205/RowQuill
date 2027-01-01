@@ -41,7 +41,10 @@ export function EditDiff({ page, changes, report, applying, onClose, onApply, on
       {report?.error && <p className="notice-error" role="alert">{report.operationIndex == null ? '' : `#${report.operationIndex + 1} · `}{errorMessage(report.error)}</p>}
       {changes.map(({ row, operation }, index) => <article key={row} className={index === report?.operationIndex ? 'diff-entry diff-error' : 'diff-entry'}>
         <header><strong>{t(operation.kind === 'insert' ? 'Insert row' : operation.kind === 'delete' ? 'Delete row' : 'Update row')}</strong>
-          {operation.kind !== 'insert' && <code>{operation.identity.originalPk.join(' · ')}</code>}</header>
+          {operation.kind !== 'insert' && <code>{page.table.endpoint.path
+            ? [`rowid = ${operation.identity.originalPk[0]}`, ...page.table.primaryKey.map(key =>
+              `${key} = ${showValue(page.rows[row]?.cells[page.table.columns.findIndex(column => column.name === key)])}`)].join(' · ')
+            : operation.identity.originalPk.join(' · ')}</code>}</header>
         {operation.kind !== 'delete' && <dl>{Object.entries(operation.values).map(([column, value]) => <div key={column}>
           <dt>{column}</dt><dd>{operation.kind === 'update' && <del>{showValue(page.rows[row]?.cells[page.table.columns.findIndex(field => field.name === column)])}</del>}<ins>{showValue(value)}</ins></dd>
         </div>)}</dl>}

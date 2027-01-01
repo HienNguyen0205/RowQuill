@@ -1,15 +1,17 @@
-use super::{child, hex_bytes, page_query, qualified, read_only_page, unavailable};
+use super::plan;
+use super::{Access, child, hex_bytes, page_query, qualified, table_page, unavailable};
+use crate::postgres::explain::{self, ExplainMode, PlanNode};
 use crate::{
     catalog::{ObjectKind, ObjectRef},
     error::AppError,
     postgres::{
         connection::ConnectionTest,
         details::{ForeignKey, ObjectDetails},
-        table::{Column, TableBrowseRequest, TablePage, TableRow},
+        table::{Column, RowIdentity, TableBrowseRequest, TablePage, TableRow},
     },
     profiles::{ConnectionProfile, TlsOptions},
     query::{self, Progress, ResultBatch, Run, RunStatus, SessionStatus, Stop},
-    sql_span::starts_commit,
+    sql_span::{starts_commit, utf16_offset},
 };
 use mysql_async::{
     Conn, DriverError, Error, Opts, OptsBuilder, Params, QueryResult, Row, SslOpts, Value,
@@ -17,7 +19,11 @@ use mysql_async::{
     prelude::{Protocol, Queryable},
 };
 use rustls::{RootCertStore, pki_types::CertificateDer};
-use std::time::{Duration, Instant};
+use std::{
+    ops::Range,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 use tokio::{
     sync::Mutex,
     time::{sleep, timeout},
@@ -274,29 +280,105 @@ impl Session {
         kill_query(self.cancel_opts.clone(), self.id).await
     }
 
+    pub(crate) async fn explain(
+        &self,
+        sql: &str,
+        mode: ExplainMode,
+        limit: Duration,
+    ) -> (Result<PlanNode, AppError>, bool) {
+        let run = async {
+            let mut conn = self.conn.lock().await;
+            let kind = match mode {
+                ExplainMode::Plan => "FORMAT=TREE",
+                ExplainMode::Analyze => "ANALYZE",
+            };
+            let stmt = conn.prep(format!("EXPLAIN {kind}\n{sql}")).await?;
+            let text = conn.exec_first(&stmt, ()).await;
+            conn.close(stmt).await?;
+            let text: Option<String> = text?;
+            let Some(text) = text else {
+                return Ok(Err(plan::unreadable()));
+            };
+            if text.trim() != "-> <not executable by iterator executor>" {
+                return Ok(plan::mysql_tree(&text));
+            }
+            if mode == ExplainMode::Analyze {
+                return Ok(Err(AppError::new(
+                    "explain_analyze",
+                    "MySQL cannot analyze an UPDATE or DELETE on one table. Use Explain instead.",
+                    false,
+                )));
+            }
+            let stmt = conn
+                .prep(format!("EXPLAIN FORMAT=TRADITIONAL\n{sql}"))
+                .await?;
+            let rows = conn.exec(&stmt, ()).await;
+            conn.close(stmt).await?;
+            let rows: Vec<Row> = rows?;
+            let nodes = rows
+                .into_iter()
+                .map(|row| {
+                    let field = |key: &str| row.get_opt::<String, _>(key).and_then(Result::ok);
+                    PlanNode {
+                        node_type: format!(
+                            "{} ({})",
+                            field("select_type").unwrap_or_default(),
+                            field("type").unwrap_or_default()
+                        ),
+                        relation_name: field("table"),
+                        index_name: field("key"),
+                        plan_rows: row
+                            .get_opt::<u64, _>("rows")
+                            .and_then(Result::ok)
+                            .map(|n| n as f64),
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            Ok(plan::root(nodes))
+        };
+        match timeout(limit, run).await {
+            Ok(Ok(result)) => (result, false),
+            Ok(Err(error)) => (Err(query_error(&error)), fatal_query_error(&error)),
+            Err(_) => {
+                let _ = timeout(Duration::from_secs(5), self.cancel()).await;
+                (Err(explain::timed_out(limit)), true)
+            }
+        }
+    }
+
     pub(crate) async fn execute(
         &self,
         run: &Run,
         sql: &str,
+        ranges: &[Range<usize>],
         read_only: bool,
     ) -> (query::QueryEvent, bool) {
         let started = Instant::now();
-        let committing = starts_mysql_commit(sql);
+        let committing = AtomicBool::new(false);
         let mut progress = Progress::default();
         let mut conn = self.conn.lock().await;
+        let problem_at = |error: &Error, index: usize| {
+            let mut problem = query_error(error);
+            if ranges.len() > 1 {
+                problem.sql_position = Some(utf16_offset(&sql[..ranges[index].start]));
+            }
+            Some(problem)
+        };
         let (status, problem, closed) = if run.stop_reason() == Stop::None {
             let stream = async {
                 if read_only
                     && let Err(error) = conn.query_drop("START TRANSACTION READ ONLY").await
                 {
-                    return (Err(error), true);
+                    return (Err((error, 0)), true);
                 }
-                let (result, closed) = receive(&mut conn, run, sql, &mut progress).await;
+                let (result, closed) =
+                    receive_script(&mut conn, run, sql, ranges, &mut progress, &committing).await;
                 if read_only
                     && !closed
                     && let Err(error) = conn.query_drop("ROLLBACK").await
                 {
-                    return (result.and(Err(error)), true);
+                    return (result.and(Err((error, ranges.len() - 1))), true);
                 }
                 (result, closed)
             };
@@ -308,50 +390,44 @@ impl Session {
                 _ = sleep(run.timeout) => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
             };
             match result {
-                Ok((Ok(()), closed)) => (RunStatus::Succeeded, None, closed),
-                Ok((Err(error), _)) if fatal_query_error(&error) && committing => unknown_commit(),
-                Ok((Err(error), closed)) => (
+                Ok((Ok(true), closed)) => (RunStatus::Succeeded, None, closed),
+                Ok((Ok(false), closed)) => stopped(run, closed),
+                Ok((Err((error, _)), _))
+                    if fatal_query_error(&error) && committing.load(Ordering::Relaxed) =>
+                {
+                    unknown_commit()
+                }
+                Ok((Err((error, index)), closed)) => (
                     if fatal_query_error(&error) {
                         RunStatus::Disconnected
                     } else {
                         RunStatus::Failed
                     },
-                    Some(query_error(&error)),
+                    problem_at(&error, index),
                     closed,
                 ),
-                Err(reason) => {
+                Err(_) => {
                     // Keep the target reserved until the separate KILL command and the original query settle.
                     let (_, drained) = tokio::join!(
                         timeout(query::CANCEL_TIMEOUT, self.cancel()),
                         timeout(query::CANCEL_TIMEOUT, &mut stream)
                     );
-                    if committing && !matches!(&drained, Ok((Ok(()) | Err(Error::Server(_)), _))) {
+                    if committing.load(Ordering::Relaxed)
+                        && !matches!(&drained, Ok((Ok(_) | Err((Error::Server(_), _)), _)))
+                    {
                         unknown_commit()
                     } else if run.stop_reason() == Stop::Close {
                         (RunStatus::Disconnected, None, true)
                     } else {
                         match drained {
-                            Ok((Ok(()), _)) => (RunStatus::Succeeded, None, true),
-                            Ok((Err(Error::Server(server)), _)) if server.code == 1317 => {
-                                if reason == Stop::Timeout {
-                                    (
-                                        RunStatus::Failed,
-                                        Some(AppError::new(
-                                            "mysql_timeout",
-                                            query::timeout_message(run.timeout),
-                                            false,
-                                        )),
-                                        true,
-                                    )
-                                } else {
-                                    (RunStatus::Cancelled, None, true)
-                                }
+                            Ok((Ok(true), _)) => (RunStatus::Succeeded, None, true),
+                            Ok((Ok(false), _)) => stopped(run, true),
+                            Ok((Err((Error::Server(server), _)), _)) if server.code == 1317 => {
+                                stopped(run, true)
                             }
-                            Ok((Err(Error::Server(server)), _)) => (
-                                RunStatus::Failed,
-                                Some(query_error(&Error::Server(server))),
-                                true,
-                            ),
+                            Ok((Err((error @ Error::Server(_), index)), _)) => {
+                                (RunStatus::Failed, problem_at(&error, index), true)
+                            }
                             _ => (
                                 RunStatus::Disconnected,
                                 Some(AppError::new(
@@ -366,21 +442,28 @@ impl Session {
                 }
             }
         } else {
-            let closed = run.stop_reason() == Stop::Close;
-            (
-                if closed {
-                    RunStatus::Disconnected
-                } else {
-                    RunStatus::Cancelled
-                },
-                None,
-                closed,
-            )
+            stopped(run, false)
         };
         (
             query::finished(run, status, started, &progress, problem, closed),
             closed,
         )
+    }
+}
+
+fn stopped(run: &Run, closed: bool) -> (RunStatus, Option<AppError>, bool) {
+    match run.stop_reason() {
+        Stop::Close => (RunStatus::Disconnected, None, true),
+        Stop::Timeout => (
+            RunStatus::Failed,
+            Some(AppError::new(
+                "mysql_timeout",
+                query::timeout_message(run.timeout),
+                false,
+            )),
+            closed,
+        ),
+        _ => (RunStatus::Cancelled, None, closed),
     }
 }
 
@@ -424,23 +507,68 @@ fn unknown_commit() -> (RunStatus, Option<AppError>, bool) {
     )
 }
 
+async fn receive_script(
+    conn: &mut Conn,
+    run: &Run,
+    sql: &str,
+    ranges: &[Range<usize>],
+    progress: &mut Progress,
+    committing: &AtomicBool,
+) -> (Result<bool, (Error, usize)>, bool) {
+    let mut index = 0;
+    for (ordinal, range) in ranges.iter().enumerate() {
+        if run.stop_reason() != Stop::None {
+            return (Ok(false), false);
+        }
+        let statement = &sql[range.clone()];
+        let (result, closed) =
+            receive(conn, run, statement, progress, &mut index, committing).await;
+        match result {
+            Err(error) => return (Err((error, ordinal)), closed),
+            Ok(false) => return (Ok(false), closed),
+            Ok(true) => (),
+        }
+        committing.store(false, Ordering::Relaxed);
+        if closed {
+            // The server acknowledged this statement but closing its prepared handle failed.
+            return if ordinal + 1 == ranges.len() {
+                (Ok(true), true)
+            } else {
+                (
+                    Err((DriverError::ConnectionClosed.into(), ordinal + 1)),
+                    true,
+                )
+            };
+        }
+    }
+    (Ok(true), false)
+}
+
 async fn receive(
     conn: &mut Conn,
     run: &Run,
     sql: &str,
     progress: &mut Progress,
-) -> (Result<(), Error>, bool) {
+    index: &mut u32,
+    committing: &AtomicBool,
+) -> (Result<bool, Error>, bool) {
     // COM_STMT_PREPARE lets the server enforce a single SQL statement regardless of sql_mode.
-    let statement = match conn.prep(sql).await {
+    let prepared = conn.prep(sql).await;
+    // Cancellation can arrive during PREPARE, before there is an executing query to kill.
+    if run.stop_reason() != Stop::None {
+        return (Ok(false), true);
+    }
+    let statement = match prepared {
         Ok(statement) => statement,
         Err(Error::Server(error)) if error.code == 1295 => {
             // COM_STMT_PREPARE already parsed the whole input as a single statement.
+            committing.store(starts_mysql_commit(sql), Ordering::Relaxed);
             let result = match conn.query_iter(sql).await {
-                Ok(rows) => receive_rows(rows, run, progress).await,
+                Ok(rows) => receive_rows(rows, run, progress, index).await,
                 Err(error) => Err(error),
             };
             let closed = result.as_ref().err().is_some_and(Error::is_fatal);
-            return (result, closed);
+            return (result.map(|_| true), closed);
         }
         Err(error) => {
             let closed = fatal_query_error(&error);
@@ -467,22 +595,23 @@ async fn receive(
             Err(error) => (Err(error), true),
         };
     }
+    committing.store(starts_mysql_commit(sql), Ordering::Relaxed);
     let result = match conn.exec_iter(&statement, ()).await {
-        Ok(rows) => receive_rows(rows, run, progress).await,
+        Ok(rows) => receive_rows(rows, run, progress, index).await,
         Err(error) => Err(error),
     };
     // Statements must be prepared using the current session's sql_mode and default database.
     let closed = result.as_ref().err().is_some_and(fatal_query_error)
         || conn.close(statement).await.is_err();
-    (result, closed)
+    (result.map(|_| true), closed)
 }
 
 async fn receive_rows<P: Protocol>(
     mut result: QueryResult<'_, '_, P>,
     run: &Run,
     progress: &mut Progress,
+    index: &mut u32,
 ) -> Result<(), Error> {
-    let mut index = 0;
     loop {
         let columns = result
             .columns_ref()
@@ -495,7 +624,7 @@ async fn receive_rows<P: Protocol>(
         } else {
             result.affected_rows()
         };
-        let mut batch = ResultBatch::new(run, progress, index);
+        let mut batch = ResultBatch::new(run, progress, *index);
         batch.start(columns);
         loop {
             match result.next().await {
@@ -513,11 +642,11 @@ async fn receive_rows<P: Protocol>(
             }
         }
         batch.complete(affected).await;
+        *index += 1;
         if result.is_empty() {
             // A later step of a CALL can fail after its last result set; the driver keeps that error for the next read.
             return result.next().await.map(|_| ());
         }
-        index += 1;
     }
 }
 
@@ -631,7 +760,7 @@ pub(super) async fn children(
         }
         ObjectKind::Table | ObjectKind::View => {
             let _ = qualified(profile, parent, &profile.database)?;
-            let (columns, _) = columns(&mut conn, parent).await?;
+            let (columns, _, _) = columns(&mut conn, parent).await?;
             Ok(columns
                 .into_iter()
                 .map(|column| {
@@ -648,52 +777,117 @@ pub(super) async fn children(
     }
 }
 
-async fn columns(
+pub(super) async fn columns(
     conn: &mut Conn,
     object: &ObjectRef,
-) -> Result<(Vec<Column>, Vec<String>), AppError> {
-    type Field = (String, String, String, String, Option<String>, String);
-    let fields: Vec<Field> = conn.exec("SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION", (&object.database, &object.name)).await.map_err(|error| query_error(&error))?;
+) -> Result<(Vec<Column>, Vec<String>, Access), AppError> {
+    type Field = (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        String,
+        Option<String>,
+    );
+    let fields: Vec<Field> = conn.exec(
+        "SELECT c.COLUMN_NAME, c.COLUMN_TYPE, c.DATA_TYPE, c.IS_NULLABLE, c.COLUMN_DEFAULT,
+            pk.COLUMN_NAME, c.EXTRA, c.PRIVILEGES, t.TABLE_TYPE, t.ENGINE
+         FROM information_schema.COLUMNS c
+         JOIN information_schema.TABLES t USING (TABLE_SCHEMA, TABLE_NAME)
+         LEFT JOIN information_schema.KEY_COLUMN_USAGE pk ON pk.TABLE_SCHEMA = c.TABLE_SCHEMA
+            AND pk.TABLE_NAME = c.TABLE_NAME AND pk.COLUMN_NAME = c.COLUMN_NAME AND pk.CONSTRAINT_NAME = 'PRIMARY'
+         WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ? ORDER BY c.ORDINAL_POSITION",
+        (&object.database, &object.name)).await.map_err(|error| query_error(&error))?;
     if fields.is_empty() {
         return Err(unavailable());
     }
     let mut keys = Vec::new();
+    let innodb = fields[0].8 == "BASE TABLE" && fields[0].9.as_deref() == Some("InnoDB");
+    let mut supported = true;
+    let mut access = Access {
+        reason: None,
+        insert: true,
+        update: true,
+        delete: true,
+    };
     let columns = fields
         .into_iter()
-        .map(|(name, data_type, base_type, nullable, default, key)| {
-            if key == "PRI" {
-                keys.push(name.clone());
-            }
-            let filterable = !matches!(
-                base_type.as_str(),
-                "binary"
-                    | "varbinary"
-                    | "blob"
-                    | "tinyblob"
-                    | "mediumblob"
-                    | "longblob"
-                    | "bit"
-                    | "geometry"
-                    | "point"
-                    | "polygon"
-                    | "linestring"
-                    | "multipoint"
-                    | "multipolygon"
-                    | "multilinestring"
-                    | "geometrycollection"
-            );
-            Column {
-                name,
-                data_type,
-                type_oid: 0,
-                input_type: filterable.then(|| "text".into()),
-                nullable: nullable == "YES",
-                editable: false,
-                has_default: default.is_some(),
-            }
-        })
+        .map(
+            |(name, data_type, base_type, nullable, default, key, extra, privileges, _, _)| {
+                if key.is_some() {
+                    supported &= matches!(
+                        base_type.as_str(),
+                        "tinyint"
+                            | "smallint"
+                            | "mediumint"
+                            | "int"
+                            | "bigint"
+                            | "char"
+                            | "varchar"
+                            | "binary"
+                            | "varbinary"
+                            | "date"
+                            | "datetime"
+                            | "timestamp"
+                    );
+                    keys.push(name.clone());
+                }
+                let filterable = !matches!(
+                    base_type.as_str(),
+                    "binary"
+                        | "varbinary"
+                        | "blob"
+                        | "tinyblob"
+                        | "mediumblob"
+                        | "longblob"
+                        | "bit"
+                        | "geometry"
+                        | "point"
+                        | "polygon"
+                        | "linestring"
+                        | "multipoint"
+                        | "multipolygon"
+                        | "multilinestring"
+                        | "geometrycollection"
+                );
+                let editable = filterable
+                    && !extra.contains("STORED GENERATED")
+                    && !extra.contains("VIRTUAL GENERATED");
+                if editable {
+                    access.insert &= privileges.split(',').any(|p| p == "insert");
+                    access.update &= privileges.split(',').any(|p| p == "update");
+                }
+                Column {
+                    name,
+                    data_type,
+                    type_oid: 0,
+                    input_type: filterable.then(|| "text".into()),
+                    nullable: nullable == "YES",
+                    editable,
+                    has_default: default.is_some() || extra.contains("auto_increment"),
+                }
+            },
+        )
         .collect();
-    Ok((columns, keys))
+    if !innodb {
+        access.reason = Some("Only InnoDB base tables can be edited.");
+    } else if keys.is_empty() || !supported {
+        access.reason = Some("This relation has no supported primary key for editing.");
+    }
+    Ok((columns, keys, access))
+}
+
+// The projection casts all non-binary values to text. Hash the original bytes before
+// binary values are shortened for the grid.
+pub(super) fn version(row: &Row) -> String {
+    super::row_version((0..row.len()).map(|i| match row.as_ref(i) {
+        Some(Value::Bytes(bytes)) => (1, bytes.as_slice()),
+        _ => (0, &[][..]),
+    }))
 }
 
 pub(super) async fn browse(
@@ -710,7 +904,12 @@ pub(super) async fn browse(
     conn.query_drop("SET SESSION sort_buffer_size = 16777216")
         .await
         .map_err(|error| query_error(&error))?;
-    let (columns, keys) = columns(&mut conn, &request.object).await?;
+    let (columns, keys, access) = columns(&mut conn, &request.object).await?;
+    let key_indices: Vec<_> = columns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| keys.contains(&c.name).then_some(i))
+        .collect();
     let (sql, values) = page_query(
         profile.engine,
         request,
@@ -740,22 +939,31 @@ pub(super) async fn browse(
     let mut rows = Vec::new();
     let mut bytes = 0;
     while let Some(row) = result.next().await.map_err(|error| query_error(&error))? {
+        let version = (access.reason.is_none() && !profile.grid_read_only).then(|| version(&row));
         let query::Cells { values, binary } = decode(row);
+        let identity = version.map(|row_version| RowIdentity {
+            row_version,
+            original_pk: key_indices
+                .iter()
+                .map(|&i| values[i].clone().unwrap_or_default())
+                .collect(),
+        });
         let row = TableRow {
             cells: values,
             binary,
-            identity: None,
+            identity,
         };
         super::charge_page(&mut bytes, &row)?;
         rows.push(row);
     }
-    Ok(read_only_page(
+    Ok(table_page(
         profile,
         request,
         columns,
         keys,
         foreign_keys,
         rows,
+        access,
     ))
 }
 

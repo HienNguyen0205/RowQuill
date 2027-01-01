@@ -329,4 +329,5 @@ dialog[open]::backdrop, .modal-backdrop { animation: fade 120ms; }
 .tree-item[aria-expanded='true'] .tree-chevron svg { transform: rotate(90deg); }
 .tree-enter { animation: tree-enter 140ms var(--ease); }
 @keyframes tree-enter { from { opacity: 0; transform: translateY(-4px); } }
-.query-progress { display: flex; align-items: center; gap: 6px; padding: 2px 9px; color: var(--muted); }
+/* Lives in the fixed-height results bar: above the grid it moved rows under the pointer when a query ended. */
+.query-progress { display: flex; align-items: center; gap: 6px; white-space: nowrap; }

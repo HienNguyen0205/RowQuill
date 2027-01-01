@@ -1,6 +1,6 @@
 use crate::{
     error::AppError,
-    profiles::ConnectionProfile,
+    profiles::{ConnectionProfile, Engine},
     sql_span::TextSelection,
     storage::{self, sqlite_error},
 };
@@ -67,6 +67,50 @@ pub struct HistoryItem {
 pub struct HistoryPage {
     pub items: Vec<HistoryItem>,
     pub next_cursor: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewPlan {
+    pub connection_id: String,
+    pub connection_label: String,
+    pub engine: Engine,
+    pub sql: String,
+    pub plan: serde_json::Value,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanSummary {
+    pub id: i64,
+    pub connection_label: String,
+    pub sql: String,
+    pub created_at: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedPlan {
+    pub id: i64,
+    pub connection_label: String,
+    pub sql: String,
+    pub created_at: i64,
+    pub plan: serde_json::Value,
+}
+
+fn engine_name(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Postgres => "postgres",
+        Engine::Mysql => "mysql",
+        Engine::Sqlite => "sqlite",
+    }
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
 }
 
 pub struct Workspace(Mutex<Connection>);
@@ -187,14 +231,110 @@ impl Workspace {
             .transpose()
     }
 
+    pub fn save_plan(&self, plan: &NewPlan) -> Result<i64, AppError> {
+        let mut value = plan.plan.clone();
+        if let Some(object) = value.as_object_mut() {
+            object.remove("sessionStatus");
+        }
+        let json = serde_json::to_string(&value).map_err(|_| invalid_workspace())?;
+        if json.len() > 1024 * 1024 {
+            return Err(AppError::new(
+                "plan_size",
+                "This plan is too large to save.",
+                false,
+            ));
+        }
+        // Filters may contain values substituted for parameters in the original statement.
+        if mentions_password(&plan.sql) || mentions_password(&json) {
+            return Err(AppError::new(
+                "plan_password",
+                "Statements that mention a password are not saved.",
+                false,
+            ));
+        }
+        let mut database = self.db()?;
+        let transaction = database.transaction().map_err(sqlite_error)?;
+        let count: i64 = transaction
+            .query_row("SELECT count(*) FROM plans", [], |row| row.get(0))
+            .map_err(sqlite_error)?;
+        if count >= 100 {
+            return Err(AppError::new(
+                "plan_limit",
+                "RowQuill keeps up to 100 saved plans. Delete one first.",
+                false,
+            ));
+        }
+        transaction
+            .execute(
+                "INSERT INTO plans (connection_id, connection_label, engine, sql, plan, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    plan.connection_id,
+                    plan.connection_label,
+                    engine_name(plan.engine),
+                    plan.sql,
+                    json,
+                    now_millis()
+                ],
+            )
+            .map_err(sqlite_error)?;
+        let id = transaction.last_insert_rowid();
+        transaction.commit().map_err(sqlite_error)?;
+        Ok(id)
+    }
+
+    pub fn plans(&self, connection_id: &str, engine: Engine) -> Result<Vec<PlanSummary>, AppError> {
+        let database = self.db()?;
+        let mut statement = database
+            .prepare(
+                "SELECT id, connection_label, substr(sql, 1, 200), created_at FROM plans
+                 WHERE connection_id = ?1 AND engine = ?2 ORDER BY id DESC",
+            )
+            .map_err(sqlite_error)?;
+        statement
+            .query_map([connection_id, engine_name(engine)], |row| {
+                Ok(PlanSummary {
+                    id: row.get(0)?,
+                    connection_label: row.get(1)?,
+                    sql: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })
+            .map_err(sqlite_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sqlite_error)
+    }
+
+    pub fn plan(&self, id: i64) -> Result<SavedPlan, AppError> {
+        let (connection_label, sql, created_at, json): (String, String, i64, String) = self
+            .db()?
+            .query_row(
+                "SELECT connection_label, sql, created_at, plan FROM plans WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .map_err(sqlite_error)?;
+        Ok(SavedPlan {
+            id,
+            connection_label,
+            sql,
+            created_at,
+            plan: serde_json::from_str(&json).map_err(|_| invalid_workspace())?,
+        })
+    }
+
+    pub fn delete_plan(&self, id: i64) -> Result<(), AppError> {
+        self.db()?
+            .execute("DELETE FROM plans WHERE id = ?1", [id])
+            .map_err(sqlite_error)?;
+        Ok(())
+    }
+
     pub fn record(&self, profile: &ConnectionProfile, sql: &str) -> Result<(), AppError> {
         if !profile.save_history || mentions_password(sql) {
             return Ok(());
         }
-        let started_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
+        let started_at = now_millis();
         let mut database = self.db()?;
         let transaction = database.transaction().map_err(sqlite_error)?;
         transaction.execute("INSERT INTO query_history (connection_id, connection_label, sql, started_at) VALUES (?1, ?2, ?3, ?4)", params![profile.id, profile.label, sql, started_at]).map_err(sqlite_error)?;

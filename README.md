@@ -24,7 +24,7 @@ npm run tauri dev
 
 Choose **New connection** and select the engine. Enter server details for PostgreSQL or MySQL, or select an existing database file for SQLite. **Test connection** validates the configuration before you save. Server profiles verify the TLS hostname and trust chain by default. Use **Choose CA certificate** for a private CA and **Remember password** to store the credential in Windows Credential Manager.
 
-The MySQL console runs one statement at a time, including `START TRANSACTION` and `CREATE PROCEDURE`. The `DELIMITER` command belongs to the `mysql` client.
+All three engines can run scripts of up to 200 statements. Execution stops at the first error. Earlier writes may persist unless you manage the transaction explicitly. MySQL supports single statements such as `CREATE PROCEDURE`. Client commands such as `DELIMITER` and `mysqldump` files are unsupported.
 
 PostgreSQL and MySQL cancellations close the affected session. The next execution opens a fresh session. SQLite interrupts the running query and normally keeps the session open.
 
@@ -55,15 +55,21 @@ Use **Read only** in the console toolbar to restrict that tab to statements that
 | `Ctrl+O` / `Ctrl+S` | Open or save a SQL file |
 | `Ctrl+B` | Show or hide connections |
 
-Press `Enter` on a table to browse it with filters, sorting and paging. In PostgreSQL, `F2` stages a cell edit, `Delete` stages a row removal, and **Review changes** applies the batch in one transaction. MySQL and SQLite table grids are read-only. Use their SQL consoles to update data when the connection permits writes. **Open data preview** in the explorer context menu opens the read-only SQL preview.
+Press `Enter` on a table to browse it with filters, sorting and paging. In PostgreSQL, MySQL and SQLite, `F2` stages a cell edit, `Delete` stages a row removal, and **Review changes** applies up to 200 changes in one transaction. A conflict rolls back the entire batch. MySQL requires an InnoDB base table with a supported primary key. SQLite requires a writable file and an ordinary table with an accessible `rowid`. Binary cells are read-only. **Open data preview** in the explorer context menu opens the read-only SQL preview.
 
 In a table grid, click the arrow next to a foreign key such as `customer_id` or select the cell and press `F4`. The referenced table opens in a new tab filtered by every column in the key. **Clear filter** shows the full table.
 
 Use a named value such as `SELECT * FROM orders WHERE customer_id = :customer_id;` to prompt for a value when running SQL. Repeated names share one value. Each `?` also prompts, in order, as `?1`, `?2` and so on. In PostgreSQL, a `?` after a column or value stays an operator, as in `data ? 'key'`. **Auto** recognises numbers such as `42` and keeps strings such as `007` as text. Choose **Text**, **Number**, or **NULL** to set the type explicitly. RowQuill remembers values on the device for that connection when **Remember values on this device for this connection** is checked. The box starts unchecked when the SQL mentions a password. Values for `?` are only reused for the same SQL. Saved SQL and query history retain the parameter names.
 
+Use **Pin result** to keep one result set in the tab, even when switching connections. **Compare** matches loaded rows by a shared column or compares whole rows including duplicate counts. Row order is ignored. You can copy pinned cells. File export requires the live result. Unpinning, closing the tab or quitting the app discards the snapshot.
+
 Use **Copy as** to copy selected cells as SQL INSERT, JSON, or a Markdown table. **Export results** saves the currently shown rows and columns, including the current page in a table tab. Query results also offer CSV. For SQL INSERT, choose a dialect and enter the destination table. JSON and SQL exports preserve the grid's non-NULL values as text. For MySQL and SQLite results, SQL INSERT writes binary values as bytes and refuses values larger than 64 KiB.
 
-Use PostgreSQL **SQL tools** for scripts and execution plans. **Explain analyze** requires confirmation before PostgreSQL runs the statement. The command palette also finds recent SQL and saved snippets. **Keyboard shortcuts** edits the keymap, and **Toggle side-by-side SQL tab** opens a comparison pane. Activate the companion tab to edit or run its SQL.
+Use **SQL tools** for scripts and execution plans on all three engines. SQLite shows a tree without costs. **Explain analyze** requires confirmation before PostgreSQL or MySQL runs the statement. For a single-table MySQL UPDATE or DELETE, use **Explain** to see a flat plan. The command palette also finds recent SQL and saved snippets. **Keyboard shortcuts** edits the keymap, and **Toggle side-by-side SQL tab** opens a comparison pane. Activate the companion tab to edit or run its SQL.
+
+Choose **Save plan** to keep the plan and the SQL used for Explain. **Compare with** lists saved plans from the same connection and engine. The workspace holds up to 100 plans of up to 1 MiB each. Use **Delete** to remove a selected plan. Removing a connection keeps its saved plans. SQL and plan details, including filter values, are stored unencrypted. RowQuill skips statements that mention passwords.
+
+Opening an existing workspace upgrades it from version 3 to 4. Older RowQuill versions cannot open the upgraded workspace.
 
 Use **Tools** to review staged and working SQL changes in a Git repository or to follow a session's lock blockers. Both panels support F5 to refresh their snapshot.
 
