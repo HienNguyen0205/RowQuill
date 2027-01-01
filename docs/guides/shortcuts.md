@@ -12,6 +12,8 @@ Press `F1` for help. Open **Search commands** with `Ctrl+Shift+P` or `Cmd+Shift+
 | Run entire script | `Ctrl+Shift+Enter` | `Cmd+Shift+Enter` |
 | Cancel query | `Ctrl+Shift+F2` | `Cmd+Shift+F2` |
 | Suggest completions | `Ctrl+Space` | `Cmd+I` |
+| Show documentation at the cursor | `Ctrl+K`, `Ctrl+I` | `Cmd+K`, `Cmd+I` |
+| Quick Fix | `Ctrl+.` | `Cmd+.` |
 | Inspect SQL | `Alt+Enter` | `Option+Enter` |
 | Format PostgreSQL | `Ctrl+Alt+L` | `Cmd+Option+L` |
 | Preview PostgreSQL alias or CTE rename | `Ctrl+Alt+R` | `Cmd+Option+R` |
@@ -25,6 +27,7 @@ Press `F1` for help. Open **Search commands** with `Ctrl+Shift+P` or `Cmd+Shift+
 | --- | --- | --- |
 | New connection | `Ctrl+Shift+N` | `Cmd+Shift+N` |
 | New console | `Ctrl+T` | `Cmd+T` |
+| Reopen closed SQL tab | `Ctrl+Shift+T` | `Cmd+Shift+T` |
 | Open / save SQL file | `Ctrl+O` / `Ctrl+S` | `Cmd+O` / `Cmd+S` |
 | Toggle explorer | `Ctrl+B` | `Cmd+B` |
 | Find database object | `Ctrl+P` | `Cmd+P` |

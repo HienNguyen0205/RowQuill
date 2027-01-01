@@ -334,6 +334,7 @@ fn receive_script(
         if run.stop_reason() != Stop::None {
             return Ok(Completion::Skipped);
         }
+        run.statement_started(index);
         completion = receive(
             conn,
             run,
@@ -348,6 +349,11 @@ fn receive_script(
             }
             error
         })?;
+        match completion {
+            Completion::Write => run.statement_succeeded(index),
+            Completion::Read if run.stop_reason() == Stop::None => run.statement_succeeded(index),
+            _ => return Ok(completion),
+        }
     }
     Ok(completion)
 }

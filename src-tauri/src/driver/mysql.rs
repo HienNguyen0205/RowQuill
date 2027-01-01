@@ -541,12 +541,13 @@ async fn receive_script(
             return (Ok(false), false);
         }
         let statement = &sql[range.clone()];
+        run.statement_started(ordinal);
         let (result, closed) =
             receive(conn, run, statement, progress, &mut index, committing).await;
         match result {
             Err(error) => return (Err((error, ordinal)), closed),
             Ok(false) => return (Ok(false), closed),
-            Ok(true) => (),
+            Ok(true) => run.statement_succeeded(ordinal),
         }
         committing.store(false, Ordering::Relaxed);
         if closed {

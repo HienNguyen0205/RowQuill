@@ -1,6 +1,6 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, CsvOptions, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
+import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, CsvOptions, ExportReport, ExportSpec, HistoryCursor, HistoryFilter, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
 import type { EditBatch, EditReport, ExplainMode, ExplainPlan, ProductionQueryRisk, QueryMode, QueryParameterValues, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
 import type { CompletionItem, CompletionRequest, Engine, GitLayer, GitPatch, GitSelection, GitSnapshot, ObjectDetails, ProductivitySettings, ServerActivity, SqlInspection, SqlRename } from './contracts';
 import type { DataDiff, ImportMapping, ImportPreview, ImportReport, SchemaDiff, SchemaSnapshot } from './contracts';
@@ -9,6 +9,7 @@ import type { EntraPrompt, EntraResult } from './contracts';
 import type { DebuggerAction, DebuggerEvent, DebuggerRoutine } from './contracts';
 import type { NewPlan, PlanSummary, SavedPlan } from './contracts';
 import type { FavoriteAction, GridPins, GridPreferences, SqlTemplate, TemplateKind } from './contracts';
+import type { HoverInfo } from './contracts';
 
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
@@ -30,8 +31,12 @@ export const listChildren = (parent: ObjectRef, refresh = false) => invoke<Catal
 export const searchObjects = (connectionIds: string[], query: string) => invoke<ObjectRef[]>('search_objects', { connectionIds, query });
 export const catalogRevision = () => invoke<number>('catalog_revision');
 export const completeSql = (request: CompletionRequest, engine: Engine) => invoke<CompletionItem[]>('complete_sql', { request, engine });
-export const inspectSql = (text: string, cursorUtf16: number, engine: Engine, connectionId?: string) =>
-  invoke<SqlInspection>('inspect_sql', { text, cursorUtf16, engine, connectionId });
+export const describeSqlSymbol = (request: CompletionRequest, engine: Engine, requestId: string) =>
+  invoke<HoverInfo | null>('describe_sql_symbol', { request, engine, requestId });
+export const cancelSqlHover = (requestId: string) => invoke<void>('cancel_sql_hover', { requestId });
+export const inspectSql = (text: string, cursorUtf16: number, engine: Engine, connectionId?: string, options?: { document?: boolean; catalogGeneration?: number }) =>
+  invoke<SqlInspection>('inspect_sql', { text, cursorUtf16, engine, connectionId, ...options });
+export const sqlOutline = (text: string, engine: Engine) => invoke<import('./contracts').SqlOutlineEntry[]>('sql_outline', { text, engine });
 export const renameSqlSymbol = (text: string, cursorUtf16: number, newName: string) =>
   invoke<SqlRename>('rename_sql_symbol', { text, cursorUtf16, newName });
 export const formatSql = (sql: string) => invoke<string>('format_sql', { sql });
@@ -54,8 +59,13 @@ export const browseTable = ({ reference, ...request }: TableBrowseRequest) => in
 export const applyTableEdits = (request: EditBatch) => invoke<EditReport>('apply_table_edits', { request });
 export const resolveStatement = (text: string, selection: TextSelection, engine?: ConnectionProfile['engine'], sessionId?: string) => invoke<StatementSpan>('resolve_statement', { text, selection, engine, sessionId });
 export const queryParameterNames = (sql: string, engine: Engine) => invoke<string[]>('query_parameter_names', { sql, engine });
+export const parameterPresets = (scope: import('./contracts').PresetScope, change?: import('./contracts').PresetChange) =>
+  invoke<import('./contracts').ParameterPreset[]>('parameter_presets', { ...scope, change });
+export const queryTemplates = (change?: import('./contracts').TemplateChange) =>
+  invoke<import('./contracts').QueryTemplate[]>('query_templates', { change });
 export const chooseSqliteFile = () => invoke<string | null>('choose_sqlite_file');
 export const openSqlFile = () => invoke<SqlFile | null>('open_sql_file');
+export const sqlFileUnchanged = (path: string, revision: string) => invoke<boolean>('sql_file_unchanged', { path, revision });
 export const chooseGitWorkspace = () => invoke<GitSelection | null>('choose_git_workspace');
 export const gitWorkspaceStatus = (repositoryId: string) => invoke<GitSnapshot>('git_workspace_status', { repositoryId });
 export const gitWorkspaceDiff = (repositoryId: string, path: string, layer: GitLayer) => invoke<GitPatch>('git_workspace_diff', { repositoryId, path, layer });
@@ -102,5 +112,5 @@ export const listPlans = (connectionId: string, engine: Engine) => invoke<PlanSu
 export const loadPlan = (id: number) => invoke<SavedPlan>('load_plan', { id });
 export const deletePlan = (id: number) => invoke<void>('delete_plan', { id });
 export const onWindowClose = (handler: (event: { preventDefault(): void }) => Promise<void>) => getCurrentWindow().onCloseRequested(handler);
-export const listHistory = (connectionId?: string, cursor?: number, query = '') => invoke<HistoryPage>('list_history', { connectionId, cursor, query });
-export const clearHistory = (connectionId?: string) => invoke<void>('clear_history', { connectionId });
+export const listHistory = (filter: HistoryFilter = {}, cursor?: HistoryCursor) => invoke<HistoryPage>('list_history', { filter, cursor });
+export const clearHistory = (filter: HistoryFilter = {}) => invoke<void>('clear_history', { filter });

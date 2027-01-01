@@ -1,7 +1,7 @@
 use crate::{
     error::AppError,
     git_workspace::{DiffLayer, GitPatch, GitSnapshot, GitWorkspace},
-    ipc::{SqlFile, credentials, read_sql_document},
+    ipc::{OpenedSqlFiles, SqlFile, credentials, read_sql_document},
     monitor::{self, ActivityReport},
     profiles::Profiles,
 };
@@ -95,6 +95,7 @@ pub(crate) async fn git_workspace_diff(
 #[tauri::command]
 pub(crate) async fn open_git_sql(
     selection: State<'_, GitSelection>,
+    files: State<'_, OpenedSqlFiles>,
     repository_id: String,
     path: String,
 ) -> Result<SqlFile, AppError> {
@@ -102,7 +103,7 @@ pub(crate) async fn open_git_sql(
     let path = tokio::task::spawn_blocking(move || workspace.open_sql(&path))
         .await
         .map_err(|_| git_selection_error())??;
-    read_sql_document(&path).await
+    read_sql_document(&path, &files).await
 }
 
 #[tauri::command]

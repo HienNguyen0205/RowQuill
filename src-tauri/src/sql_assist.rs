@@ -39,6 +39,8 @@ pub struct CompletionItem {
     pub start_utf16: u32,
     pub end_utf16: u32,
     pub insert_text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Clone)]
@@ -127,9 +129,9 @@ pub async fn load_catalog_columns(
     .unwrap_or_default()
 }
 
-struct Lexeme {
-    token: Token,
-    range: Range<usize>,
+pub(crate) struct Lexeme {
+    pub(crate) token: Token,
+    pub(crate) range: Range<usize>,
 }
 
 pub(crate) fn dialect(engine: Engine) -> &'static dyn Dialect {
@@ -183,23 +185,23 @@ fn lex(sql: &str, tolerate_incomplete: bool, engine: Engine) -> Result<Vec<Lexem
 }
 
 #[derive(Default)]
-struct Scope {
+pub(crate) struct Scope {
     parent: Option<usize>,
     start: usize,
     end: usize,
-    tokens: Vec<usize>,
+    pub(crate) tokens: Vec<usize>,
 }
 
-struct Analysis {
-    tokens: Vec<Lexeme>,
-    scopes: Vec<Scope>,
+pub(crate) struct Analysis {
+    pub(crate) tokens: Vec<Lexeme>,
+    pub(crate) scopes: Vec<Scope>,
     children: HashMap<usize, usize>,
     engine: Engine,
     comments: Vec<Range<usize>>,
 }
 
 impl Analysis {
-    fn new(sql: &str, engine: Engine) -> Result<Self, AppError> {
+    pub(crate) fn new(sql: &str, engine: Engine) -> Result<Self, AppError> {
         let lexemes = lex(sql, true, engine)?;
         let comments = lexemes
             .iter()
@@ -260,7 +262,7 @@ impl Analysis {
         })
     }
 
-    fn name(&self, index: usize) -> Option<String> {
+    pub(crate) fn name(&self, index: usize) -> Option<String> {
         match &self.tokens.get(index)?.token {
             Token::Word(word) => Some(
                 if word.quote_style.is_some() || self.engine == Engine::Mysql {
@@ -273,11 +275,36 @@ impl Analysis {
         }
     }
 
-    fn keyword(&self, index: usize, keyword: Keyword) -> bool {
+    pub(crate) fn keyword(&self, index: usize, keyword: Keyword) -> bool {
         matches!(&self.tokens[index].token, Token::Word(word) if word.keyword == keyword && word.quote_style.is_none())
     }
 
-    fn sources(&self, scope: usize, cursor: usize, text: &str) -> Vec<Source> {
+    pub(crate) fn in_comment(&self, cursor: usize) -> bool {
+        self.comments.iter().any(|range| range.contains(&cursor))
+    }
+
+    pub(crate) fn query_scopes(&self, cursor: usize) -> impl Iterator<Item = usize> + '_ {
+        self.scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(move |(index, scope)| {
+                let query = scope.tokens.first().is_some_and(|&id| {
+                    [
+                        Keyword::SELECT,
+                        Keyword::WITH,
+                        Keyword::UPDATE,
+                        Keyword::DELETE,
+                        Keyword::INSERT,
+                    ]
+                    .into_iter()
+                    .any(|keyword| self.keyword(id, keyword))
+                });
+                (scope.start <= cursor && cursor <= scope.end && query).then_some(index)
+            })
+    }
+
+    pub(crate) fn sources(&self, scope: usize, cursor: usize, text: &str) -> Vec<Source> {
         let scope_tokens = &self.scopes[scope].tokens;
         let set_operator = |index| {
             [Keyword::UNION, Keyword::INTERSECT, Keyword::EXCEPT]
@@ -337,6 +364,7 @@ impl Analysis {
             let Some(&first) = tokens.get(end) else {
                 continue;
             };
+            let mut name_token = first;
             let mut derived = None;
             let mut name = if let Some(child) = self.children.get(&first) {
                 let child = &self.scopes[*child];
@@ -362,6 +390,7 @@ impl Analysis {
             {
                 schema = Some(name);
                 name = second;
+                name_token = tokens[end + 1];
                 end += 2;
             }
             let explicit = tokens
@@ -370,16 +399,19 @@ impl Analysis {
             if explicit {
                 end += 1;
             }
-            let alias = tokens
-                .get(end)
-                .and_then(|&id| {
-                    let Token::Word(word) = &self.tokens[id].token else {
-                        return None;
-                    };
-                    (explicit || word.quote_style.is_some() || word.keyword == Keyword::NoKeyword)
-                        .then(|| self.name(id))
-                        .flatten()
-                })
+            let alias_token = tokens.get(end).copied().filter(|&id| {
+                let Token::Word(word) = &self.tokens[id].token else {
+                    return false;
+                };
+                word.quote_style.is_some()
+                    || word.keyword == Keyword::NoKeyword
+                    || explicit
+                        && ![Keyword::ON, Keyword::USING, Keyword::JOIN, Keyword::WHERE]
+                            .into_iter()
+                            .any(|keyword| self.keyword(id, keyword))
+            });
+            let alias = alias_token
+                .and_then(|id| self.name(id))
                 .unwrap_or_else(|| name.clone());
             let aliases = if let Some(column_scope) =
                 tokens.get(end + 1).and_then(|id| self.children.get(id))
@@ -399,12 +431,24 @@ impl Analysis {
                 name,
                 derived,
                 aliases,
+                marker_token: token,
+                name_token,
+                alias_token,
+                table_function: tokens
+                    .get(end)
+                    .is_some_and(|id| self.children.contains_key(id)),
+                incomplete_alias: explicit && alias_token.is_none(),
             });
         }
         sources
     }
 
-    fn ctes(&self, scope: usize, cursor: usize, text: &str) -> Vec<(String, Vec<String>)> {
+    pub(crate) fn ctes(
+        &self,
+        scope: usize,
+        cursor: usize,
+        text: &str,
+    ) -> Vec<(String, Vec<String>)> {
         let tokens = &self.scopes[scope].tokens;
         if !tokens
             .first()
@@ -465,12 +509,17 @@ impl Analysis {
     }
 }
 
-struct Source {
-    alias: String,
-    schema: Option<String>,
-    name: String,
-    derived: Option<Vec<String>>,
-    aliases: Vec<String>,
+pub(crate) struct Source {
+    pub(crate) alias: String,
+    pub(crate) schema: Option<String>,
+    pub(crate) name: String,
+    pub(crate) derived: Option<Vec<String>>,
+    pub(crate) aliases: Vec<String>,
+    pub(crate) marker_token: usize,
+    pub(crate) name_token: usize,
+    pub(crate) alias_token: Option<usize>,
+    pub(crate) table_function: bool,
+    pub(crate) incomplete_alias: bool,
 }
 
 fn projection(sql: &str, engine: Engine) -> Vec<String> {
@@ -506,7 +555,7 @@ fn projection(sql: &str, engine: Engine) -> Vec<String> {
         .collect()
 }
 
-fn cursor_position(request: &CompletionRequest) -> Result<usize, AppError> {
+pub(crate) fn cursor_position(request: &CompletionRequest) -> Result<usize, AppError> {
     let mut offset = 0;
     for (byte, ch) in request.text.char_indices() {
         if offset == request.cursor_utf16 {
@@ -557,11 +606,7 @@ pub fn complete_for_engine(
     let text = &request.text;
     let cursor = cursor_position(request)?;
     let analysis = Analysis::new(text, engine)?;
-    if analysis
-        .comments
-        .iter()
-        .any(|range| range.contains(&cursor))
-    {
+    if analysis.in_comment(cursor) {
         return Ok(Vec::new());
     }
     let token = analysis.tokens.iter().position(|token| {
@@ -677,6 +722,7 @@ pub fn complete_for_engine(
             kind,
             start_utf16,
             end_utf16,
+            detail: None,
         })
         .collect())
 }

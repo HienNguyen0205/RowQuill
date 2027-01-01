@@ -1,0 +1,28 @@
+.sql-editor-frame { position: absolute; inset: 0; display: flex; flex-direction: column; min-width: 0; }
+.sql-editor-frame .sql-editor-host { position: relative; inset: auto; flex: 1 1 75%; min-height: 40px; }
+.sql-analysis-toolbar, .sql-analysis-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.sql-analysis-toolbar { padding: 2px 8px; border-top: 1px solid var(--line); }
+.sql-analysis-toolbar button { padding: 2px 6px; }
+.sql-analysis-toolbar button[aria-pressed="true"] { background: var(--hover); color: var(--accent); }
+.sql-analysis-toolbar small { margin-inline-start: 6px; }
+.sql-analysis-panel { min-height: 0; flex: 0 1 auto; overflow: auto; border-top: 1px solid var(--line); background: var(--editor); }
+.sql-analysis-controls { padding: 5px 8px; }
+.sql-analysis-controls label { display: inline-flex; gap: 4px; align-items: center; }
+.sql-analysis-controls select, .sql-analysis-controls input[type="search"] { background: var(--editor); color: var(--text); border: 1px solid var(--line); padding: 3px 5px; border-radius: 4px; }
+.sql-analysis-panel p { margin: 4px 8px; }
+.sql-problem-list { max-height: 138px; overflow: auto; padding: 0; margin: 0; list-style: none; }
+.sql-problem-list li { display: flex; gap: 6px; align-items: center; border-top: 1px solid var(--line); padding: 2px 8px; }
+.sql-problem-nav { min-width: 0; text-align: start; }
+.sql-problem-nav small { margin-inline-end: 7px; color: var(--muted); }
+.sql-outline-list { height: min(144px, 18vh); overflow: auto; }
+.sql-outline-list:empty { display: none; }
+.sql-outline-list [role="option"] { position: absolute; inset-inline: 0; display: flex; gap: 7px; align-items: center; padding-inline-end: 8px; cursor: pointer; }
+.sql-outline-list [role="option"][aria-selected="true"], .sql-outline-list [role="option"]:hover { background: var(--hover); }
+.sql-outline-list [role="option"] small { color: var(--muted); white-space: nowrap; }
+.sql-outline-list [role="option"] span { flex: 1; font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sql-fix-preview > strong { display: block; padding: 5px 8px; }
+.sql-fix-changes { max-height: 95px; overflow: auto; }
+.sql-fix-changes > div { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 3px 8px; border-top: 1px solid var(--line); }
+.sql-fix-changes del, .sql-fix-changes ins { overflow-wrap: anywhere; white-space: pre-wrap; font-family: var(--mono); }
+.sql-fix-changes del { color: var(--danger); }
+.sql-fix-changes ins { color: var(--accent); text-decoration: none; }

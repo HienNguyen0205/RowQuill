@@ -81,6 +81,7 @@ export function SqlIdeDialog({ request, onClose, onInspect, onApply, onJump }: {
       {busy && <p className="ide-status" role="status"><LoaderCircle size={15} className="spin" /> {t('Analyzing SQL…')}</p>}
       {error && <p className="notice-error ide-status" role="alert">{error}</p>}
       {report && !preview && <div className="ide-findings" ref={firstFix}>
+        {report.partial && <p role="status">{t('Some checks are unavailable for this dialect, SQL scope, or database permissions.')}</p>}
         {report.issues.length === 0 && <p className="ide-status" role="status"><FileSearch size={17} />
           {t(report.semantic ? 'No findings in the inspected scope.' : 'The parser accepted the statement. Semantic checks are unavailable for this scope.')}</p>}
         {report.issues.map(issue => {

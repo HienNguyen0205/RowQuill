@@ -25,7 +25,11 @@ The Rust command includes temporary SQLite coverage. CI also checks the Rust dep
 
 ## PostgreSQL
 
-Run against PostgreSQL 16, 17 and 18 separately. Set `ROWQUILL_TEST_PG_URL` to the test database and run `npm run test:pg`. The [PostgreSQL fixture](../../tests/fixtures/postgres/start-ci.sh) shows the CI setup.
+Run against PostgreSQL 16, 17 and 18 separately. Set `ROWQUILL_TEST_PG_URL` to the test database and run `npm run test:pg`. The role also needs permission to create roles and tables in `public` for the library tests. The [PostgreSQL fixture](../../tests/fixtures/postgres/start-ci.sh) shows the CI setup.
+
+```sh
+cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib -- --ignored postgres_
+```
 
 For TLS and SSH coverage, also set the following environment variables.
 
@@ -50,6 +54,7 @@ Use a disposable MySQL 8.4 server on loopback with the `rowquill` user and schem
 ```sh
 cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test engines -- --include-ignored
 cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test schema_tools -- --include-ignored --skip postgres_
+cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib -- --ignored mysql_
 ```
 
 The CI workflow has separate setup for InnoDB lock visibility and a restricted MySQL user for cross-source joins. Follow those jobs for full integration coverage.

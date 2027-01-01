@@ -6,6 +6,10 @@ import { useMessage, useStrings } from './strings';
 export function shortcutConflict(id: string, shortcut: string, actions: Pick<Action, 'id' | 'shortcut'>[], overrides: Record<string, string>) {
   if (['F2', 'F6', 'Shift+F6', paletteShortcut(), debuggerShortcut(), 'Ctrl+Space', 'Tab', 'Escape'].includes(shortcut)) return 'workspace navigation';
   if (isMac() && ['H', 'M', 'Q', 'W', 'Space', 'Alt+H', 'Alt+W'].some(key => primaryShortcut(key) === shortcut)) return 'macOS';
+  if (id.startsWith('template-') && (['A', 'C', 'D', 'F', 'R', 'V', 'X', 'Z', 'Shift+Z', '.', 'I'].some(key => primaryShortcut(key) === shortcut) ||
+      ['F4', 'F5', 'F9', 'F10', 'Shift+F10', 'Alt+F4', 'Alt+Tab', 'Alt+Space', 'Meta+Tab', 'Ctrl+Shift+Escape', 'Ctrl+Alt+Delete'].includes(shortcut))) {
+    return 'editor or system';
+  }
   return actions.find(action => action.id !== id && (overrides[action.id] ?? action.shortcut) === shortcut)?.id;
 }
 

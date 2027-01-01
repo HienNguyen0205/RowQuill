@@ -7,6 +7,8 @@ import { connectionRequiresReconnect, engineNames, engineOf, environmentLabels }
 import { exportSqlText, importSqlText } from '../features/editor/sqlText';
 import { sessionLabels, TransactionControls } from '../features/editor/TransactionControls';
 import { SnippetsPanel } from '../features/editor/SnippetsPanel';
+import { TemplateLibrary } from '../features/editor/TemplateLibrary';
+import type { QueryTemplate, TemplateChange } from '../ipc/contracts';
 import { SqlIdeDialog, type IdeRequest } from '../features/editor/SqlIdeDialog';
 import { QueryParametersDialog } from '../features/editor/QueryParametersDialog';
 import { applySqlEdits } from '../features/editor/sqlEdits';
@@ -29,9 +31,10 @@ import { emptyResult } from '../features/results/results';
 import * as ipc from '../ipc/client';
 import { errorMessage, type Bookmark, type ConnectionProfile, type CredentialStorage, type Engine, type GitSelection, type HistoryItem, type ObjectRef, type SqlDiagnostic, type SqlEdit, type SqlFile, type StatementSpan, type TextSelection, type WorkspaceSnapshot } from '../ipc/contracts';
 import { ActionRegistry, isMac, shortcutLabel } from './actions';
+import { pushClosed, type ClosedDraft } from './closedTabs';
 import type { FavoriteAction, QueryParameterValues } from '../ipc/contracts';
 import { HelpPanel } from './HelpPanel';
-import { KeymapSettings } from './KeymapSettings';
+import { KeymapSettings, shortcutConflict } from './KeymapSettings';
 import { SplitWorkspace } from './SplitWorkspace';
 import { WorkspaceShell } from './Shell';
 import { Menu } from './Menu';
@@ -65,6 +68,8 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchSeed, setSearchSeed] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [closedTabs, setClosedTabs] = useState<ClosedDraft[]>([]);
+  const reopeningTab = useRef(false);
   const [catalogEpoch, setCatalogEpoch] = useState(0);
   const [notice, setNotice] = useState('');
   const { preferences, change: changeGridPreferences } = useGridPreferences(catalogEpoch, setNotice);
@@ -88,6 +93,8 @@ export function App() {
   const [keymapOpen, setKeymapOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [snippetsOpen, setSnippetsOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState<{ initial?: string }>();
+  const [templates, setTemplates] = useState<QueryTemplate[]>([]);
   const [usages, setUsages] = useState<string>();
   const [paletteHistory, setPaletteHistory] = useState<HistoryItem[]>([]);
   const [highlight, setHighlight] = useState<{ tabId: string; span: StatementSpan }>();
@@ -106,6 +113,25 @@ export function App() {
   const tab = tabs.find(item => item.id === activeId) ?? tabs[0];
   const persistence = useWorkspacePersistence({ activeId: tab.id, tabs, layout, restore, notify: setNotice });
   const { ready, settingsReady, settings, updateSettings } = persistence;
+  useEffect(() => {
+    if (!ipc.desktopAvailable) return;
+    let live = true;
+    void ipc.queryTemplates().then(items => { if (live) setTemplates(items); })
+      .catch(error => { if (live) setNotice(errorMessage(error)); });
+    return () => { live = false; };
+  }, []);
+
+  async function mutateTemplates(change: TemplateChange) {
+    const items = await ipc.queryTemplates(change);
+    setTemplates(items);
+    const id = change.kind === 'delete' ? change.id : change.template.id;
+    updateSettings(current => {
+      if (!Object.hasOwn(current.keymap, 'template-' + id)) return current;
+      const keymap = { ...current.keymap };
+      delete keymap['template-' + id];
+      return { ...current, keymap };
+    });
+  }
   const explorerHandlers = useStableHandlers({
     onCloseSearch: () => setSearchOpen(false),
     onOpenSearch: () => { setSearchSeed(''); setSearchOpen(true); },
@@ -175,6 +201,7 @@ export function App() {
         await persistence.flush();
         // Last, so a failed save keeps the queries running.
         await consoles.stopAll();
+        setClosedTabs([]);
       }
       catch (error) { event.preventDefault(); setNotice(errorMessage(error)); }
     });
@@ -205,8 +232,8 @@ export function App() {
     setTabs(list => list.map(current => current.id === id ? update(current) : current));
   }
 
-  function createConsole(connectionId = tab.connectionId, name?: string, text?: string, path?: string, bindings?: QueryParameterValues) {
-    const next = { ...newTab(name ?? `Console ${++tabCounter.current}`, connectionId, text), path,
+  function createConsole(connectionId = tab.connectionId, name?: string, text?: string, path?: string, bindings?: QueryParameterValues, diskRevision?: string) {
+    const next = { ...newTab(name ?? `Console ${++tabCounter.current}`, connectionId, text), path, diskRevision,
       generatedBindings: text && bindings ? { connectionId, sql: text, values: bindings } : undefined };
     setTabs(current => [...current, next]);
     setActiveId(next.id);
@@ -277,7 +304,31 @@ export function App() {
     if (ipc.desktopAvailable) void ipc.releaseResult(closing.id).catch(error => setNotice(errorMessage(error)));
     consoles.close(closing.id);
     const next = dropTabs(new Set([closing.id]), closing.connectionId);
+    setClosedTabs(current => pushClosed(current, closing));
     if (tab.id === closing.id) setActiveId(next[Math.min(tabs.indexOf(closing), next.length - 1)].id);
+  }
+
+  async function reopenClosed() {
+    const [closed, ...remaining] = closedTabs;
+    if (!closed || reopeningTab.current) return;
+    reopeningTab.current = true;
+    setClosedTabs(remaining);
+    try {
+      const next: ConsoleTab = { ...closed, id: crypto.randomUUID(), result: emptyResult, restored: true };
+      if (next.path && (!next.diskRevision || !ipc.desktopAvailable ||
+        !await ipc.sqlFileUnchanged(next.path, next.diskRevision).catch(() => false))) {
+        next.title = t('{title} (recovered)').replace('{title}', () => next.title);
+        next.path = undefined;
+        next.diskRevision = undefined;
+        next.savedText = '';
+        setNotice(t('The original file could not be verified. Your SQL was opened in a recovered draft.'));
+      }
+      if (!latestProfiles.current.some(item => item.id === next.connectionId)) next.connectionId = '';
+      setTabs(current => [...current, next]);
+      setActiveId(next.id);
+    } finally {
+      reopeningTab.current = false;
+    }
   }
 
   function assignConnection(connectionId: string) {
@@ -385,7 +436,7 @@ export function App() {
   }
 
   async function openFile() {
-    try { const file = await ipc.openSqlFile(); if (file) createConsole(tab.connectionId, file.name, file.text, file.path); }
+    try { const file = await ipc.openSqlFile(); if (file) createConsole(tab.connectionId, file.name, file.text, file.path, undefined, file.revision); }
     catch (error) { setNotice(errorMessage(error)); }
   }
 
@@ -398,7 +449,7 @@ export function App() {
       const imported = importSqlText(file.text);
       if (existing.text === existing.savedText) {
         const clamp = (offset: number) => Math.min(offset, imported.text.length);
-        changeTab(existing.id, item => ({ ...item, ...imported, savedText: imported.text,
+        changeTab(existing.id, item => ({ ...item, ...imported, savedText: imported.text, diskRevision: file.revision,
           issue: imported.text === item.text ? item.issue : undefined,
           selection: { anchorUtf16: clamp(item.selection.anchorUtf16), focusUtf16: clamp(item.selection.focusUtf16) },
         }));
@@ -406,7 +457,7 @@ export function App() {
         setNotice(t('This file differs from the version on disk. Your unsaved edits were kept.'));
       }
       setActiveId(existing.id);
-    } else createConsole(tab.connectionId, file.name, file.text, file.path);
+    } else createConsole(tab.connectionId, file.name, file.text, file.path, undefined, file.revision);
     window.requestAnimationFrame(() => document.querySelector<HTMLElement>('.split-primary .monaco-editor textarea')?.focus());
   }
 
@@ -414,7 +465,7 @@ export function App() {
     const text = tab.text;
     try {
       const file = await ipc.saveSqlFile(tab.title.endsWith('.sql') ? tab.title : `${tab.title}.sql`, exportSqlText(text, tab.eol));
-      if (file) changeTab(tab.id, item => ({ ...item, title: file.name, path: file.path, savedText: text, restored: false }));
+      if (file) changeTab(tab.id, item => ({ ...item, title: file.name, path: file.path, diskRevision: file.revision, savedText: text, restored: false }));
     } catch (error) { setNotice(errorMessage(error)); }
   }
 
@@ -513,6 +564,7 @@ export function App() {
   actions.register({ id: 'analyze', group: 'query', labelKey: 'analyze', isEnabled: () => !analyzeReason, disabledReason: () => analyzeReason, run: () => void consoles.prepareExplain(tab, 'analyze') });
   actions.register({ id: 'stop', group: 'query', labelKey: 'stop', shortcut: 'Mod+Shift+F2', isEnabled: () => stoppable, disabledReason: () => strings.noRun, run: () => consoles.cancel(tab.id) });
   actions.register({ id: 'console', labelKey: 'newConsole', shortcut: 'Mod+T', isEnabled: () => true, run: () => createConsole() });
+  actions.register({ id: 'reopen-closed', labelKey: 'reopenClosed', shortcut: 'Mod+Shift+T', isEnabled: () => closedTabs.length > 0 && !reopeningTab.current, run: () => void reopenClosed() });
   actions.register({ id: 'connection', labelKey: 'newConnection', shortcut: 'Mod+Shift+N', isEnabled: () => ipc.desktopAvailable, run: () => setForm({ profile: null }) });
   actions.register({ id: 'open', labelKey: 'openFile', shortcut: 'Mod+O', isEnabled: () => ipc.desktopAvailable, run: () => void openFile() });
   actions.register({ id: 'save', labelKey: 'saveFile', shortcut: 'Mod+S', isEnabled: () => ipc.desktopAvailable && !tab.table, run: () => void saveFile() });
@@ -541,6 +593,12 @@ export function App() {
     if (menu) menu.open = true;
     picker?.focus();
   } });
+  actions.register({ id: 'templates', group: 'sql', labelKey: 'templates', isEnabled: () => ipc.desktopAvailable, run: () => setTemplatesOpen({}) });
+  for (const item of templates) {
+    actions.register({ id: 'template-' + item.id, group: 'snippets', labelKey: 'templates',
+      label: t('Template') + ' · ' + item.name, shortcut: item.shortcut ?? undefined, keywords: item.group + ' ' + item.sql,
+      isEnabled: () => !item.engine || item.engine === engine, run: () => setTemplatesOpen({ initial: item.id }) });
+  }
   const keymapActions = actions.list().map(action => ({ ...action, shortcut: action.defaultShortcut }));
   const shortcut = (id: string) => shortcutLabel(actions.shortcutFor(id));
   for (const item of settings.snippets) actions.register({ id: `snippet-${item.id}`, group: 'snippets', labelKey: 'snippets', label: `${t('Snippet')} · ${item.title}`, keywords: item.sql, isEnabled: () => true, run: () => createConsole(tab.connectionId, item.title, item.sql) });
@@ -589,7 +647,7 @@ export function App() {
   if (!ready) return <div className="workspace-loading" role="status">{t('Opening RowQuill workspace…')}</div>;
   return <LocaleContext.Provider value={locale}>
     <WorkspaceShell activeTabId={tab.id} environment={profile?.environment} ink={inkState(tab)} actions={actions} explorerHidden={layout.explorerHidden} layout={layout} onLayout={dimensions => setLayout(current => ({ ...current, ...dimensions }))}
-      onPalette={() => { if (ipc.desktopAvailable) void ipc.listHistory(undefined, undefined).then(page => setPaletteHistory(page.items)).catch(() => {}); }}
+      onPalette={() => { if (ipc.desktopAvailable) void ipc.listHistory().then(page => setPaletteHistory(page.items)).catch(() => {}); }}
       context={<span className="context-label" title={profile ? engine === 'sqlite' ? profile.sqlitePath : `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? t(environmentLabels[profile.environment]) : t('No connection')}{profile?.ssh && <small>SSH</small>}</span>}
       controls={<>
         <Menu label={t('Tools')} title={t('Tools')}>{menuActions(['git-workspace', 'server-activity', 'cross-source', 'schema-tools', 'compare-schemas'])}</Menu>
@@ -630,7 +688,7 @@ export function App() {
         </Menu><div className="run-spacer" />
         <button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.openFile} title={`${strings.openFile} (${shortcut('open')})`} onClick={() => void openFile()}><FolderOpen size={17} /></button><button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.saveFile} title={`${strings.saveFile} (${shortcut('save')})`} onClick={() => void saveFile()}><Save size={16} /></button></div>}
         {notice && <div className="workspace-notice" role="alert"><CircleAlert size={15} />{notice}<button className="icon-button" aria-label={t('Dismiss notice')} onClick={() => setNotice('')}><X size={14} /></button></div>}</>}
-      editor={<Suspense fallback={<div className="editor-loading" role="status" aria-label={t('Loading SQL editor…')}><i aria-hidden="true" /><i aria-hidden="true" /><i aria-hidden="true" /></div>}><SplitWorkspace primary={<SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} language={engine === 'mysql' ? 'mysql' : 'sql'} engine={engine} connectionId={profile?.id} readOnly={tab.preview} diagnostics={diagnostics}
+      editor={<Suspense fallback={<div className="editor-loading" role="status" aria-label={t('Loading SQL editor…')}><i aria-hidden="true" /><i aria-hidden="true" /><i aria-hidden="true" /></div>}><SplitWorkspace primary={<SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} language={engine === 'mysql' ? 'mysql' : 'sql'} engine={engine} connectionId={profile?.id} readOnly={tab.preview} diagnostics={diagnostics} tools catalogEpoch={catalogEpoch}
         span={highlight?.tabId === tab.id ? highlight.span : undefined} issue={tab.issue} selection={tab.selection}
         onEdit={(id, text) => changeTab(id, item => ({ ...item, text, issue: undefined, restored: false }))}
         onSelection={(id, selection) => changeTab(id, item => ({ ...item, selection }))} />} companion={split ? {
@@ -686,7 +744,21 @@ export function App() {
       onJump={(start, end) => { setIde(undefined); jump({ tabId: ide.tabId, label: '', selection: { anchorUtf16: start, focusUtf16: end } }); }} />}
     {keymapOpen && settingsReady && <KeymapSettings actions={keymapActions} overrides={settings.keymap} onClose={() => setKeymapOpen(false)} onApply={keymap => { updateSettings(current => ({ ...current, keymap })); setKeymapOpen(false); }} />}
     {helpOpen && <HelpPanel actions={actions.list()} onClose={() => setHelpOpen(false)} />}
+    {templatesOpen && <TemplateLibrary templates={templates} initial={templatesOpen.initial} sql={selectedSql(tab) || tab.text} engine={engine}
+      profile={profile} close={() => setTemplatesOpen(undefined)} mutate={mutateTemplates}
+      conflict={(id, key) => shortcutConflict('template-' + id, key, keymapActions, settings.keymap)}
+      insert={!tab.table && !tab.preview && !busy ? text => {
+        const { anchorUtf16, focusUtf16 } = tab.selection;
+        const start = Math.min(anchorUtf16, focusUtf16);
+        const end = Math.max(anchorUtf16, focusUtf16);
+        const offset = start + text.length;
+        changeTab(tab.id, current => ({ ...current, text: current.text.slice(0, start) + text + current.text.slice(end),
+          selection: { anchorUtf16: offset, focusUtf16: offset } }));
+        setTemplatesOpen(undefined);
+      } : undefined}
+      open={(name, text) => { createConsole(tab.connectionId, name, text); setTemplatesOpen(undefined); }} />}
     {snippetsOpen && <SnippetsPanel sql={selectedSql(tab) || tab.text} snippets={settings.snippets} bookmarks={settings.bookmarks} close={() => setSnippetsOpen(false)}
+      openTemplates={ipc.desktopAvailable ? () => { setSnippetsOpen(false); setTemplatesOpen({}); } : undefined}
       save={(title, sql) => {
         const snippet = { id: crypto.randomUUID(), title, sql };
         updateSettings(current => ({ ...current, snippets: [...current.snippets, snippet] }));

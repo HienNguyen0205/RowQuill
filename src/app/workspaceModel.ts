@@ -10,6 +10,7 @@ export interface ConsoleTab extends WorkspaceDraft {
   issue?: { offset: number; message: string };
   preview?: boolean;
   restored?: boolean;
+  diskRevision?: string;
   status?: SessionStatus;
   plan?: ExplainPlan;
   planSource?: Omit<NewPlan, 'plan'>;
@@ -25,7 +26,7 @@ export const defaultLayout: WorkspaceLayout = { explorerWidth: 260, resultsHeigh
 
 export function draftOf(tab: WorkspaceDraft): WorkspaceDraft {
   const { id, title, connectionId, savedText, text, eol, selection, path, preview, readOnly, table, referenceFilters } = tab;
-  return { id, title, connectionId, savedText, text, eol, selection, path, preview, readOnly, table, referenceFilters };
+  return { id, title, connectionId, savedText, text, eol, selection: { ...selection }, path, preview, readOnly, table, referenceFilters };
 }
 
 export function holdsWork(status: SessionStatus | undefined, hasSession: boolean, running: boolean) {

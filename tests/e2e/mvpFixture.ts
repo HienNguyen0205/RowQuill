@@ -1,5 +1,5 @@
 import type { AppError, Environment, SessionStatus } from '../../src/ipc/contracts';
-import type { NewPlan } from '../../src/ipc/contracts';
+import type { HistoryFilter, HistoryItem, NewPlan, SqlDiagnostic } from '../../src/ipc/contracts';
 import type { Page } from '@playwright/test';
 
 export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean; environment?: Environment; extraLocal?: boolean; holdProfiles?: boolean; multipleResults?: boolean; failRestore?: boolean; holdSettings?: boolean; debuggerFailure?: boolean; holdSession?: boolean; tableCount?: number } = {}) {
@@ -30,11 +30,12 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const tableExports: unknown[] = [];
     let cancelExport: (() => void) | undefined;
     let stopExplain: (() => void) | undefined;
-    const history: unknown[] = [];
+    const history: HistoryItem[] = [];
     let releaseRemoval: (() => void) | undefined;
     const plans: (NewPlan & { id: number; createdAt: number })[] = [];
     let nextPlan = 1;
     const sessionEngines = new Map<string, string>();
+    const sessionConnections = new Map<string, string>();
     const engineCalls: string[] = [];
     const invocations: string[] = [];
     const openedReadOnly: boolean[] = [];
@@ -73,6 +74,12 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
     let gitFileText = 'SELECT 30;';
+    let pendingJoin: (() => void) | undefined;
+    let holdJoin = false;
+    let hiddenMetadata = false;
+    let holdInspect = false;
+    const pendingInspect: (() => void)[] = [];
+    let fileRevision = 'revision-1';
     host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, engineCalls, exports, textExports, tableExports, tableEdits, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
       disconnectSession: () => { sessionAlive = false; }, releaseProfiles: () => releaseProfiles?.(), releaseSession: (error?: AppError) => releaseSession?.(error),
       releaseSettings: (settings: unknown) => {
@@ -86,6 +93,14 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     } };
     host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
     Object.assign(host.__rowquillFixture as object, {
+      holdJoin: () => { holdJoin = true; },
+      releaseJoin: () => { holdJoin = false; pendingJoin?.(); },
+      revokeMetadata: () => { hiddenMetadata = true; generation++; },
+      refreshCatalog: () => { generation++; },
+      holdInspect: () => { holdInspect = true; },
+      releaseInspect: () => { holdInspect = false; pendingInspect.splice(0).forEach(release => release()); },
+      changeFile: () => { fileRevision = 'revision-2'; },
+      seedHistory: (items: HistoryItem[]) => { history.push(...items); },
       holdNextResult: () => { holdNextResult = true; },
       releaseResult: () => { holdNextResult = false; releaseResult?.(); releaseResult = undefined; },
     });
@@ -199,6 +214,34 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             await settingsReady;
             return JSON.parse(localStorage.getItem('rowquill.fixture.productivity') ?? '{"snippets":[],"bookmarks":[],"keymap":{}}');
           case 'save_productivity_settings': localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(args.settings)); return null;
+          case 'parameter_presets': {
+            const expected = args.expected as typeof example;
+            const scope = JSON.stringify([expected.id, expected.database, expected.host, String(args.sql).replace(/\r\n/g, '\n')]);
+            const storage = JSON.parse(localStorage.getItem('rowquill.fixture.presets') ?? '{}') as Record<string, { id: string; name: string; values: unknown }[]>;
+            const rows = storage[scope] ?? [];
+            const change = args.change as { kind: string; id?: string; name?: string; values?: unknown } | undefined;
+            if (change?.kind === 'save' || change?.kind === 'duplicate') {
+              if (rows.some(item => item.name.toLowerCase() === change.name!.trim().toLowerCase())) throw { message: 'A preset with that name already exists for this query.' };
+              rows.push({ id: crypto.randomUUID(), name: change.name!.trim(),
+                values: change.kind === 'save' ? change.values : rows.find(item => item.id === change.id)?.values });
+            } else if (change?.kind === 'rename') {
+              const item = rows.find(item => item.id === change.id);
+              if (item) item.name = change.name!.trim();
+            } else if (change?.kind === 'delete') {
+              storage[scope] = rows.filter(item => item.id !== change.id);
+            }
+            storage[scope] ??= rows;
+            if (change) localStorage.setItem('rowquill.fixture.presets', JSON.stringify(storage));
+            return storage[scope];
+          }
+          case 'query_templates': {
+            let items = JSON.parse(localStorage.getItem('rowquill.fixture.templates') ?? '[]') as { id: string }[];
+            const change = args.change as { kind: string; id?: string; template?: { id: string } } | undefined;
+            if (change?.kind === 'save' && change.template) items = [...items.filter(item => item.id !== change.template?.id), change.template];
+            if (change?.kind === 'delete') items = items.filter(item => item.id !== change.id);
+            if (change) localStorage.setItem('rowquill.fixture.templates', JSON.stringify(items));
+            return items;
+          }
           case 'grid_preferences': return JSON.parse(localStorage.getItem('rowquill.fixture.grid') ?? '{"favorites":[],"pins":[]}');
           case 'change_favorite': case 'save_grid_pins': {
             const saved = JSON.parse(localStorage.getItem('rowquill.fixture.grid') ?? '{"favorites":[],"pins":[]}') as {
@@ -250,12 +293,72 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           }
           case 'inspect_sql': {
             const text = String(args.text);
-            const startUtf16 = text.indexOf('quantty');
-            if (startUtf16 < 0) return { semantic: true, issues: [] };
-            const endUtf16 = startUtf16 + 7;
-            return { semantic: true, issues: [{ code: 'unknown_column', message: 'o has no column named quantty.', startUtf16, endUtf16,
-              fixes: [{ label: 'Use quantity', edits: [{ startUtf16, endUtf16, original: 'quantty', replacement: 'quantity', declaration: false }] }] }] };
+            if (holdInspect) await new Promise<void>(release => { pendingInspect.push(release); });
+            if (args.catalogGeneration !== undefined && args.catalogGeneration !== generation) {
+              throw { code: 'stale_catalog', message: 'The database catalog changed. Analyze the SQL again.', retryable: true };
+            }
+            // Comments keep their length so that offsets still match the document.
+            const sql = text.replace(/--[^\n]*/g, comment => ' '.repeat(comment.length));
+            const issues: SqlDiagnostic[] = [];
+            const find = (pattern: RegExp, code: string, severity: SqlDiagnostic['severity'], message: string, fix?: (match: RegExpMatchArray) => { label: string; replacement: string }) => {
+              for (const match of sql.matchAll(pattern)) {
+                const span = { startUtf16: match.index, endUtf16: match.index + match[0].length };
+                const change = fix?.(match);
+                issues.push({ ...span, code, severity, message, statement: sql.slice(0, match.index).split(';').length,
+                  fixes: change ? [{ label: change.label, edits: [{ ...span, original: match[0], replacement: change.replacement, declaration: false }] }] : [] });
+              }
+            };
+            find(/quantty/g, 'unknown_column', 'warning', 'o has no column named quantty.', () => ({ label: 'Use quantity', replacement: 'quantity' }));
+            find(/DELETE FROM \w+(?=;)/g, 'delete_without_where', 'warning', 'DELETE has no WHERE clause.');
+            find(/SELEC\b/g, 'parser', 'error', 'Expected: an SQL statement');
+            find(/(\d+),(\d+)(?=;)/g, 'limit_offset', 'info', 'Use explicit LIMIT and OFFSET.', match => ({ label: 'Convert LIMIT syntax', replacement: `${match[2]} OFFSET ${match[1]}` }));
+            issues.sort((a, b) => a.startUtf16 - b.startUtf16 || a.endUtf16 - b.endUtf16);
+            return { semantic: true, partial: hiddenMetadata, issues };
           }
+          case 'sql_outline': {
+            // One statement per line is enough here. The Rust tests cover statement boundaries.
+            const entries: unknown[] = [];
+            let startUtf16 = 0;
+            String(args.text).split('\n').forEach((line, index) => {
+              if (line.trim()) {
+                const parent = entries.length;
+                const endUtf16 = startUtf16 + line.length;
+                entries.push({ parent: null, kind: 'statement', label: line, line: index + 1, startUtf16, endUtf16 });
+                const cte = /WITH (\w+) AS/.exec(line);
+                if (cte) entries.push({ parent, kind: 'cte', label: cte[1], line: index + 1, startUtf16: startUtf16 + line.indexOf(cte[1]), endUtf16 });
+              }
+              startUtf16 += line.length + 1;
+            });
+            return entries;
+          }
+          case 'open_sql_file': return { name: 'report.sql', text: 'SELECT 1;\r\nSELECT 2;\r\n', path: 'C:\\fixtures\\report.sql', revision: fileRevision };
+          case 'sql_file_unchanged': return args.revision === fileRevision;
+          case 'catalog_revision': return generation;
+          case 'complete_sql': {
+            const { connectionId, text, cursorUtf16 } = args.request as { connectionId: string; text: string; cursorUtf16: number };
+            if (connectionId !== id || !/FROM orders o JOIN customers c\s*$/i.test(text.slice(0, cursorUtf16))) return [];
+            if (holdJoin) await new Promise<void>(resolve => { pendingJoin = resolve; });
+            const space = /\s$/.test(text.slice(0, cursorUtf16)) ? '' : ' ';
+            return [
+              ['billing_fk', 'ON "c"."id" = "o"."billing_id"'],
+              ['shipping_fk', 'ON "c"."id" = "o"."shipping_id" AND "c"."region" = "o"."region"'],
+            ].map(([label, detail]) => ({ label: `${label} · o → c`, kind: 'join', detail,
+              insertText: space + detail, startUtf16: cursorUtf16, endUtf16: cursorUtf16 }));
+          }
+          case 'describe_sql_symbol': {
+            const { connectionId, text, cursorUtf16 } = args.request as { connectionId: string; text: string; cursorUtf16: number };
+            const symbol = [...text.matchAll(/([oc])\.id/g)].find(match => match.index + 2 <= cursorUtf16 && cursorUtf16 <= match.index + 4);
+            if (!symbol || connectionId !== id) return null;
+            const visible = !hiddenMetadata;
+            return { startUtf16: symbol.index + 2, endUtf16: symbol.index + 4,
+              status: visible ? 'resolved' : 'unavailable',
+              title: visible ? `public.${symbol[1] === 'o' ? 'orders' : 'customers'}.id` : '',
+              dataType: visible ? symbol[1] === 'o' ? 'bigint' : 'text' : null, nullable: visible ? false : null,
+              comment: visible ? '<img src="x" onerror="document.body.dataset.hoverExecuted=1"> ```literal' : null,
+              defaultValue: null, entries: [], restricted: !visible,
+            };
+          }
+          case 'cancel_sql_hover': return;
           case 'rename_sql_symbol': {
             const text = String(args.text);
             if (text[Number(args.cursorUtf16) - 1] !== 'o') throw new Error('Select a table alias.');
@@ -341,6 +444,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             openedReadOnly.push(args.readOnly === true);
             if (holdSession) await new Promise<void>((resolve, reject) => { releaseSession = error => error ? reject(error) : resolve(); });
             const session = crypto.randomUUID();
+            sessionConnections.set(session, String(args.connectionId));
             sessionEngines.set(session, profiles.find((item: typeof example) => item.id === args.connectionId)?.engine ?? 'postgres');
             return session;
           }
@@ -373,7 +477,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'transaction_status': return entraTransaction ? 'inTransaction' : 'idle';
           case 'ack_rows': pending.get(String(args.runId))?.(); return;
           case 'start_query': {
-            const { runId, sql, mode, dangerConfirmed, parameters } = args.request as { runId: string; sql: string; mode?: string; dangerConfirmed?: boolean; parameters?: unknown };
+            const { runId, sessionId, sql, mode, dangerConfirmed, parameters } = args.request as { runId: string; sessionId: string; sql: string; mode?: string; dangerConfirmed?: boolean; parameters?: unknown };
             engineCalls.push('run ' + mode);
             queryRequests.push({ sql, dangerConfirmed, ...(parameters && typeof parameters === 'object' ? { parameters } : {}) });
             const deliver = (args.channel as { onmessage: (message: unknown) => void }).onmessage;
@@ -432,7 +536,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             const count = large ? 10000 : 2;
             let offset = 0;
             let batchSeq = 0;
-            history.unshift({ id: ++historyId, connectionId: id, connectionLabel: example.label, sql, startedAt: Date.now() });
+            history.unshift({ id: ++historyId, connectionId: sessionConnections.get(sessionId) ?? id, connectionLabel: example.label, sql, startedAt: Date.now(), status: 'succeeded',
+              durationMs: 420, displayedRows: String(count), affectedRows: null, truncated: !!large, errorCode: null, statements: null });
             deliver({ type: 'resultStarted', runId, resultIndex: 0, columns });
             function next() {
               if (offset >= count) {
@@ -453,8 +558,15 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             window.setTimeout(next, 20);
             return;
           }
-          case 'list_history': return { items: history, nextCursor: null };
-          case 'clear_history': history.splice(0); return;
+          case 'list_history': case 'clear_history': {
+            const filter = args.filter as HistoryFilter;
+            const matches = history.filter(item => (!filter.connectionId || item.connectionId === filter.connectionId)
+              && (!filter.query || item.sql.toLowerCase().includes(filter.query.trim().toLowerCase())) && (!filter.status || item.status === filter.status)
+              && (filter.from == null || item.startedAt >= filter.from) && (filter.until == null || item.startedAt < filter.until));
+            if (command === 'list_history') return { items: matches, nextCursor: null };
+            matches.forEach(item => history.splice(history.indexOf(item), 1));
+            return;
+          }
           case 'export_result_csv': exports.push(args.spec); return { rows: (args.spec as { rowIds: number[] }).rowIds.length };
           case 'export_result_text': textExports.push(args); return true;
           default: throw new Error(`Unexpected fixture command ${command}`);

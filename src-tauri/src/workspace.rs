@@ -1,6 +1,7 @@
 use crate::{
     error::AppError,
     profiles::{ConnectionProfile, Engine},
+    run_history::{self, HistoryStatus, RunSummary, StatementSummary},
     sql_span::TextSelection,
     storage::{self, sqlite_error},
 };
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -60,13 +61,37 @@ pub struct HistoryItem {
     pub connection_label: String,
     pub sql: String,
     pub started_at: i64,
+    pub status: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub displayed_rows: Option<String>,
+    pub affected_rows: Option<String>,
+    pub truncated: Option<bool>,
+    pub error_code: Option<String>,
+    pub statements: Option<Vec<StatementSummary>>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryCursor {
+    pub started_at: i64,
+    pub id: i64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HistoryFilter {
+    pub connection_id: Option<String>,
+    pub query: String,
+    pub from: Option<i64>,
+    pub until: Option<i64>,
+    pub status: Option<HistoryStatus>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPage {
     pub items: Vec<HistoryItem>,
-    pub next_cursor: Option<i64>,
+    pub next_cursor: Option<HistoryCursor>,
 }
 
 #[derive(Deserialize)]
@@ -113,12 +138,18 @@ fn now_millis() -> i64 {
         .as_millis() as i64
 }
 
-pub struct Workspace(Mutex<Connection>);
+#[derive(Clone)]
+pub struct Workspace(Arc<Mutex<Connection>>);
 
 const HISTORY_LIMIT: i64 = 5_000;
+const HISTORY_MATCH: &str = "
+    (?1 IS NULL OR h.connection_id = ?1)
+    AND (?2 = '' OR instr(lower(h.sql), lower(?2)) > 0)
+    AND (?3 IS NULL OR h.started_at >= ?3)
+    AND (?4 IS NULL OR h.started_at < ?4)
+    AND (?5 IS NULL OR r.status = ?5)";
 
-// shortcut: whole words only, so a password inside a URL is not seen; parse URLs if that matters.
-fn mentions_password(sql: &str) -> bool {
+pub(crate) fn mentions_password(sql: &str) -> bool {
     sql.split(|c: char| !c.is_alphanumeric() && c != '_')
         .any(|word| {
             [
@@ -129,6 +160,14 @@ fn mentions_password(sql: &str) -> bool {
             ]
             .iter()
             .any(|secret| word.eq_ignore_ascii_case(secret))
+        })
+        || sql.split("://").skip(1).any(|rest| {
+            rest.split(|character: char| {
+                character.is_whitespace() || matches!(character, '/' | '\'' | '"' | '?')
+            })
+            .next()
+            .and_then(|authority| authority.rsplit_once('@'))
+            .is_some_and(|(credentials, _)| credentials.contains(':'))
         })
 }
 
@@ -167,6 +206,24 @@ fn invalid_workspace() -> AppError {
 
 impl Workspace {
     #[cfg(feature = "desktop")]
+    pub(crate) fn parameter_presets(
+        &self,
+        profile: &str,
+        engine: Engine,
+        sql: &str,
+        change: Option<crate::presets::PresetChange>,
+    ) -> Result<Vec<crate::presets::ParameterPreset>, AppError> {
+        crate::presets::access(&mut *self.db()?, profile, engine, sql, change)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn query_templates(
+        &self,
+        change: Option<crate::templates::TemplateChange>,
+    ) -> Result<Vec<crate::templates::QueryTemplate>, AppError> {
+        crate::templates::access(&mut *self.db()?, change)
+    }
+    #[cfg(feature = "desktop")]
     pub(crate) fn grid_preferences(&self) -> Result<crate::favorites::GridPreferences, AppError> {
         crate::favorites::list(&*self.db()?)
     }
@@ -191,7 +248,7 @@ impl Workspace {
     }
 
     pub fn open(path: &Path) -> Result<Self, AppError> {
-        Ok(Self(Mutex::new(storage::open(path)?)))
+        Ok(Self(Arc::new(Mutex::new(storage::open(path)?))))
     }
 
     fn db(&self) -> Result<MutexGuard<'_, Connection>, AppError> {
@@ -358,11 +415,62 @@ impl Workspace {
         if !profile.save_history || mentions_password(sql) {
             return Ok(());
         }
-        let started_at = now_millis();
+        self.append_history(&profile.id, &profile.label, sql, None)
+    }
+
+    pub(crate) fn begin_run(
+        &self,
+        start: &run_history::HistoryStart,
+        run_id: &str,
+    ) -> Result<(), AppError> {
+        self.append_history(
+            &start.connection_id,
+            &start.connection_label,
+            &start.sql,
+            Some(run_id),
+        )
+    }
+
+    pub(crate) fn finish_run(&self, run_id: &str, summary: &RunSummary) -> Result<bool, AppError> {
+        run_history::finish_run(&*self.db()?, run_id, summary)
+    }
+
+    pub fn interrupt_pending_runs(&self) -> Result<(), AppError> {
+        self.db()?
+            .execute(
+                "UPDATE query_runs SET status = 'interrupted' WHERE status = 'pending'",
+                [],
+            )
+            .map_err(sqlite_error)?;
+        Ok(())
+    }
+
+    fn append_history(
+        &self,
+        connection_id: &str,
+        label: &str,
+        sql: &str,
+        run_id: Option<&str>,
+    ) -> Result<(), AppError> {
         let mut database = self.db()?;
         let transaction = database.transaction().map_err(sqlite_error)?;
-        transaction.execute("INSERT INTO query_history (connection_id, connection_label, sql, started_at) VALUES (?1, ?2, ?3, ?4)", params![profile.id, profile.label, sql, started_at]).map_err(sqlite_error)?;
-        transaction.execute("DELETE FROM query_history WHERE id <= (SELECT id FROM query_history ORDER BY id DESC LIMIT 1 OFFSET ?1)", [HISTORY_LIMIT]).map_err(sqlite_error)?;
+        transaction.execute(
+            "INSERT INTO query_history (connection_id, connection_label, sql, started_at) VALUES (?1, ?2, ?3, ?4)",
+            params![connection_id, label, sql, now_millis()],
+        ).map_err(sqlite_error)?;
+        if let Some(run_id) = run_id {
+            transaction.execute(
+                "INSERT INTO query_runs (run_id, history_id, status) VALUES (?1, ?2, 'pending')",
+                params![run_id, transaction.last_insert_rowid()],
+            ).map_err(sqlite_error)?;
+        }
+        if transaction.execute(
+            "DELETE FROM query_history WHERE (started_at, id) <=
+                (SELECT started_at, id FROM query_history ORDER BY started_at DESC, id DESC LIMIT 1 OFFSET ?1)",
+            [HISTORY_LIMIT],
+        ).map_err(sqlite_error)? > 0 {
+            delete_unlinked_runs(&transaction)?;
+        }
         transaction.commit().map_err(sqlite_error)?;
         Ok(())
     }
@@ -370,44 +478,112 @@ impl Workspace {
     pub fn history(
         &self,
         connection_id: Option<&str>,
-        cursor: Option<i64>,
+        cursor: Option<HistoryCursor>,
         query: &str,
+    ) -> Result<HistoryPage, AppError> {
+        self.filtered_history(
+            &HistoryFilter {
+                connection_id: connection_id.map(str::to_owned),
+                query: query.to_owned(),
+                ..HistoryFilter::default()
+            },
+            cursor,
+        )
+    }
+
+    pub fn filtered_history(
+        &self,
+        filter: &HistoryFilter,
+        cursor: Option<HistoryCursor>,
     ) -> Result<HistoryPage, AppError> {
         let database = self.db()?;
         let mut statement = database
-            .prepare(
-                "SELECT id, connection_id, connection_label, sql, started_at FROM query_history
-            WHERE (?1 IS NULL OR connection_id = ?1) AND (?2 IS NULL OR id < ?2)
-            AND (?3 = '' OR instr(lower(sql), lower(?3)) > 0) ORDER BY id DESC LIMIT 51",
-            )
+            .prepare(&format!(
+                "SELECT h.id, h.connection_id, h.connection_label, h.sql, h.started_at, r.status,
+                    r.duration_ms, r.displayed_rows, r.affected_rows, r.truncated, r.error_code, r.statements_json
+                FROM query_history h LEFT JOIN query_runs r ON r.history_id = h.id
+                WHERE {HISTORY_MATCH} AND (?6 IS NULL OR (h.started_at, h.id) < (?6, ?7))
+                ORDER BY h.started_at DESC, h.id DESC LIMIT 51",
+            ))
             .map_err(sqlite_error)?;
         let mut items = statement
-            .query_map(params![connection_id, cursor, query.trim()], |row| {
-                Ok(HistoryItem {
-                    id: row.get(0)?,
-                    connection_id: row.get(1)?,
-                    connection_label: row.get(2)?,
-                    sql: row.get(3)?,
-                    started_at: row.get(4)?,
-                })
-            })
+            .query_map(
+                params![
+                    filter.connection_id,
+                    filter.query.trim(),
+                    filter.from,
+                    filter.until,
+                    filter.status.map(HistoryStatus::as_str),
+                    cursor.map(|item| item.started_at),
+                    cursor.map(|item| item.id),
+                ],
+                |row| {
+                    let json: Option<String> = row.get(11)?;
+                    let statements = json
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()
+                        .map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                11,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })?;
+                    Ok(HistoryItem {
+                        id: row.get(0)?,
+                        connection_id: row.get(1)?,
+                        connection_label: row.get(2)?,
+                        sql: row.get(3)?,
+                        started_at: row.get(4)?,
+                        status: row.get(5)?,
+                        duration_ms: row.get(6)?,
+                        displayed_rows: row.get(7)?,
+                        affected_rows: row.get(8)?,
+                        truncated: row.get(9)?,
+                        error_code: row.get(10)?,
+                        statements,
+                    })
+                },
+            )
             .map_err(sqlite_error)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sqlite_error)?;
         let next_cursor = (items.len() > 50).then(|| {
             items.truncate(50);
-            items[49].id
+            HistoryCursor {
+                started_at: items[49].started_at,
+                id: items[49].id,
+            }
         });
         Ok(HistoryPage { items, next_cursor })
     }
 
     pub fn clear_history(&self, connection_id: Option<&str>) -> Result<(), AppError> {
-        self.db()?
-            .execute(
-                "DELETE FROM query_history WHERE (?1 IS NULL OR connection_id = ?1)",
-                [connection_id],
-            )
+        self.clear_filtered_history(&HistoryFilter {
+            connection_id: connection_id.map(str::to_owned),
+            ..HistoryFilter::default()
+        })
+    }
+
+    pub fn clear_filtered_history(&self, filter: &HistoryFilter) -> Result<(), AppError> {
+        let mut database = self.db()?;
+        let transaction = database.transaction().map_err(sqlite_error)?;
+        let count = transaction.execute(&format!(
+            "DELETE FROM query_history WHERE id IN
+                (SELECT h.id FROM query_history h LEFT JOIN query_runs r ON r.history_id = h.id WHERE {HISTORY_MATCH})",
+        ), params![filter.connection_id, filter.query.trim(), filter.from, filter.until, filter.status.map(HistoryStatus::as_str)])
             .map_err(sqlite_error)?;
+        if count > 0 {
+            delete_unlinked_runs(&transaction)?;
+        }
+        transaction.commit().map_err(sqlite_error)?;
         Ok(())
     }
+}
+
+fn delete_unlinked_runs(db: &Connection) -> Result<(), AppError> {
+    db.execute("DELETE FROM query_runs WHERE NOT EXISTS (SELECT 1 FROM query_history h WHERE h.id = query_runs.history_id)", [])
+        .map_err(sqlite_error)?;
+    Ok(())
 }

@@ -408,6 +408,18 @@ impl Sessions {
         mode: QueryMode,
         send: EventSink,
     ) -> Result<(), AppError> {
+        self.start_mode_with_history(owner, session_id, run_id, sql, mode, (send, None))
+    }
+
+    pub(crate) fn start_mode_with_history(
+        self: &Arc<Self>,
+        owner: &str,
+        session_id: &str,
+        run_id: String,
+        sql: String,
+        mode: QueryMode,
+        (send, history): (EventSink, Option<crate::run_history::HistoryStart>),
+    ) -> Result<(), AppError> {
         if Uuid::parse_str(&run_id).is_err() || sql.len() > 8 * 1024 * 1024 {
             return Err(AppError::new(
                 "invalid_run",
@@ -468,6 +480,13 @@ impl Sessions {
             registry.runs.insert(run_id.clone(), run.clone());
             (driver, engine, ranges, by_mode, run, read_only)
         };
+        let history = history.and_then(|start| match start.workspace.begin_run(&start, &run_id) {
+            Ok(()) => Some(start.workspace),
+            Err(_) => {
+                eprintln!("RowQuill could not write query history.");
+                None
+            }
+        });
         let session_id = session_id.to_owned();
         let sessions = self.clone();
         tokio::spawn(async move {
@@ -528,6 +547,15 @@ impl Sessions {
             {
                 *session_status = Some(state);
                 *session_closed = close;
+            }
+            if let Some(workspace) = history {
+                let (attempted, succeeded) = run.statement_counts();
+                if let Some(summary) =
+                    crate::run_history::RunSummary::from_finished(&finished, attempted, succeeded)
+                    && workspace.finish_run(&run_id, &summary).is_err()
+                {
+                    eprintln!("RowQuill could not finalize query history.");
+                }
             }
             {
                 let mut registry = sessions.registry();

@@ -8,7 +8,7 @@ import { holdsWork as statusHoldsWork, type ConsoleTab } from './workspaceModel'
 
 interface ActiveRun { id: string; started: boolean; cancelled: boolean; closed?: boolean }
 interface ToolRun { opening: boolean }
-interface ParameterPrompt { names: string[]; remember: boolean; initial: ReadonlyMap<string, QueryParameterValue> }
+interface ParameterPrompt { names: string[]; remember: boolean; initial: ReadonlyMap<string, QueryParameterValue>; scope: import('../ipc/contracts').PresetScope }
 const parameterKey = (id: string) => `rowquill.query-parameters.${id}`;
 
 /** ?1 means something different in every statement, so its value is stored for this SQL only. */
@@ -134,7 +134,7 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
         return value ? [[name, value] as const] : [];
       }));
       // Query history skips SQL that mentions a password, so its values are not stored by default either.
-      setParameterPrompt({ names, remember: !seeded && !/password|identified/i.test(sql), initial });
+      setParameterPrompt({ names, remember: !seeded && !/password|identified|secret|access_token|api_key/i.test(sql), initial, scope: { expected: profile, sql } });
     });
   }
 

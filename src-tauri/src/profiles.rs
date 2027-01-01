@@ -577,6 +577,12 @@ impl Profiles {
                 || !same_ssh_credential_scope(saved.ssh.as_ref(), profile.ssh.as_ref())
         }) {
             crate::favorites::clear(&transaction, &profile.id)?;
+            transaction
+                .execute(
+                    "DELETE FROM parameter_presets WHERE profile_id = ?1",
+                    [&profile.id],
+                )
+                .map_err(storage::sqlite_error)?;
         }
         let ssh_id = format!("ssh/{}", profile.id);
         let enterprise_id = entra_key(&profile.id);
@@ -627,6 +633,9 @@ impl Profiles {
             return Err(profile_missing());
         }
         crate::favorites::clear(&transaction, id)?;
+        transaction
+            .execute("DELETE FROM parameter_presets WHERE profile_id = ?1", [id])
+            .map_err(storage::sqlite_error)?;
         let mut access = self.entra_access.lock().map_err(|_| local_error())?;
         self.commit_credentials(
             transaction,

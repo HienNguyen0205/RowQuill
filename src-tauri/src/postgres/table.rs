@@ -304,9 +304,10 @@ fn sort_term(expression: &str, descending: bool, nullable: bool) -> String {
     format!("{expression} {direction}{nulls}")
 }
 
-async fn foreign_keys(
+pub(crate) async fn foreign_keys(
     client: &impl GenericClient,
-    table: &TableRef,
+    object: &ObjectRef,
+    oid: u32,
 ) -> Result<Vec<ForeignKeyShape>, AppError> {
     let rows = client
         .query(
@@ -326,7 +327,7 @@ async fn foreign_keys(
                           WHERE parent.oid = c.conparentid AND parent.conrelid = c.conrelid)
         GROUP BY c.oid, c.conname, n.nspname, t.relname ORDER BY c.conname
     "#,
-            &[&table.oid],
+            &[&oid],
         )
         .await
         .map_err(table_error)?;
@@ -337,7 +338,7 @@ async fn foreign_keys(
             target: ObjectRef {
                 schema: Some(row.get(1)),
                 name: row.get(2),
-                ..table.object.clone()
+                ..object.clone()
             },
             columns: row.get(3),
             target_columns: row.get(4),
@@ -506,7 +507,7 @@ pub async fn browse(
         });
     }
     Ok(TablePage {
-        foreign_keys: foreign_keys(client, &meta.table).await?,
+        foreign_keys: foreign_keys(client, &meta.table.object, meta.table.oid).await?,
         table: meta.table,
         rows,
         next_cursor,

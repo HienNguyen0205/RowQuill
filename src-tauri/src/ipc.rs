@@ -8,8 +8,8 @@ use crate::sql_assist::{self, CompletionItem, CompletionRequest};
 use crate::sql_parameters::{self, ParameterValues};
 use crate::sql_span::{self, StatementSpan, TextSelection};
 use crate::workspace::{
-    HistoryPage, NewPlan, PlanSummary, ProductivitySettings, SavedPlan, Workspace,
-    WorkspaceSnapshot,
+    HistoryCursor, HistoryFilter, HistoryPage, NewPlan, PlanSummary, ProductivitySettings,
+    SavedPlan, Workspace, WorkspaceSnapshot,
 };
 use crate::{
     driver,
@@ -23,7 +23,12 @@ use crate::{
     session::{Sessions, TransactionAction, TransactionReport},
 };
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 use tauri::{AppHandle, State};
 use tauri::{WebviewWindow, ipc::Channel};
 use tauri_plugin_dialog::DialogExt;
@@ -213,12 +218,31 @@ pub(crate) async fn complete_sql(
         return sql_assist::complete_for_engine(&request, &[], engine.unwrap_or_default());
     }
     let profile = profiles.get(&request.connection_id)?;
+    if engine.is_some_and(|engine| engine != profile.engine) {
+        return Ok(Vec::new());
+    }
     let mut relations = catalog.relations(&request.connection_id);
     let references = sql_assist::relation_references_for_engine(&request, profile.engine)?;
-    if !references.is_empty() {
-        let revision = request.catalog_generation;
-        let resolved = sql_columns(&profiles, &catalog, &profile, revision, references, true)
-            .await
+    let join_scope = crate::join_completion::join_scope(&request, profile.engine);
+    let generation = request.catalog_generation;
+    let (resolved, joins) = tokio::join!(
+        sql_columns(&profiles, &catalog, &profile, generation, references, true),
+        async {
+            let Some(scope) = join_scope else {
+                return Vec::new();
+            };
+            let Some(metadata) =
+                editor_metadata(&profiles, &profile, scope.references(), false).await
+            else {
+                return Vec::new();
+            };
+            crate::join_completion::candidates_with(&request, profile.engine, |source| {
+                metadata.get(&source.reference()?).map(|item| &item.shape)
+            })
+        }
+    );
+    if !resolved.is_empty() {
+        let resolved = resolved
             .into_iter()
             .map(|item| item.relation)
             .collect::<Vec<_>>();
@@ -232,7 +256,118 @@ pub(crate) async fn complete_sql(
     if request.catalog_generation != catalog.revision() {
         return Ok(Vec::new());
     }
-    sql_assist::complete_for_engine(&request, &relations, profile.engine)
+    let mut items = joins;
+    let available = 150 - items.len();
+    items.extend(
+        sql_assist::complete_for_engine(&request, &relations, profile.engine)?
+            .into_iter()
+            .take(available),
+    );
+    Ok(items)
+}
+
+async fn editor_metadata(
+    profiles: &Profiles,
+    profile: &ConnectionProfile,
+    references: std::collections::BTreeSet<crate::join_completion::RelationReference>,
+    documentation: bool,
+) -> Option<crate::editor_catalog::EditorCatalog> {
+    if references.is_empty() {
+        return Some(Default::default());
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        let password = profiles.database_secret_for(profile).await.ok()?;
+        let ssh = profiles.ssh_password_for(profile).ok()?;
+        crate::editor_catalog::load(
+            profile,
+            credentials(&password, &ssh, true),
+            references,
+            documentation,
+        )
+        .await
+        .ok()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+type ActiveHovers = std::collections::HashMap<String, (String, futures_util::future::AbortHandle)>;
+
+#[derive(Default)]
+pub(crate) struct HoverRequests(std::sync::Mutex<ActiveHovers>);
+
+impl HoverRequests {
+    fn begin(&self, owner: &str, id: String) -> futures_util::future::AbortRegistration {
+        let (handle, registration) = futures_util::future::AbortHandle::new_pair();
+        let mut active = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some((_, previous)) = active.insert(owner.into(), (id, handle)) {
+            previous.abort();
+        }
+        registration
+    }
+
+    fn cancel(&self, owner: &str, id: &str) {
+        let mut active = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if active.get(owner).is_some_and(|(current, _)| current == id)
+            && let Some((_, handle)) = active.remove(owner)
+        {
+            handle.abort();
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn describe_sql_symbol(
+    window: WebviewWindow,
+    profiles: State<'_, Arc<Profiles>>,
+    catalog: State<'_, Catalog>,
+    hovers: State<'_, HoverRequests>,
+    request_id: String,
+    request: CompletionRequest,
+    engine: Engine,
+) -> Result<Option<crate::hover::HoverInfo>, AppError> {
+    if request.connection_id.is_empty() || request.catalog_generation != catalog.revision() {
+        return Ok(None);
+    }
+    let profile = profiles.get(&request.connection_id)?;
+    if profile.engine != engine {
+        return Ok(None);
+    }
+    let registration = hovers.begin(window.label(), request_id.clone());
+    let result = futures_util::future::Abortable::new(
+        async {
+            let context = crate::hover::hover_context(&request, engine)?;
+            match editor_metadata(&profiles, &profile, context.references(), true).await {
+                Some(catalog) => context.describe(|source| {
+                    catalog
+                        .get(&source.reference()?)
+                        .map(|item| (&item.shape, Some(&item.doc)))
+                }),
+                None => Some(context.unavailable()),
+            }
+        },
+        registration,
+    )
+    .await;
+    hovers.cancel(window.label(), &request_id);
+    if request.catalog_generation != catalog.revision()
+        || !profiles
+            .get(&request.connection_id)
+            .is_ok_and(|current| current == profile)
+    {
+        return Ok(None);
+    }
+    Ok(result.ok().flatten())
+}
+
+#[tauri::command]
+pub(crate) fn cancel_sql_hover(
+    window: WebviewWindow,
+    hovers: State<'_, HoverRequests>,
+    request_id: String,
+) {
+    hovers.cancel(window.label(), &request_id);
 }
 
 /// `revision` must be read before `profile`, so that an edit in between is not cached.
@@ -276,6 +411,7 @@ async fn sql_columns(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri maps each argument to a named IPC field.
 pub(crate) async fn inspect_sql(
     profiles: State<'_, Arc<Profiles>>,
     catalog: State<'_, Catalog>,
@@ -283,13 +419,30 @@ pub(crate) async fn inspect_sql(
     cursor_utf16: u32,
     engine: Engine,
     connection_id: Option<String>,
+    document: Option<bool>,
+    catalog_generation: Option<u64>,
 ) -> Result<crate::sql_ide::Inspection, AppError> {
     let revision = catalog.revision();
+    let stale = || {
+        AppError::new(
+            "stale_catalog",
+            "The database catalog changed. Analyze the SQL again.",
+            true,
+        )
+    };
+    if catalog_generation.is_some_and(|generation| generation != revision) {
+        return Err(stale());
+    }
     let profile = connection_id.map(|id| profiles.get(&id)).transpose()?;
     let engine = profile.as_ref().map_or(engine, |profile| profile.engine);
+    let document = document.unwrap_or(false);
     let relations =
         if let Some(profile) = profile.filter(|profile| profile.engine == Engine::Postgres) {
-            let references = crate::sql_ide::relation_references(&text, cursor_utf16, engine)?;
+            let references = if document {
+                crate::sql_ide::document_references(&text, engine)?
+            } else {
+                crate::sql_ide::relation_references(&text, cursor_utf16, engine)?
+            };
             if references.is_empty() {
                 Vec::new()
             } else {
@@ -298,7 +451,24 @@ pub(crate) async fn inspect_sql(
         } else {
             Vec::new()
         };
-    crate::sql_ide::inspect(&text, cursor_utf16, engine, &relations)
+    if revision != catalog.revision() {
+        return Err(stale());
+    }
+    if document {
+        crate::sql_ide::inspect_document(&text, engine, &relations)
+    } else {
+        crate::sql_ide::inspect(&text, cursor_utf16, engine, &relations)
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn sql_outline(
+    text: String,
+    engine: Engine,
+) -> Result<Vec<crate::outline::OutlineEntry>, AppError> {
+    tokio::task::spawn_blocking(move || crate::outline::outline(engine, &text))
+        .await
+        .map_err(|_| AppError::new("sql_outline", "Could not outline the SQL document.", false))
 }
 
 #[tauri::command]
@@ -523,28 +693,103 @@ pub(crate) fn query_parameter_names(sql: String, engine: Engine) -> Result<Vec<S
     sql_parameters::names(&sql, engine)
 }
 
+#[tauri::command]
+pub(crate) fn parameter_presets(
+    workspace: State<'_, Workspace>,
+    profiles: State<'_, Arc<Profiles>>,
+    expected: ConnectionProfile,
+    sql: String,
+    change: Option<crate::presets::PresetChange>,
+) -> Result<Vec<crate::presets::ParameterPreset>, AppError> {
+    profiles.with_current_profile(&expected, &expected.id, &expected.database, |engine| {
+        workspace.parameter_presets(&expected.id, engine, &sql, change)
+    })
+}
+
+#[tauri::command]
+pub(crate) fn query_templates(
+    workspace: State<'_, Workspace>,
+    change: Option<crate::templates::TemplateChange>,
+) -> Result<Vec<crate::templates::QueryTemplate>, AppError> {
+    workspace.query_templates(change)
+}
+
 #[derive(Serialize)]
 pub(crate) struct SqlFile {
     name: String,
     text: String,
     path: String,
+    revision: String,
+}
+
+#[derive(Default)]
+pub(crate) struct OpenedSqlFiles(Mutex<HashMap<PathBuf, PathBuf>>);
+
+impl OpenedSqlFiles {
+    async fn approve(&self, path: &Path) -> Option<PathBuf> {
+        let canonical = tokio::fs::canonicalize(path).await.ok()?;
+        self.0
+            .lock()
+            .ok()?
+            .insert(path.to_owned(), canonical.clone());
+        Some(canonical)
+    }
+}
+
+fn sql_file_revision(text: &str) -> String {
+    let mut revision = DefaultHasher::new();
+    text.hash(&mut revision);
+    format!("{:016x}", revision.finish())
 }
 
 #[tauri::command]
-pub(crate) async fn open_sql_file(app: AppHandle) -> Result<Option<SqlFile>, AppError> {
+pub(crate) async fn open_sql_file(
+    app: AppHandle,
+    files: State<'_, OpenedSqlFiles>,
+) -> Result<Option<SqlFile>, AppError> {
     let Some(path) = pick_file(&app, "Open SQL file", "SQL files", &["sql"]).await? else {
         return Ok(None);
     };
-    read_sql_document(&path).await.map(Some)
+    read_sql_document(&path, &files).await.map(Some)
 }
 
-pub(crate) async fn read_sql_document(path: &std::path::Path) -> Result<SqlFile, AppError> {
-    let text = read_text(path, 8 * 1024 * 1024).await?;
+pub(crate) async fn read_sql_document(
+    path: &Path,
+    files: &OpenedSqlFiles,
+) -> Result<SqlFile, AppError> {
+    let canonical = files
+        .approve(path)
+        .await
+        .ok_or_else(|| file_error("RowQuill could not read the selected file."))?;
+    let text = read_text(&canonical, 8 * 1024 * 1024).await?;
     Ok(SqlFile {
         name: filename(path),
         text: text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned(),
         path: path.to_string_lossy().into_owned(),
+        revision: sql_file_revision(&text),
     })
+}
+
+#[tauri::command]
+pub(crate) async fn sql_file_unchanged(
+    files: State<'_, OpenedSqlFiles>,
+    path: PathBuf,
+    revision: String,
+) -> Result<bool, AppError> {
+    let approved = files
+        .0
+        .lock()
+        .ok()
+        .and_then(|approved| approved.get(&path).cloned());
+    let Some(approved) = approved else {
+        return Ok(false);
+    };
+    if tokio::fs::canonicalize(&path).await.ok().as_ref() != Some(&approved) {
+        return Ok(false);
+    }
+    Ok(read_text(&approved, 8 * 1024 * 1024)
+        .await
+        .is_ok_and(|text| sql_file_revision(&text) == revision))
 }
 
 fn filename(path: &std::path::Path) -> String {
@@ -558,11 +803,13 @@ fn filename(path: &std::path::Path) -> String {
 pub(crate) struct SavedSqlFile {
     name: String,
     path: String,
+    revision: String,
 }
 
 #[tauri::command]
 pub(crate) async fn save_sql_file(
     app: AppHandle,
+    files: State<'_, OpenedSqlFiles>,
     name: String,
     text: String,
 ) -> Result<Option<SavedSqlFile>, AppError> {
@@ -570,7 +817,11 @@ pub(crate) async fn save_sql_file(
         return Err(file_error("SQL files must be at most 8 MiB."));
     }
     let name = filename(std::path::Path::new(&name));
-    save_text_file(app, "Save SQL file", &name, "SQL files", "sql", text).await
+    let saved = save_text_file(app, "Save SQL file", &name, "SQL files", "sql", text).await?;
+    if let Some(file) = &saved {
+        files.approve(Path::new(&file.path)).await;
+    }
+    Ok(saved)
 }
 
 #[derive(Deserialize)]
@@ -630,6 +881,7 @@ async fn save_text_file(
         .map_err(|_| file_error("Choose a local file."))?;
     let name = filename(&path);
     let display_path = path.to_string_lossy().into_owned();
+    let revision = sql_file_revision(&text);
     tokio::task::spawn_blocking(move || write_text_file(&path, &text))
         .await
         .map_err(|_| file_error("RowQuill could not save the selected file."))?
@@ -637,6 +889,7 @@ async fn save_text_file(
     Ok(Some(SavedSqlFile {
         name,
         path: display_path,
+        revision,
     }))
 }
 
@@ -735,7 +988,7 @@ pub(crate) async fn start_query(
     }
     let owner = window.label().to_owned();
     let profile = profiles.get(&sessions.profile_id(&owner, &session_id)?)?;
-    let history_sql = profile.save_history.then(|| sql.clone());
+    let history = crate::run_history::HistoryStart::for_profile(&workspace, &profile, &sql);
     let (sql, parameter_offsets) = sql_parameters::bind(profile.engine, sql, parameters)?;
     crate::console_safety::require_production_confirmation(
         profile.engine,
@@ -747,36 +1000,35 @@ pub(crate) async fn start_query(
     cache.begin(&owner, &tab_id, &run_id);
     let (event_owner, event_tab, event_run, event_cache) =
         (owner.clone(), tab_id.clone(), run_id.clone(), cache.clone());
-    let started = sessions.inner().start_mode(
+    let started = sessions.inner().start_mode_with_history(
         window.label(),
         &session_id,
         run_id.clone(),
         sql,
         mode,
-        Box::new(move |mut event| {
-            if let QueryEvent::Finished {
-                error: Some(error), ..
-            } = &mut event
-            {
-                error.sql_position = error
-                    .sql_position
-                    .map(|offset| parameter_offsets.original(offset));
-            }
-            event_cache.observe(&event_owner, &event_tab, &event_run, &event);
-            if channel.send(event).is_ok() {
-                true
-            } else {
-                event_cache.forget(&event_owner, &event_tab, Some(&event_run));
-                false
-            }
-        }),
+        (
+            Box::new(move |mut event| {
+                if let QueryEvent::Finished {
+                    error: Some(error), ..
+                } = &mut event
+                {
+                    error.sql_position = error
+                        .sql_position
+                        .map(|offset| parameter_offsets.original(offset));
+                }
+                event_cache.observe(&event_owner, &event_tab, &event_run, &event);
+                if channel.send(event).is_ok() {
+                    true
+                } else {
+                    event_cache.forget(&event_owner, &event_tab, Some(&event_run));
+                    false
+                }
+            }),
+            history,
+        ),
     );
     if started.is_err() {
         cache.forget(&owner, &tab_id, Some(&run_id));
-    } else if let Some(sql) = history_sql
-        && workspace.record(&profile, &sql).is_err()
-    {
-        eprintln!("RowQuill could not write query history.");
     }
     started
 }
@@ -954,19 +1206,18 @@ pub(crate) fn delete_plan(workspace: State<'_, Workspace>, id: i64) -> Result<()
 #[tauri::command]
 pub(crate) fn list_history(
     workspace: State<'_, Workspace>,
-    connection_id: Option<String>,
-    cursor: Option<i64>,
-    query: String,
+    filter: HistoryFilter,
+    cursor: Option<HistoryCursor>,
 ) -> Result<HistoryPage, AppError> {
-    workspace.history(connection_id.as_deref(), cursor, &query)
+    workspace.filtered_history(&filter, cursor)
 }
 
 #[tauri::command]
 pub(crate) fn clear_history(
     workspace: State<'_, Workspace>,
-    connection_id: Option<String>,
+    filter: HistoryFilter,
 ) -> Result<(), AppError> {
-    workspace.clear_history(connection_id.as_deref())
+    workspace.clear_filtered_history(&filter)
 }
 
 #[tauri::command]

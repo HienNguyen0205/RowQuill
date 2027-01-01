@@ -105,11 +105,22 @@ export interface GridPins { object: ObjectRef; columns: string[] }
 export interface GridPreferences { favorites: ObjectRef[]; pins: GridPins[] }
 export type FavoriteAction = 'toggle' | 'earlier' | 'later';
 export interface CompletionRequest { text: string; cursorUtf16: number; connectionId: string; catalogGeneration: number }
-export interface CompletionItem { label: string; kind: 'table' | 'column'; startUtf16: number; endUtf16: number; insertText: string }
+export interface CompletionItem { label: string; kind: 'table' | 'column' | 'join'; startUtf16: number; endUtf16: number; insertText: string; detail?: string }
+export interface HoverInfo extends StatementSpan {
+  status: 'resolved' | 'ambiguous' | 'unavailable';
+  title: string;
+  dataType: string | null;
+  nullable: boolean | null;
+  defaultValue: string | null;
+  comment: string | null;
+  entries: { kind: 'primaryKey' | 'foreignKey' | 'index' | 'constraint'; name: string; text: string }[];
+  restricted: boolean;
+}
 export interface SqlEdit extends StatementSpan { original: string; replacement: string; declaration: boolean }
 export interface SqlFix { label: string; edits: SqlEdit[] }
-export interface SqlDiagnostic extends StatementSpan { code: string; message: string; fixes: SqlFix[] }
-export interface SqlInspection { semantic: boolean; issues: SqlDiagnostic[] }
+export interface SqlDiagnostic extends StatementSpan { code: string; message: string; fixes: SqlFix[]; severity: 'error' | 'warning' | 'info'; statement: number }
+export interface SqlInspection { semantic: boolean; partial: boolean; issues: SqlDiagnostic[] }
+export interface SqlOutlineEntry extends StatementSpan { parent: number | null; kind: 'statement' | 'cte' | 'routine'; label: string; line: number }
 export interface SqlRename { name: string; edits: SqlEdit[] }
 export type GitLayer = 'working' | 'staged';
 export type GitChange = 'added' | 'untracked' | 'modified' | 'deleted' | 'renamed' | 'typeChanged';
@@ -142,8 +153,8 @@ export interface EditBatch { table: TableRef; operations: EditOperation[] }
 export interface EditReport { status: 'committed' | 'conflict' | 'failed' | 'unknown'; operationIndex: number | null; error: AppError | null }
 export interface TextSelection { anchorUtf16: number; focusUtf16: number }
 export interface StatementSpan { startUtf16: number; endUtf16: number }
-export interface SqlFile { name: string; text: string; path?: string }
-export interface SavedSqlFile { name: string; path: string }
+export interface SqlFile { name: string; text: string; path?: string; revision?: string }
+export interface SavedSqlFile { name: string; path: string; revision?: string }
 export interface WorkspaceDraft {
   id: string; title: string; text: string; savedText: string; connectionId: string;
   selection: TextSelection; eol: '\n' | '\r\n'; path?: string | null; preview?: boolean; readOnly?: boolean; table?: ObjectRef;
@@ -152,8 +163,16 @@ export interface WorkspaceDraft {
 export type ProductionQueryRisk = 'updateWithoutWhere' | 'deleteWithoutWhere' | 'drop' | 'truncate' | 'unverified';
 export interface WorkspaceLayout { explorerWidth: number; resultsHeight: number; explorerHidden: boolean; theme: 'light' | 'dark'; density: 'compact' | 'normal' | 'comfortable' }
 export interface WorkspaceSnapshot { activeId: string; tabs: WorkspaceDraft[]; layout: WorkspaceLayout }
-export interface HistoryItem { id: number; connectionId: string; connectionLabel: string; sql: string; startedAt: number }
-export interface HistoryPage { items: HistoryItem[]; nextCursor: number | null }
+export type HistoryStatus = 'pending' | 'succeeded' | 'failed' | 'cancelled' | 'timedOut' | 'disconnected' | 'interrupted';
+export interface HistoryFilter { connectionId?: string; query?: string; from?: number; until?: number; status?: HistoryStatus }
+export interface HistoryCursor { startedAt: number; id: number }
+export interface HistoryItem {
+  id: number; connectionId: string; connectionLabel: string; sql: string; startedAt: number;
+  status: HistoryStatus | null; durationMs: number | null; displayedRows: string | null;
+  affectedRows: string | null; truncated: boolean | null; errorCode: string | null;
+  statements: { index: number; status: HistoryStatus }[] | null;
+}
+export interface HistoryPage { items: HistoryItem[]; nextCursor: HistoryCursor | null }
 export interface Snippet { id: string; title: string; sql: string }
 export interface Bookmark { tabId: string; label: string; selection: TextSelection }
 export interface ProductivitySettings { snippets: Snippet[]; bookmarks: Bookmark[]; keymap: Record<string, string>; locale?: 'en-US' | 'vi-VN' | null; splitTabId?: string | null }
@@ -163,6 +182,14 @@ export type RunStatus = 'succeeded' | 'failed' | 'cancelled' | 'disconnected';
 export type QueryMode = 'statement' | 'script';
 export type QueryParameterValue = { kind: 'auto' | 'text' | 'number'; value: string } | { kind: 'null' };
 export type QueryParameterValues = Record<string, QueryParameterValue>;
+export interface PresetScope { expected: ConnectionProfile; sql: string }
+export interface ParameterPreset { id: string; name: string; values: QueryParameterValues }
+export type PresetChange =
+  | { kind: 'save'; name: string; values: QueryParameterValues; sensitive: string[] }
+  | { kind: 'duplicate' | 'rename'; id: string; name: string }
+  | { kind: 'delete'; id: string };
+export interface QueryTemplate { id: string; name: string; group: string; engine: Engine | null; sql: string; shortcut: string | null }
+export type TemplateChange = { kind: 'save'; template: QueryTemplate } | { kind: 'delete'; id: string };
 export type SessionStatus = 'idle' | 'inTransaction' | 'failedTransaction' | 'unknown' | 'disconnected';
 export type TransactionAction = 'begin' | 'commit' | 'rollback';
 export interface TransactionReport { status: SessionStatus; error: AppError | null; sessionClosed: boolean }

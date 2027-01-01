@@ -3,15 +3,17 @@ import type { Bookmark, Snippet } from '../../ipc/contracts';
 import { useMessage } from '../../app/strings';
 import { TableDialog } from '../table/EditDiff';
 
-export function SnippetsPanel({ sql, snippets, bookmarks, close, save, remove, open, jump, removeBookmark }: {
+export function SnippetsPanel({ sql, snippets, bookmarks, close, save, remove, open, jump, removeBookmark, openTemplates }: {
   sql: string; snippets: Snippet[]; bookmarks: Bookmark[]; close: () => void; save: (title: string, sql: string) => void;
   remove: (id: string) => void; open: (snippet: Snippet) => void; jump: (bookmark: Bookmark) => void; removeBookmark: (bookmark: Bookmark) => void;
+  openTemplates?: () => void;
 }) {
   const [name, setName] = useState('');
   const [query, setQuery] = useState('');
   const t = useMessage();
   return <TableDialog title="Snippets and bookmarks" description="Reuse saved SQL and jump to a marked location." onClose={close}>
     <div className="table-dialog-content productivity-list">
+      {openTemplates && <button type="button" className="quiet-button" onClick={openTemplates}>{t('Query templates')}</button>}
       <form onSubmit={event => { event.preventDefault(); if (name.trim() && sql.trim()) { save(name.trim(), sql); setName(''); } }}>
         <input aria-label={t('Snippet name')} placeholder={t('Snippet name')} maxLength={80} value={name} onChange={event => setName(event.target.value)} />
         <button className="quiet-button" disabled={!name.trim() || !sql.trim() || snippets.length >= 100}>{t('Save current SQL')}</button>

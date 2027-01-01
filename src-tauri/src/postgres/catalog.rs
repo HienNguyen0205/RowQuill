@@ -88,7 +88,7 @@ pub async fn relation_columns(
     schema: Option<&str>,
     name: &str,
 ) -> Result<Option<crate::sql_assist::RelationColumns>, AppError> {
-    let rows = client.query("SELECT n.nspname, a.attname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid WHERE c.relname = $2 AND (n.nspname = $1 OR ($1 IS NULL AND pg_catalog.pg_table_is_visible(c.oid))) AND a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r','p','f','v','m') AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') ORDER BY a.attnum LIMIT 1600", &[&schema, &name]).await.map_err(metadata_error)?;
+    let rows = client.query("SELECT n.nspname, a.attname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid WHERE c.relname = $2 AND (n.nspname = $1 OR ($1 IS NULL AND pg_catalog.pg_table_is_visible(c.oid))) AND a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r','p','f','v','m') AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES') ORDER BY a.attnum LIMIT 1600", &[&schema, &name]).await.map_err(metadata_error)?;
     Ok(rows
         .first()
         .map(|first| crate::sql_assist::RelationColumns {

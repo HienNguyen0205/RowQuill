@@ -485,8 +485,34 @@ fn statements(
     legacy_strings: bool,
     engine: Engine,
 ) -> Result<Vec<Range<usize>>, AppError> {
-    let bytes = text.as_bytes();
     let mut ranges = Vec::new();
+    scan_statements(text, through, legacy_strings, engine, &mut ranges, false)?;
+    Ok(ranges)
+}
+
+/// Editor features retain the completed statements and the recognizable tail of a draft.
+pub(crate) fn editor_statement_ranges(text: &str, engine: Engine) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let _ = scan_statements(
+        text,
+        None,
+        engine == Engine::Mysql,
+        engine,
+        &mut ranges,
+        true,
+    );
+    ranges
+}
+
+fn scan_statements(
+    text: &str,
+    through: Option<usize>,
+    legacy_strings: bool,
+    engine: Engine,
+    ranges: &mut Vec<Range<usize>>,
+    tolerant: bool,
+) -> Result<(), AppError> {
+    let bytes = text.as_bytes();
     let mut start = None;
     let mut sqlite_trigger_segment = None;
     let mut compound = Compound::default();
@@ -526,9 +552,17 @@ fn statements(
                     && bytes.get(i + 2) == Some(&b'!')
                     && (start.is_none() || compound.enabled)
                 {
+                    if tolerant {
+                        start.get_or_insert(i);
+                        break;
+                    }
                     return Err(compound_statement());
                 }
-                i = comment_end(text, i, engine)?;
+                match comment_end(text, i, engine) {
+                    Ok(end) => i = end,
+                    Err(_) if tolerant => break,
+                    Err(error) => return Err(error),
+                }
             }
             b';' => {
                 i += 1;
@@ -558,7 +592,11 @@ fn statements(
                 let token_start = i;
                 let first = start.is_none();
                 start.get_or_insert(i);
-                let quoted = quoted_end(text, i, engine, legacy_strings)?;
+                let quoted = match quoted_end(text, i, engine, legacy_strings) {
+                    Ok(quoted) => quoted,
+                    Err(_) if tolerant => break,
+                    Err(error) => return Err(error),
+                };
                 let word = quoted.is_none() && identifier_start(byte);
                 i = match quoted {
                     Some(end) => end,
@@ -566,17 +604,21 @@ fn statements(
                     None => i + 1,
                 };
                 if word || matches!(byte, b'(' | b')') {
-                    i += compound.token(engine, first, &text[token_start..i], &text[i..])?;
+                    match compound.token(engine, first, &text[token_start..i], &text[i..]) {
+                        Ok(skip) => i += skip,
+                        Err(_) if tolerant => break,
+                        Err(error) => return Err(error),
+                    }
                 } else {
                     compound.fresh = false;
                 }
             }
         }
     }
-    if !compound.blocks.is_empty() {
+    if !tolerant && !compound.blocks.is_empty() {
         return Err(compound_statement());
     }
-    if let Some(segment) = sqlite_trigger_segment {
+    if !tolerant && let Some(segment) = sqlite_trigger_segment {
         let (word, rest) = sqlite_word(&text[segment..]);
         if !word.eq_ignore_ascii_case("end") || sqlite_word(rest) != ("", "") {
             return Err(incomplete());
@@ -585,7 +627,7 @@ fn statements(
     if let Some(start) = start {
         ranges.push(start..text.trim_end().len());
     }
-    Ok(ranges)
+    Ok(())
 }
 
 fn empty() -> AppError {

@@ -36,7 +36,7 @@ Finish any open transaction before changing console modes. RowQuill reconnects o
 
 ## Local data
 
-The application data folder contains `workspace.sqlite` with profiles, drafts, layout, history and saved plans. Quit RowQuill before copying the folder. Back up external SQL files and the databases separately.
+The application data folder contains `workspace.sqlite` with profiles, drafts, layout, history, parameter presets, query templates and saved plans. Quit RowQuill before copying the folder. Back up external SQL files and the databases separately.
 
 | Platform | Default data folder | Remembered credentials |
 | --- | --- | --- |
@@ -44,6 +44,6 @@ The application data folder contains `workspace.sqlite` with profiles, drafts, l
 | macOS | `~/Library/Application Support/com.rowquill.desktop` | Keychain |
 | Ubuntu | `$XDG_DATA_HOME/com.rowquill.desktop`, normally `~/.local/share/com.rowquill.desktop` | Memory until exit |
 
-**Treat workspace backups as sensitive.** SQL and saved plans are stored unencrypted and may include filter values. Disable query history in the profile when appropriate. Unsaved drafts can still persist. Remembered query parameters use local webview storage on the device, separate from the credential store. Leave the remember option off for sensitive inputs.
+**Treat workspace backups as sensitive.** SQL, parameter presets and saved plans are stored unencrypted and may include filter values. Disable query history in the profile when appropriate. Unsaved drafts can still persist. Remembered query parameters use local webview storage on the device, separate from the credential store. Leave the remember option off for sensitive inputs.
 
 [Run SQL](sql.md) · [Review grid changes](tables.md#review-edits)

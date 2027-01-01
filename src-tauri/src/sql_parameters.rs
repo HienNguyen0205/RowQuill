@@ -1,5 +1,5 @@
 use crate::{error::AppError, export::is_number, profiles::Engine, sql_span::parameter_ranges};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
@@ -9,7 +9,7 @@ use std::{
 
 const MAX_SQL_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum ParameterValue {
     Auto { value: String },
@@ -82,7 +82,7 @@ fn hex(value: &str) -> String {
     encoded
 }
 
-fn literal(engine: Engine, parameter: &ParameterValue) -> Result<String, AppError> {
+pub(crate) fn literal(engine: Engine, parameter: &ParameterValue) -> Result<String, AppError> {
     let value = match parameter {
         ParameterValue::Null => return Ok("NULL".to_owned()),
         ParameterValue::Auto { value }

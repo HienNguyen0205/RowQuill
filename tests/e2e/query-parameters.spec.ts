@@ -98,3 +98,101 @@ test('prompts for each question mark and only reuses its value for the same SQL'
   await run.click();
   await expect(first).toHaveValue('');
 });
+
+async function promptFor(page: Page, sql: string, options?: Parameters<typeof mountFixture>[1]) {
+  await mountFixture(page, options);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  const ask = async (text: string) => {
+    await editor.press('ControlOrMeta+a');
+    await page.keyboard.insertText(text);
+    await page.getByRole('button', { name: /^Run / }).click();
+  };
+  await ask(sql);
+  const dialog = page.getByRole('dialog', { name: 'Query parameters' });
+  return { dialog, ask,
+    presets: dialog.getByRole('combobox', { name: 'Saved preset' }),
+    name: dialog.getByRole('textbox', { name: 'Preset name' }),
+    button: (label: string) => dialog.getByRole('button', { name: label, exact: true }),
+    input: (label: string) => dialog.getByRole('textbox', { name: label, exact: true }) };
+}
+
+test('E05 restores typed values for the same SQL only and runs after a review', async ({ page }) => {
+  const sql = 'SELECT :code, :amount, :note;';
+  const { dialog, ask, presets, name, button, input } = await promptFor(page, sql);
+  const kinds = dialog.locator('.query-parameter-row select');
+  await input(':code').fill('007');
+  await kinds.nth(0).selectOption('text');
+  await input(':amount').fill('7');
+  await kinds.nth(1).selectOption('number');
+  await kinds.nth(2).selectOption('null');
+  await name.fill('March');
+  await button('Save preset').click();
+  await expect(presets.locator('option:checked')).toHaveText('March');
+  await button('Cancel').click();
+  await ask(sql);
+  await expect(input(':code')).toHaveValue('');
+  await presets.selectOption({ label: 'March' });
+  await expect(input(':code')).toHaveValue('007');
+  expect((await fixture(page)).queryRequests).toEqual([]);
+  await button('Continue').click();
+  await expect.poll(async () => (await fixture(page)).queryRequests).toMatchObject([
+    { sql, parameters: { code: { kind: 'text', value: '007' }, amount: { kind: 'number', value: '7' }, note: { kind: 'null' } } },
+  ]);
+  await ask('SELECT :amount, :code, :note;');
+  await expect(presets.locator('option')).toHaveCount(1);
+});
+
+test('E05 duplicates, renames and deletes presets and refuses a taken name', async ({ page }) => {
+  const { dialog, presets, name, button, input } = await promptFor(page, 'SELECT :code;');
+  await input(':code').fill('1');
+  await name.fill('One');
+  await button('Save preset').click();
+  await name.fill('Copy');
+  await button('Duplicate preset').click();
+  await expect(presets.locator('option')).toHaveText(['Choose a preset', 'One', 'Copy']);
+  await name.fill('one');
+  await button('Save preset').click();
+  await expect(dialog.getByRole('alert')).toContainText('A preset with that name already exists for this query.');
+  await name.fill('Two');
+  await button('Rename preset').click();
+  await expect(presets.locator('option')).toHaveText(['Choose a preset', 'One', 'Two']);
+  await button('Delete preset').click();
+  await expect(presets.locator('option')).toHaveText(['Choose a preset', 'One']);
+  await expect(presets).toHaveValue('');
+});
+
+test('E05 stops at 20 presets and never offers them for sensitive values', async ({ page }) => {
+  const { dialog, ask, presets, name, button, input } = await promptFor(page, 'SELECT :code;');
+  await input(':code').fill('1');
+  for (let index = 1; index <= 20; index++) {
+    await name.fill(`Set ${index}`);
+    await button('Save preset').click();
+    await expect(presets.locator('option')).toHaveCount(index + 1);
+  }
+  await name.fill('Set 21');
+  await expect(button('Save preset')).toBeDisabled();
+  await button('Delete preset').click();
+  await name.fill('Set 21');
+  await expect(button('Save preset')).toBeEnabled();
+  await dialog.getByRole('checkbox', { name: 'Mark :code as sensitive' }).check();
+  await expect(button('Save preset')).toBeDisabled();
+  await expect(dialog.getByRole('checkbox', { name: /Remember values/ })).toBeDisabled();
+  await button('Cancel').click();
+  await ask('SELECT :access_token;');
+  await expect(input(':access_token')).toBeVisible();
+  await expect(presets).toHaveCount(0);
+});
+
+test('E05 keeps presets on the connection that saved them', async ({ page }) => {
+  const { presets, name, button, input, ask } = await promptFor(page, 'SELECT :code;', { extraLocal: true });
+  await input(':code').fill('1');
+  await name.fill('First connection');
+  await button('Save preset').click();
+  await expect(presets.locator('option')).toHaveCount(2);
+  await button('Cancel').click();
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Second Local / postgres' });
+  await ask('SELECT :code;');
+  await expect(input(':code')).toHaveValue('');
+  await expect(presets.locator('option')).toHaveCount(1);
+});

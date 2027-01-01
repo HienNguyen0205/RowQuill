@@ -3,18 +3,26 @@ mod console_safety;
 pub mod data_tools;
 pub mod debugger;
 pub mod driver;
+mod editor_catalog;
 mod entra;
 pub mod error;
 pub mod export;
 mod favorites;
 pub mod git_workspace;
+pub mod hover;
+pub mod join_completion;
 pub mod monitor;
+pub mod outline;
 pub mod postgres;
+#[cfg(any(feature = "desktop", test))]
+mod presets;
 pub mod profiles;
 pub mod query;
+pub mod run_history;
 pub mod schema_tools;
 pub mod secrets;
 pub mod session;
+mod sql_actions;
 pub mod sql_assist;
 #[cfg(any(feature = "desktop", test))]
 mod sql_generate;
@@ -24,6 +32,8 @@ mod sql_parameters;
 pub mod sql_span;
 pub mod ssh;
 mod storage;
+#[cfg(any(feature = "desktop", test))]
+mod templates;
 pub mod workspace;
 
 #[cfg(feature = "desktop")]
@@ -110,7 +120,11 @@ pub fn run() {
             )?));
             app.manage(Arc::new(session::Sessions::default()));
             app.manage(catalog::Catalog::default());
-            app.manage(workspace::Workspace::open(&data.join("workspace.sqlite"))?);
+            app.manage(ipc::HoverRequests::default());
+            let workspace = workspace::Workspace::open(&data.join("workspace.sqlite"))?;
+            workspace.interrupt_pending_runs()?;
+            app.manage(workspace);
+            app.manage(ipc::OpenedSqlFiles::default());
             app.manage(Arc::new(export::ResultCache::default()));
             app.manage(ipc_tools::ImportDraft::default());
             app.manage(ipc_tools::ExportJobs::default());
@@ -136,7 +150,10 @@ pub fn run() {
             ipc::choose_sqlite_file,
             ipc::resolve_statement,
             ipc::query_parameter_names,
+            ipc::parameter_presets,
+            ipc::query_templates,
             ipc::open_sql_file,
+            ipc::sql_file_unchanged,
             ipc_operations::choose_git_workspace,
             ipc_operations::git_workspace_status,
             ipc_operations::git_workspace_diff,
@@ -166,7 +183,10 @@ pub fn run() {
             ipc::search_objects,
             ipc::catalog_revision,
             ipc::complete_sql,
+            ipc::describe_sql_symbol,
+            ipc::cancel_sql_hover,
             ipc::inspect_sql,
+            ipc::sql_outline,
             ipc::rename_sql_symbol,
             ipc::format_sql,
             ipc::get_object_details,

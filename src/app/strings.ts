@@ -2,12 +2,14 @@ import { createContext, useContext } from 'react';
 import { viErrors, viMessages, viPatterns, viStrings } from './locales/vi-VN';
 
 export const strings = {
+  templates: 'Query templates',
   findObject: 'Find database object',
   history: 'Open query history',
   brand: 'RowQuill', connections: 'Connections', editor: 'SQL editor',
   results: 'Query results', palette: 'Command palette', search: 'Search commands',
   noCommands: 'No matching commands', run: 'Run statement', stop: 'Cancel query',
   newConsole: 'New console', newConnection: 'New connection', openFile: 'Open SQL file',
+  reopenClosed: 'Reopen closed SQL tab',
   saveFile: 'Save SQL file', toggleTheme: 'Toggle light / dark theme',
   toggleExplorer: 'Toggle connections panel', closeTab: 'Close console', connectFirst: 'Choose a connection to run SQL.',
   statementFirst: 'Place the cursor in a SQL statement or select one.',

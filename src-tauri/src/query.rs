@@ -11,7 +11,7 @@ use std::{
     panic::AssertUnwindSafe,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -126,6 +126,8 @@ pub(crate) struct Run {
     stop: watch::Sender<Stop>,
     permits: Arc<Semaphore>,
     outstanding: Mutex<HashMap<u32, OwnedSemaphorePermit>>,
+    attempted_statements: AtomicUsize,
+    succeeded_statements: AtomicUsize,
     send: EventSink,
 }
 
@@ -138,6 +140,8 @@ impl Run {
             stop: watch::channel(Stop::None).0,
             permits: Arc::new(Semaphore::new(2)),
             outstanding: Mutex::default(),
+            attempted_statements: AtomicUsize::new(0),
+            succeeded_statements: AtomicUsize::new(0),
             send,
         }
     }
@@ -163,6 +167,23 @@ impl Run {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .remove(&sequence);
+    }
+
+    pub(crate) fn statement_started(&self, index: usize) {
+        self.attempted_statements
+            .store(index + 1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn statement_succeeded(&self, index: usize) {
+        self.succeeded_statements
+            .store(index + 1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn statement_counts(&self) -> (usize, usize) {
+        (
+            self.attempted_statements.load(Ordering::Relaxed),
+            self.succeeded_statements.load(Ordering::Relaxed),
+        )
     }
 
     pub(crate) fn stop_reason(&self) -> Stop {
@@ -490,9 +511,11 @@ async fn receive_script(
             .commit_pending
             .store(starts_commit(statement), Ordering::Relaxed);
         dispatch.started.store(true, Ordering::Relaxed);
+        run.statement_started(index);
         receive_query(connection, run, statement, index as u32, progress)
             .await
             .map_err(|error| (error, index))?;
+        run.statement_succeeded(index);
         dispatch.commit_pending.store(false, Ordering::Relaxed);
     }
     Ok(true)

@@ -424,3 +424,215 @@ test('waits for saved bindings before editing keyboard shortcuts', async ({ page
   await shortcuts.getByRole('button', { name: 'Save shortcuts' }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem('rowquill.fixture.productivity'))).toContain('Ctrl+Alt+F8');
 });
+
+async function writeSql(page: Page, text: string) {
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText(text);
+}
+
+async function openTemplates(page: Page, label = 'Query templates') {
+  await expect(page.getByRole('textbox', { name: 'SQL editor input' })).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+Shift+p');
+  await page.getByRole('dialog', { name: /Command palette|Bảng lệnh/ }).getByRole('textbox').fill(label);
+  await page.keyboard.press('Enter');
+  return page.getByRole('dialog', { name: label });
+}
+
+test('E06 fills a template from the catalog, keeps its value parameter and does not run it', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await writeSql(page, '-- keep\n');
+  const library = await openTemplates(page);
+  await library.getByRole('textbox', { name: 'Find templates' }).fill('find');
+  await library.getByRole('button', { name: /^Find a record/ }).click();
+  const insert = library.getByRole('button', { name: 'Insert at cursor' });
+  await expect(insert).toBeDisabled();
+  await library.getByRole('combobox', { name: 'Schema' }).selectOption({ label: 'public' });
+  await library.getByRole('combobox', { name: 'Table' }).selectOption({ index: 1 });
+  await library.getByRole('combobox', { name: 'Column' }).selectOption({ label: 'customer' });
+  await expect(library.getByLabel('Template preview')).toContainText('WHERE "customer" = :value;');
+  await insert.click();
+  await expect(library).toBeHidden();
+  const sql = page.getByRole('region', { name: 'SQL editor' });
+  await expect(sql).toContainText('-- keep');
+  await expect(sql).toContainText('FROM "public"."orders"');
+  expect(await invocations(page)).not.toContain('start_query');
+  await openTemplates(page);
+  await library.getByRole('button', { name: /^Browse a table/ }).click();
+  await library.getByRole('combobox', { name: 'Schema' }).selectOption({ label: 'public' });
+  await library.getByRole('combobox', { name: 'Table' }).selectOption({ index: 1 });
+  await library.getByRole('button', { name: 'Open in new tab' }).click();
+  await expect(page.getByRole('tab', { name: /Browse a table/ })).toHaveAttribute('aria-selected', 'true');
+  expect(await invocations(page)).not.toContain('start_query');
+});
+
+test('E06 duplicates a built-in template, refuses the Run shortcut and opens it with its own key', async ({ page }) => {
+  await mountFixture(page);
+  const library = await openTemplates(page);
+  await library.getByRole('button', { name: /^Count rows/ }).click();
+  await expect(library.getByRole('button', { name: 'Delete template' })).toHaveCount(0);
+  await library.getByRole('button', { name: 'Duplicate template' }).click();
+  await library.getByRole('textbox', { name: 'Template name' }).fill('Ping');
+  await library.getByRole('textbox', { name: 'Group' }).fill('Mine');
+  await library.getByRole('textbox', { name: 'Template SQL' }).fill('SELECT 1;');
+  const key = library.getByRole('textbox', { name: 'Template shortcut' });
+  await key.press('ControlOrMeta+Enter');
+  await expect(library.getByRole('alert')).toContainText('is already used by run');
+  await expect(key).toHaveValue('');
+  await key.press('Control+Alt+y');
+  await library.getByRole('button', { name: 'Save template' }).click();
+  await expect(library.getByRole('button', { name: /^Ping Mine/ })).toHaveAttribute('aria-pressed', 'true');
+  await library.locator('footer').getByRole('button', { name: 'Close' }).click();
+  await page.reload();
+  await page.getByRole('textbox', { name: 'SQL editor input' }).press('Control+Alt+y');
+  await expect(library.getByLabel('Template preview')).toHaveText('SELECT 1;');
+  expect(await invocations(page)).not.toContain('start_query');
+  await library.getByRole('button', { name: 'Delete template' }).click();
+  await expect(library.getByRole('button', { name: /^Ping/ })).toHaveCount(0);
+});
+
+test('E06 filters built-in templates by group in Vietnamese', async ({ page }) => {
+  await mountFixture(page);
+  await page.locator('summary[aria-label="Settings"]').click();
+  await page.getByRole('combobox', { name: 'Interface language' }).selectOption('vi-VN');
+  await page.keyboard.press('Escape');
+  const library = await openTemplates(page, 'Mẫu truy vấn');
+  await library.getByRole('combobox', { name: 'Lọc mẫu theo nhóm' }).selectOption({ label: 'Mẫu có sẵn' });
+  await expect(library.getByRole('button', { name: /^Duyệt một bảng/ })).toBeVisible();
+});
+
+const reopen = (page: Page) => page.keyboard.press('ControlOrMeta+Shift+t');
+
+test('E08 reopens closed consoles in reverse order without running them', async ({ page }) => {
+  await mountFixture(page);
+  answerPrompts(page, true);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await writeSql(page, 'SELECT 1 -- first');
+  await page.getByRole('button', { name: 'Read-only console' }).click();
+  await page.getByRole('button', { name: 'New console', exact: true }).click();
+  await writeSql(page, 'SELECT 2 -- second');
+  await page.getByRole('button', { name: 'New console', exact: true }).click();
+  await page.getByRole('button', { name: 'Close Console 1' }).click();
+  await page.getByRole('button', { name: 'Close Console 2' }).click();
+  await expect(page.getByRole('tab')).toHaveCount(1);
+  const sql = page.getByRole('region', { name: 'SQL editor' });
+  await reopen(page);
+  await expect(page.getByRole('tab', { name: /Console 2/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(sql).toContainText('-- second');
+  await reopen(page);
+  await expect(page.getByRole('tab', { name: /Console 1/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(sql).toContainText('-- first');
+  await expect(page.getByRole('button', { name: 'Read-only console' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('combobox', { name: 'Console connection' }).locator('option:checked')).toHaveText('Local PostgreSQL / postgres');
+  await reopen(page);
+  await expect(page.getByRole('tab')).toHaveCount(3);
+  expect(await invocations(page)).not.toContain('open_session');
+  expect(await invocations(page)).not.toContain('start_query');
+});
+
+test('E08 reopens an unchanged file and recovers a changed one as an unsaved draft', async ({ page }) => {
+  await mountFixture(page);
+  const file = page.getByRole('tab', { name: /report\.sql/ });
+  await page.getByRole('button', { name: 'Open SQL file' }).click();
+  await page.getByRole('button', { name: 'Close report.sql' }).click();
+  await expect(file).toHaveCount(0);
+  await reopen(page);
+  await expect(file).toHaveAttribute('title', 'C:\\fixtures\\report.sql');
+  await expect(page.locator('.workspace-notice')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close report.sql' }).click();
+  await expect(file).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { __rowquillFixture: { changeFile(): void } }).__rowquillFixture.changeFile());
+  await reopen(page);
+  const recovered = page.getByRole('tab', { name: /report\.sql \(recovered\)/ });
+  await expect(recovered).toHaveAttribute('title', 'report.sql (recovered)');
+  await expect(recovered.getByLabel('Unsaved changes')).toBeVisible();
+  await expect(page.locator('.workspace-notice')).toContainText('The original file could not be verified.');
+});
+
+test('E08 keeps nothing from a close that was declined and disconnects a removed profile', async ({ page }) => {
+  await openTransaction(page);
+  let accept = false;
+  page.on('dialog', prompt => { void (accept ? prompt.accept() : prompt.dismiss()); });
+  await page.getByRole('button', { name: 'Close Console 1' }).click();
+  await reopen(page);
+  await expect(page.getByRole('tab')).toHaveCount(1);
+  accept = true;
+  await page.getByRole('button', { name: 'Close Console 1' }).click();
+  await expect(page.getByText('In transaction', { exact: true })).toHaveCount(0);
+  await chooseRemove(page);
+  await expect(page.getByRole('treeitem', { name: 'Local PostgreSQL' })).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'SQL editor input' }).focus();
+  await reopen(page);
+  await expect(page.getByRole('region', { name: 'SQL editor' })).toContainText('BEGIN;');
+  await expect(page.getByRole('combobox', { name: 'Console connection' })).toHaveValue('');
+});
+
+test('1.2 picks one of two foreign keys, edits after an emoji, undoes, reopens the tab and finds the run in history', async ({ page }) => {
+  await mountFixture(page);
+  answerPrompts(page, true);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await writeSql(page, "SELECT '💡' FROM orders o JOIN customers c");
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  const sql = page.getByRole('region', { name: 'SQL editor' }).locator('.view-lines');
+  await page.keyboard.type(' ');
+  await page.locator('.suggest-widget.visible').getByText('shipping_fk · o → c', { exact: true }).click();
+  const joined = `SELECT '💡' FROM orders o JOIN customers c ON "c"."id" = "o"."shipping_id" AND "c"."region" = "o"."region"`;
+  await expect(sql).toContainText(joined);
+  await editor.press('Home');
+  for (let step = 0; step < 9; step++) await page.keyboard.press('ArrowRight');
+  await page.keyboard.insertText('🪶');
+  await expect(sql).toContainText("'💡🪶'");
+  await editor.press('ControlOrMeta+z');
+  await expect(sql).toContainText(joined);
+  await page.getByRole('button', { name: 'New console', exact: true }).click();
+  await page.getByRole('button', { name: 'Close Console 1' }).click();
+  await reopen(page);
+  await expect(sql).toContainText(joined);
+  expect(await invocations(page)).not.toContain('start_query');
+  await editor.press('ControlOrMeta+Enter');
+  await expect.poll(() => invocations(page)).toContain('start_query');
+  await page.getByRole('button', { name: 'Open query history' }).click();
+  await expect(page.getByRole('dialog', { name: 'Query history' }).locator('.history-item code')).toHaveText([joined]);
+});
+
+test('E09 filters runs by local day, status and text, shows outcomes and clears only the matches', async ({ page }) => {
+  await mountFixture(page);
+  await page.evaluate(() => {
+    const day = (date: number, hour: number, minute = 0) => new Date(2026, 11, date, hour, minute).getTime();
+    const run = { connectionId: '0b553091-a991-4c12-9a0a-5101cd730f88', connectionLabel: 'Local PostgreSQL', durationMs: 27, displayedRows: '1',
+      affectedRows: null, truncated: false, errorCode: null, statements: null };
+    (window as unknown as { __rowquillFixture: { seedHistory(items: unknown[]): void } }).__rowquillFixture.seedHistory([
+      { ...run, id: 904, sql: 'SELECT 4', startedAt: day(21, 0), status: 'succeeded' },
+      { ...run, id: 903, sql: 'SELECT 3; SELEC; SELECT 5', startedAt: day(20, 23, 59), status: 'failed', errorCode: 'query', affectedRows: '18446744073709551615',
+        truncated: true, statements: [{ index: 0, status: 'succeeded' }, { index: 1, status: 'failed' }] },
+      { ...run, id: 902, sql: 'SELECT 2', startedAt: day(20, 0), status: 'interrupted', durationMs: null, displayedRows: null },
+      { ...run, id: 901, sql: 'SELECT 1', startedAt: day(19, 23, 59), status: null, durationMs: null, displayedRows: null, truncated: null },
+    ]);
+  });
+  await page.getByRole('button', { name: 'Open query history' }).click();
+  const history = page.getByRole('dialog', { name: 'Query history' });
+  const runs = history.locator('.history-item');
+  await expect(runs).toHaveCount(4);
+  await expect(runs.nth(3).locator('.history-metrics')).toHaveText(/^——Rows shown —Rows affected —$/);
+  await history.getByLabel('From date').fill('2026-12-20');
+  await history.getByLabel('Through date').fill('2026-12-20');
+  await expect(runs).toHaveCount(2);
+  await expect(runs.nth(1)).toContainText('Interrupted');
+  await history.getByRole('combobox', { name: 'History status' }).selectOption('failed');
+  await expect(runs).toHaveCount(1);
+  for (const text of ['Failed', '27 ms', '18446744073709551615', 'Truncated', 'query']) await expect(runs).toContainText(text);
+  await history.getByText('Statement outcomes').click();
+  await expect(history.locator('.history-statements li')).toHaveText(['Succeeded', 'Failed']);
+  await history.getByRole('button', { name: 'Clear history' }).click();
+  await expect(history).toContainText('Clear all runs matching these filters?');
+  await history.getByRole('button', { name: 'Clear', exact: true }).click();
+  await expect(runs).toHaveCount(0);
+  await history.getByRole('combobox', { name: 'History status' }).selectOption('');
+  await history.getByLabel('From date').fill('');
+  await history.getByLabel('Through date').fill('');
+  await expect(runs).toHaveCount(3);
+  await runs.nth(0).click();
+  await expect(page.getByRole('region', { name: 'SQL editor' })).toContainText('SELECT 4');
+  expect(await invocations(page)).not.toContain('start_query');
+});

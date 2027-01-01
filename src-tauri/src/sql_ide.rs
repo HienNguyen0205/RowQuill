@@ -3,7 +3,9 @@ use crate::{
     error::AppError,
     profiles::Engine,
     sql_assist::{ResolvedColumns, dialect},
-    sql_span::{TextSelection, byte_offset, resolve_for_engine},
+    sql_span::{
+        TextSelection, byte_offset, editor_statement_ranges, resolve_for_engine, utf16_offset,
+    },
 };
 use serde::Serialize;
 use sqlparser::{
@@ -13,7 +15,7 @@ use sqlparser::{
         Statement, TableAlias, TableFactor, Visit, Visitor,
     },
     keywords::ALL_KEYWORDS,
-    parser::Parser,
+    parser::{Parser, ParserError},
     tokenizer::{Location, Span},
 };
 use std::{
@@ -48,11 +50,22 @@ pub struct Diagnostic {
     pub start_utf16: u32,
     pub end_utf16: u32,
     pub fixes: Vec<Fix>,
+    pub severity: Severity,
+    pub statement: usize,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Inspection {
     pub semantic: bool,
+    pub partial: bool,
     pub issues: Vec<Diagnostic>,
 }
 
@@ -66,9 +79,10 @@ fn error(code: &'static str, message: impl Into<String>) -> AppError {
     AppError::new(code, message, false)
 }
 
-struct Source<'a> {
-    sql: &'a str,
+pub(crate) struct Source<'a> {
+    pub(crate) sql: &'a str,
     start: u32,
+    statement: usize,
     lines: Vec<Vec<(usize, u32)>>,
 }
 
@@ -98,7 +112,7 @@ impl<'a> Source<'a> {
         Ok(Self::new(sql, span.start_utf16))
     }
 
-    fn new(sql: &'a str, start: u32) -> Self {
+    pub(crate) fn new(sql: &'a str, start: u32) -> Self {
         let mut lines = vec![Vec::new()];
         let mut utf16 = start;
         for (byte, ch) in sql.char_indices() {
@@ -109,17 +123,22 @@ impl<'a> Source<'a> {
             }
         }
         lines.last_mut().unwrap().push((sql.len(), utf16));
-        Self { sql, start, lines }
+        Self {
+            sql,
+            start,
+            statement: 1,
+            lines,
+        }
     }
 
-    fn point(&self, location: Location) -> Option<(usize, u32)> {
+    pub(crate) fn point(&self, location: Location) -> Option<(usize, u32)> {
         self.lines
             .get(location.line.checked_sub(1)? as usize)?
             .get(location.column.checked_sub(1)? as usize)
             .copied()
     }
 
-    fn edit(&self, span: Span, replacement: String, declaration: bool) -> Option<Edit> {
+    pub(crate) fn edit(&self, span: Span, replacement: String, declaration: bool) -> Option<Edit> {
         let (start_byte, start_utf16) = self.point(span.start)?;
         let (end_byte, end_utf16) = self.point(span.end)?;
         let original = self.sql.get(start_byte..end_byte)?;
@@ -132,7 +151,7 @@ impl<'a> Source<'a> {
         })
     }
 
-    fn issues(
+    pub(crate) fn issues(
         &self,
         span: Span,
         code: &'static str,
@@ -147,6 +166,8 @@ impl<'a> Source<'a> {
             start_utf16,
             end_utf16,
             fixes,
+            severity: Severity::Warning,
+            statement: self.statement,
         })
     }
 }
@@ -453,6 +474,14 @@ impl<'a> Graph<'a> {
         let key = name(column);
         let qualifier_name = name(qualifier);
         let Some(binding) = frame.binding(&qualifier_name, qualifier.span.start) else {
+            if let Some(issue) = self.source.issues(
+                qualifier.span,
+                "unknown_qualifier",
+                format!("{qualifier_name} is outside the scope of this query."),
+                Vec::new(),
+            ) {
+                self.issues.push(issue);
+            }
             return;
         };
         if !binding.columns.complete
@@ -748,16 +777,15 @@ fn near(left: &str, right: &str) -> bool {
             && a[index + 2..] == b[index + 2..])
 }
 
-fn parse(sql: &str, engine: Engine) -> Result<Statement, String> {
+pub(crate) fn parse(sql: &str, engine: Engine) -> Result<Statement, ParserError> {
     let mut parser = Parser::new(dialect(engine))
         .with_recursion_limit(50)
-        .try_with_sql(sql)
-        .map_err(|error| error.to_string())?;
-    let mut statements = parser
-        .parse_statements()
-        .map_err(|error| error.to_string())?;
+        .try_with_sql(sql)?;
+    let mut statements = parser.parse_statements()?;
     if statements.len() != 1 {
-        return Err("Choose one statement to inspect.".into());
+        return Err(ParserError::ParserError(
+            "Choose one statement to inspect.".into(),
+        ));
     }
     Ok(statements.remove(0))
 }
@@ -775,34 +803,175 @@ pub fn relation_references(
     Ok(graph.lookups.into_iter().take(32).collect())
 }
 
+fn document_sources(text: &str, engine: Engine) -> Result<Vec<Source<'_>>, AppError> {
+    if text.len() > MAX_STATEMENT {
+        return Err(error(
+            "sql_ide_size",
+            "Use Inspect SQL to check the current statement in large files.",
+        ));
+    }
+    let mut end = 0;
+    let mut offset = 0;
+    Ok(editor_statement_ranges(text, engine)
+        .into_iter()
+        .enumerate()
+        .map(|(index, range)| {
+            offset += utf16_offset(&text[end..range.start]);
+            let mut source = Source::new(&text[range.clone()], offset);
+            source.statement = index + 1;
+            offset += utf16_offset(source.sql);
+            end = range.end;
+            source
+        })
+        .collect())
+}
+
+pub fn document_references(
+    text: &str,
+    engine: Engine,
+) -> Result<BTreeSet<(Option<String>, String)>, AppError> {
+    let mut references = BTreeSet::new();
+    for source in document_sources(text, engine)? {
+        if let Ok(statement) = parse(source.sql, engine) {
+            references.extend(Graph::build(&statement, &source, &[]).lookups);
+            if references.len() >= 32 {
+                break;
+            }
+        }
+    }
+    Ok(references.into_iter().take(32).collect())
+}
+
+pub fn inspect_document(
+    text: &str,
+    engine: Engine,
+    relations: &[ResolvedColumns],
+) -> Result<Inspection, AppError> {
+    let mut report = Inspection {
+        semantic: true,
+        partial: false,
+        issues: Vec::new(),
+    };
+    for source in document_sources(text, engine)? {
+        let current = inspect_source(&source, engine, relations);
+        report.semantic &= current.semantic;
+        report.partial |= current.partial;
+        report.issues.extend(current.issues);
+        if report.issues.len() >= 1000 {
+            report.issues.truncate(1000);
+            report.partial = true;
+            break;
+        }
+    }
+    Ok(report)
+}
+
 pub fn inspect(
     text: &str,
     cursor: u32,
     engine: Engine,
     relations: &[ResolvedColumns],
 ) -> Result<Inspection, AppError> {
-    let source = Source::at(text, cursor, engine)?;
+    Ok(inspect_source(
+        &Source::at(text, cursor, engine)?,
+        engine,
+        relations,
+    ))
+}
+
+fn inspect_source(
+    source: &Source<'_>,
+    engine: Engine,
+    relations: &[ResolvedColumns],
+) -> Inspection {
     let statement = match parse(source.sql, engine) {
         Ok(statement) => statement,
         Err(message) => {
-            return Ok(Inspection {
+            let location = parser_location(&message.to_string());
+            let start = location.and_then(|point| source.point(point));
+            let span_end = source.start + utf16_offset(source.sql);
+            let (start_utf16, end_utf16) =
+                start.map_or((source.start, span_end), |(byte, offset)| {
+                    let len = source.sql[byte..].chars().next().map_or(0, char::len_utf16) as u32;
+                    (
+                        if len == 0 {
+                            offset.saturating_sub(1).max(source.start)
+                        } else {
+                            offset
+                        },
+                        offset + len,
+                    )
+                });
+            return Inspection {
                 semantic: false,
+                partial: true,
                 issues: vec![Diagnostic {
                     code: "parser",
-                    message,
-                    start_utf16: source.start,
-                    end_utf16: source.start + source.sql.encode_utf16().count() as u32,
+                    message: message.to_string(),
+                    start_utf16,
+                    end_utf16,
                     fixes: Vec::new(),
+                    severity: if matches!(message, ParserError::TokenizerError(_))
+                        || start.is_some()
+                    {
+                        Severity::Error
+                    } else {
+                        Severity::Info
+                    },
+                    statement: source.statement,
                 }],
-            });
+            };
         }
     };
-    let graph = Graph::build(&statement, &source, relations);
+    let graph = Graph::build(&statement, source, relations);
     let semantic = engine == Engine::Postgres && graph.supported && !graph.duplicate;
+    let partial = !semantic
+        || graph.lookups.iter().any(|(schema, table)| {
+            !relations
+                .iter()
+                .any(|item| &item.requested_schema == schema && &item.relation.name == table)
+        });
     let mut issues = if semantic { graph.issues } else { Vec::new() };
+    issues.extend(crate::sql_actions::findings(
+        engine, &statement, source, relations,
+    ));
+    for risk in crate::console_safety::parsed_risks(engine, source.sql, &statement) {
+        let (code, message) = match risk {
+            crate::console_safety::Risk::UpdateWithoutWhere => {
+                ("update_without_where", "UPDATE has no WHERE clause.")
+            }
+            crate::console_safety::Risk::DeleteWithoutWhere => {
+                ("delete_without_where", "DELETE has no WHERE clause.")
+            }
+            _ => continue,
+        };
+        issues.push(Diagnostic {
+            code,
+            message: message.into(),
+            start_utf16: source.start,
+            end_utf16: source.start + utf16_offset(source.sql),
+            fixes: Vec::new(),
+            severity: Severity::Warning,
+            statement: source.statement,
+        });
+    }
     issues.sort_by_key(|issue| (issue.start_utf16, issue.end_utf16));
     issues.dedup_by_key(|issue| (issue.start_utf16, issue.end_utf16, issue.code));
-    Ok(Inspection { semantic, issues })
+    Inspection {
+        semantic,
+        partial,
+        issues,
+    }
+}
+
+fn parser_location(message: &str) -> Option<Location> {
+    let (_, rest) = message.rsplit_once("Line: ")?;
+    let (line, column) = rest.split_once(", Column: ")?;
+    let column = column.trim_end_matches(|ch: char| !ch.is_ascii_digit());
+    Some(Location {
+        line: line.parse().ok()?,
+        column: column.parse().ok()?,
+    })
 }
 
 pub fn rename(text: &str, cursor: u32, new_name: &str) -> Result<Rename, AppError> {

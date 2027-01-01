@@ -193,6 +193,7 @@ try {
   await expect(results.getByRole('gridcell', { name: '203', exact: true })).toBeVisible({ timeout: 15000 });
   passed('A2: native consoles isolated their temp tables; one finished while the other was cancelled');
 
+  await page.locator('summary[aria-label="Settings"]').click();
   await page.getByRole('combobox', { name: 'Interface language' }).selectOption('vi-VN');
   await page.keyboard.press('Control+Shift+p');
   const palette = page.getByRole('dialog', { name: 'Bảng lệnh' });
@@ -217,11 +218,12 @@ try {
 
   const verified = new DatabaseSync(join(root, 'workspace.sqlite'), { readOnly: true });
   try {
-    assert.equal(verified.prepare('PRAGMA user_version').get().user_version, 5);
+    assert.equal(verified.prepare('PRAGMA user_version').get().user_version, 6);
     assert.equal(verified.prepare('SELECT count(*) AS count FROM query_history').get().count, 1);
   } finally { verified.close(); }
-  passed('A5: migrated SQLite schema is version 4 and opt-out kept history at one row');
+  passed('A5: migrated SQLite schema is version 6 and opt-out kept history at one row');
 
+  await page.locator('summary[aria-label="Cài đặt"]').click();
   await page.getByRole('combobox', { name: 'Ngôn ngữ giao diện' }).selectOption('en-US');
   await page.keyboard.press('Control+t');
   const largeSql = await readFile(new URL('../tests/fixtures/postgres/large-result.sql', import.meta.url), 'utf8');
@@ -246,10 +248,10 @@ try {
   await columnsButton.press('Enter');
   await page.getByRole('checkbox', { name: 'total 3' }).uncheck();
   await columnsButton.press('Enter');
-  const exportButton = page.getByRole('button', { name: 'Export CSV', exact: true });
+  const exportButton = page.getByRole('button', { name: 'Export results', exact: true });
   await expect(exportButton).toBeEnabled();
   await exportButton.press('Enter');
-  const csvDialog = page.getByRole('dialog', { name: 'Export CSV' });
+  const csvDialog = page.getByRole('dialog', { name: 'Export results' });
   await expect(csvDialog).toContainText('1 row shown · 4 columns');
   await csvDialog.getByRole('textbox', { name: 'NULL marker' }).fill('<null>');
   if (csvPicker) {

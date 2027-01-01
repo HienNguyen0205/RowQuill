@@ -61,7 +61,7 @@ fn upgrades_an_mvp_workspace_with_profiles_history_and_unsaved_sql() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn upgrades_v3_without_losing_snippets_and_refuses_a_future_version() {
         "SELECT 1"
     );
     assert!(workspace.plans("local", Engine::Sqlite).unwrap().is_empty());
-    old.execute_batch("PRAGMA user_version = 6").unwrap();
+    old.execute_batch("PRAGMA user_version = 7").unwrap();
     assert_eq!(
         Workspace::open(&path).err().unwrap().code,
         "storage_version"
@@ -148,8 +148,51 @@ fn upgrades_v4_preserving_saved_plan_and_unsaved_draft() {
         database
             .query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
             .unwrap(),
-        5
+        6
     );
+}
+
+#[test]
+fn upgrades_v5_keeping_history_or_leaves_it_untouched() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let database = rusqlite::Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../migrations/001_init.sql"),
+        include_str!("../migrations/002_workspace.sql"),
+        include_str!("../migrations/003_productivity.sql"),
+        include_str!("../migrations/004_plans.sql"),
+        include_str!("../migrations/005_favorites.sql"),
+    ] {
+        database.execute_batch(sql).unwrap();
+    }
+    database
+        .execute_batch(
+            "INSERT INTO query_history (connection_id, connection_label, sql, started_at)
+            VALUES ('demo', 'Demo', 'SELECT 17', 100);
+            CREATE TABLE query_templates (id TEXT);",
+        )
+        .unwrap();
+    let count = |sql: &str| {
+        database
+            .query_row(sql, [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    // The migration fails after it has created its first table.
+    assert!(Workspace::open(&path).is_err());
+    assert_eq!(count("PRAGMA user_version"), 5);
+    assert_eq!(
+        count("SELECT count(*) FROM sqlite_schema WHERE name = 'parameter_presets'"),
+        0
+    );
+    database
+        .execute_batch("DROP TABLE query_templates")
+        .unwrap();
+    let workspace = Workspace::open(&path).unwrap();
+    assert_eq!(count("PRAGMA user_version"), 6);
+    let page = workspace.history(None, None, "").unwrap();
+    assert_eq!(page.items[0].sql, "SELECT 17");
+    assert!(page.items[0].status.is_none() && page.items[0].duration_ms.is_none());
 }
 
 #[test]

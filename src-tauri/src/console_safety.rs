@@ -5,7 +5,6 @@ use sqlparser::{
 };
 use std::ops::ControlFlow;
 
-#[cfg(any(feature = "desktop", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Risk {
@@ -17,16 +16,23 @@ pub(crate) enum Risk {
 }
 
 fn parse(engine: Engine, sql: &str) -> Option<Vec<Statement>> {
+    if !known_lexing(engine, sql) {
+        return None;
+    }
+    Parser::parse_sql(dialect(engine), sql).ok()
+}
+
+pub(crate) fn known_lexing(engine: Engine, sql: &str) -> bool {
     // The live string mode can differ from the parser's dialect defaults.
     if engine != Engine::Sqlite && (sql.contains("\\'") || sql.contains("\\\"")) {
-        return None;
+        return false;
     }
     // MySQL's parser can expand executable comments regardless of server version.
     // A WHERE inside one may be skipped by the actual server.
     if engine == Engine::Mysql && sql.contains("/*!") {
-        return None;
+        return false;
     }
-    Parser::parse_sql(dialect(engine), sql).ok()
+    true
 }
 
 fn executes_explain(statement: &Statement) -> bool {
@@ -52,6 +58,15 @@ pub(crate) fn risks(engine: Engine, sql: &str) -> Vec<Risk> {
     visitor.risks
 }
 
+pub(crate) fn parsed_risks(engine: Engine, sql: &str, statement: &Statement) -> Vec<Risk> {
+    if !known_lexing(engine, sql) {
+        return vec![Risk::Unverified];
+    }
+    let mut visitor = ProductionRisks::default();
+    let _ = statement.visit(&mut visitor);
+    visitor.risks
+}
+
 #[cfg(any(feature = "desktop", test))]
 pub(crate) fn require_production_confirmation(
     engine: Engine,
@@ -72,14 +87,12 @@ pub(crate) fn require_production_confirmation(
     Ok(())
 }
 
-#[cfg(any(feature = "desktop", test))]
 #[derive(Default)]
 struct ProductionRisks {
     risks: Vec<Risk>,
     plan_depth: usize,
 }
 
-#[cfg(any(feature = "desktop", test))]
 impl Visitor for ProductionRisks {
     type Break = ();
 
