@@ -2,8 +2,8 @@ import type { AppError, Environment, SessionStatus } from '../../src/ipc/contrac
 import type { NewPlan } from '../../src/ipc/contracts';
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean; environment?: Environment; extraLocal?: boolean; holdProfiles?: boolean; multipleResults?: boolean; failRestore?: boolean; holdSettings?: boolean; debuggerFailure?: boolean } = {}) {
-  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport, holdRemoval, holdQuery, ignoreCancel, environment, extraLocal, holdProfiles, multipleResults, failRestore, holdSettings, debuggerFailure }) => {
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean; environment?: Environment; extraLocal?: boolean; holdProfiles?: boolean; multipleResults?: boolean; failRestore?: boolean; holdSettings?: boolean; debuggerFailure?: boolean; holdSession?: boolean; tableCount?: number } = {}) {
+  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport, holdRemoval, holdQuery, ignoreCancel, environment, extraLocal, holdProfiles, multipleResults, failRestore, holdSettings, debuggerFailure, holdSession, tableCount }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
     const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: environment ?? 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
@@ -27,6 +27,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const pending = new Map<string, () => void>();
     const exports: unknown[] = [];
     const textExports: unknown[] = [];
+    const tableExports: unknown[] = [];
     let cancelExport: (() => void) | undefined;
     let stopExplain: (() => void) | undefined;
     const history: unknown[] = [];
@@ -55,6 +56,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let finishQuery: ((status: string, options?: FinishOptions) => void) | undefined;
     let sessionAlive = true;
     let releaseProfiles: (() => void) | undefined;
+    let releaseSession: ((error?: AppError) => void) | undefined;
     const profilesReady = holdProfiles ? new Promise<void>(resolve => { releaseProfiles = resolve; }) : Promise.resolve();
     let releaseSettings: (() => void) | undefined;
     const settingsReady = holdSettings ? new Promise<void>(resolve => { releaseSettings = resolve; }) : Promise.resolve();
@@ -69,8 +71,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const host = window as unknown as Record<string, unknown>;
     host.isTauri = true;
     let gitFileText = 'SELECT 30;';
-    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, engineCalls, exports, textExports, tableEdits, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
-      disconnectSession: () => { sessionAlive = false; }, releaseProfiles: () => releaseProfiles?.(),
+    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, engineCalls, exports, textExports, tableExports, tableEdits, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
+      disconnectSession: () => { sessionAlive = false; }, releaseProfiles: () => releaseProfiles?.(), releaseSession: (error?: AppError) => releaseSession?.(error),
       releaseSettings: (settings: unknown) => {
         localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(settings));
         releaseSettings?.();
@@ -200,6 +202,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             const profile = profiles.find((item: typeof example) => item.id === parent.connectionId) as (typeof example & { engine?: string }) | undefined;
             const name = profile?.engine === 'mysql' ? parent.database : profile?.engine === 'sqlite' ? 'main' : 'public';
             const children = parent.kind === 'database' ? [{ ...schema, name, schema: name }, ...(dataTools ? [{ ...schema, name: 'staging', schema: 'staging' }] : [])]
+              : parent.kind === 'schema' && tableCount ? Array.from({ length: tableCount }, (_, index) => ({ ...table, name: `table_${index + 1}` }))
               : parent.kind === 'schema' ? [table, ...(dataTools ? [customers] : []), ...(debuggerFixture ? [routine] : [])] : [column];
             return { parent, generation: ++generation, objects: children.map(object => ({ ...object, connectionId: parent.connectionId, database: parent.database, schema: object.kind === 'schema' ? object.name : (parent.schema ?? name) })) };
           }
@@ -244,7 +247,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             if (mapping.length !== 2 || mapping[1].target !== 'customer') throw new Error('Missing import mapping');
             return { inserted: 1 };
           }
-          case 'export_table_csv': return slowExport ? new Promise((_, reject) => {
+          case 'export_table_csv': tableExports.push(args.options); return slowExport ? new Promise((_, reject) => {
             cancelExport = () => reject({ code: 'export_cancelled', message: 'The export was cancelled.' });
           }) : { rows: 12500 };
           case 'cancel_table_export': cancelExport?.(); return;
@@ -279,6 +282,9 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           }
           case 'resolve_statement': {
             engineCalls.push('resolve ' + args.engine);
+            if (args.engine === 'mysql' && String(args.text).includes('\\') && !args.sessionId) {
+              throw { code: 'ambiguous_statement', message: 'The statement boundaries are ambiguous.', retryable: false };
+            }
             const { anchorUtf16, focusUtf16 } = args.selection as { anchorUtf16: number; focusUtf16: number };
             return anchorUtf16 === focusUtf16 ? { startUtf16: 0, endUtf16: String(args.text).length }
               : { startUtf16: Math.min(anchorUtf16, focusUtf16), endUtf16: Math.max(anchorUtf16, focusUtf16) };
@@ -291,6 +297,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'open_session': {
             sessionAlive = true;
             openedReadOnly.push(args.readOnly === true);
+            if (holdSession) await new Promise<void>((resolve, reject) => { releaseSession = error => error ? reject(error) : resolve(); });
             const session = crypto.randomUUID();
             sessionEngines.set(session, profiles.find((item: typeof example) => item.id === args.connectionId)?.engine ?? 'postgres');
             return session;

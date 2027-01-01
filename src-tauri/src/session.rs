@@ -571,6 +571,25 @@ impl Sessions {
         })
     }
 
+    /// Finds the statement at the caret. Only the server knows how a MySQL session reads a backslash.
+    pub async fn resolve_statement(
+        &self,
+        owner: &str,
+        id: &str,
+        text: &str,
+        selection: sql_span::TextSelection,
+    ) -> Result<sql_span::StatementSpan, AppError> {
+        let mut command = self.reserve(owner, id)?;
+        command.retire = false;
+        let escapes = match &command.driver {
+            SessionDriver::Mysql(connection) if text.contains('\\') => {
+                connection.backslash_escapes().await
+            }
+            _ => None,
+        };
+        sql_span::resolve_with_escapes(text, selection, command.driver.engine(), escapes)
+    }
+
     pub async fn transaction_action(
         &self,
         owner: &str,

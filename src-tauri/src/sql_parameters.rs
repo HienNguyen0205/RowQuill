@@ -1,4 +1,4 @@
-use crate::{error::AppError, profiles::Engine, sql_span::parameter_ranges};
+use crate::{error::AppError, export::is_number, profiles::Engine, sql_span::parameter_ranges};
 use serde::Deserialize;
 use std::{
     borrow::Cow,
@@ -72,13 +72,6 @@ pub(crate) fn names(sql: &str, engine: Engine) -> Result<Vec<String>, AppError> 
         }
     }
     Ok(names)
-}
-
-fn is_number(value: &str) -> bool {
-    value
-        .bytes()
-        .all(|byte| matches!(byte, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'))
-        && serde_json::from_str::<serde_json::Number>(value).is_ok()
 }
 
 fn hex(value: &str) -> String {

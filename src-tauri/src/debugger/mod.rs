@@ -228,7 +228,7 @@ impl Pair {
             ));
         }
         target.client.batch_execute(
-            "BEGIN; SET LOCAL client_min_messages = NOTICE; SET LOCAL lock_timeout = '8s'; SET LOCAL statement_timeout = '10min'",
+            "BEGIN; SET LOCAL client_min_messages = NOTICE; SET LOCAL lock_timeout = '8s'; SET LOCAL statement_timeout = '1h'",
         ).await.map_err(server_error)?;
         if routine::inspect(&target.client, &prepared.object).await? != *prepared {
             return Err(issue(

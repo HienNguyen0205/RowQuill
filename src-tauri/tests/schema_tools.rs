@@ -3,8 +3,8 @@ use std::{collections::BTreeMap, time::Duration};
 use rowquill::{
     catalog::{ObjectKind, ObjectRef},
     data_tools::{
-        ImportMapping, apply_import, compare_data, cross_source::JoinCancellation, export_table,
-        parse_import,
+        CsvOptions, ImportMapping, apply_import, compare_data, cross_source::JoinCancellation,
+        export_table, parse_import,
     },
     driver,
     postgres::{
@@ -209,7 +209,7 @@ async fn transfer(
             credentials,
             source,
             &csv,
-            false,
+            Default::default(),
             &Default::default()
         )
         .await
@@ -330,7 +330,7 @@ async fn sqlite_schema_and_transfers_keep_composite_keys_and_stream_past_the_gri
             Default::default(),
             &bulk,
             &path,
-            false,
+            Default::default(),
             &Default::default()
         )
         .await
@@ -344,7 +344,10 @@ async fn sqlite_schema_and_transfers_keep_composite_keys_and_stream_past_the_gri
             Default::default(),
             &bulk,
             &csv,
-            true,
+            CsvOptions {
+                neutralize: true,
+                utf8_bom: true
+            },
             &Default::default()
         )
         .await
@@ -355,6 +358,8 @@ async fn sqlite_schema_and_transfers_keep_composite_keys_and_stream_past_the_gri
     assert!(
         std::fs::read_to_string(csv)
             .unwrap()
+            .strip_prefix('\u{feff}')
+            .expect("the file starts with a byte order mark")
             .contains("10005,'=fixture")
     );
     assert_eq!(
@@ -390,10 +395,17 @@ async fn cancelled_export_keeps_the_previous_file() {
     std::fs::write(&csv, "previous").unwrap();
     let cancel = JoinCancellation::default();
     cancel.cancel();
-    let error = export_table(&profile, Default::default(), &bulk, &csv, false, &cancel)
-        .await
-        .err()
-        .unwrap();
+    let error = export_table(
+        &profile,
+        Default::default(),
+        &bulk,
+        &csv,
+        Default::default(),
+        &cancel,
+    )
+    .await
+    .err()
+    .unwrap();
     assert_eq!(error.code, "export_cancelled");
     assert_eq!(std::fs::read_to_string(&csv).unwrap(), "previous");
     timeout(Duration::from_secs(2), async {
@@ -428,7 +440,14 @@ async fn sqlite_export_cancelled_mid_read_leaves_no_file() {
     let files = || std::fs::read_dir(directory.path()).unwrap().count();
     let cancel = JoinCancellation::default();
     let (result, ()) = tokio::join!(
-        export_table(&profile, Default::default(), &slow, &csv, false, &cancel),
+        export_table(
+            &profile,
+            Default::default(),
+            &slow,
+            &csv,
+            Default::default(),
+            &cancel
+        ),
         async {
             timeout(Duration::from_secs(10), async {
                 while files() != 3 {
@@ -504,7 +523,14 @@ async fn mysql_cancelled_export_stops_the_server_query() {
     };
     let export = timeout(
         Duration::from_secs(30),
-        export_table(&profile, credentials, &table, &csv, false, &cancel),
+        export_table(
+            &profile,
+            credentials,
+            &table,
+            &csv,
+            Default::default(),
+            &cancel,
+        ),
     );
     let stop = async {
         // Rows in the temporary file show the result is streaming; only then is there a rest to drain.
@@ -589,7 +615,14 @@ async fn postgres_cancelled_export_stops_the_server_query() {
     };
     let export = timeout(
         Duration::from_secs(3),
-        export_table(&reader, credentials, &table, &csv, false, &cancel),
+        export_table(
+            &reader,
+            credentials,
+            &table,
+            &csv,
+            Default::default(),
+            &cancel,
+        ),
     );
     let stop = async {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -975,7 +1008,7 @@ async fn sqlite_real_values_export_and_compare_as_real_numbers() {
             Default::default(),
             &left,
             &csv,
-            false,
+            Default::default(),
             &Default::default()
         )
         .await
@@ -1032,7 +1065,7 @@ async fn binary_round_trip(
         credentials,
         source,
         &destination,
-        false,
+        Default::default(),
         &Default::default(),
     )
     .await

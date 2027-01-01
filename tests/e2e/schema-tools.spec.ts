@@ -50,6 +50,11 @@ test('compares data, maps an import and reports the full-table export count', as
   const exportDialog = page.getByRole('dialog', { name: 'Export full table CSV' });
   await exportDialog.getByRole('button', { name: 'Choose CSV destination' }).press('Enter');
   await expect(exportDialog.getByRole('status')).toHaveText('12500 rows exported');
+  await exportDialog.getByRole('checkbox', { name: 'Neutralize spreadsheet formulas' }).uncheck();
+  await exportDialog.getByRole('checkbox', { name: 'Add a UTF-8 byte order mark for Excel' }).check();
+  await exportDialog.getByRole('button', { name: 'Choose CSV destination' }).press('Enter');
+  const options = () => page.evaluate(() => (window as unknown as { __rowquillFixture: { tableExports: unknown[] } }).__rowquillFixture.tableExports);
+  await expect.poll(options).toEqual([{ neutralize: true, utf8Bom: false }, { neutralize: false, utf8Bom: true }]);
 });
 
 async function startSlowExport(page: Page) {

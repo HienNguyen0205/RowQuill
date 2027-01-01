@@ -605,6 +605,16 @@ pub fn resolve_for_engine(
     selection: TextSelection,
     engine: Engine,
 ) -> Result<StatementSpan, AppError> {
+    resolve_with_escapes(text, selection, engine, None)
+}
+
+/// `escapes` says whether the MySQL session reads a backslash as an escape, if that is known.
+pub(crate) fn resolve_with_escapes(
+    text: &str,
+    selection: TextSelection,
+    engine: Engine,
+    escapes: Option<bool>,
+) -> Result<StatementSpan, AppError> {
     let start_utf16 = selection.anchor_utf16.min(selection.focus_utf16);
     let end_utf16 = selection.anchor_utf16.max(selection.focus_utf16);
     let start = byte_offset(text, start_utf16)?;
@@ -630,8 +640,10 @@ pub fn resolve_for_engine(
             )),
         };
     }
-    let spans = statements(text, Some(start), engine == Engine::Mysql, engine)?;
+    let legacy = escapes.unwrap_or(engine == Engine::Mysql);
+    let spans = statements(text, Some(start), legacy, engine)?;
     if engine == Engine::Mysql
+        && escapes.is_none()
         && text.contains('\\')
         && statements(text, Some(start), false, engine)
             .is_ok_and(|alternative| alternative != spans)

@@ -29,6 +29,12 @@ test('vietnamese_panels_are_translated', async ({ page }) => {
   await page.getByRole('combobox', { name: 'Interface language' }).selectOption('vi-VN');
   await page.keyboard.press('Escape');
 
+  await expect(page.getByRole('tree', { name: 'Đối tượng cơ sở dữ liệu' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Lọc cây đang mở' }).fill('missing');
+  await expect(page.getByText('Không có mục nào khớp trong cây đang mở.')).toBeVisible();
+  await page.getByRole('textbox', { name: 'Lọc cây đang mở' }).clear();
+  await expect(page.getByRole('button', { name: 'Đóng Console 1' })).toBeVisible();
+
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+h' : 'Control+Alt+h');
   const history = page.getByRole('dialog', { name: 'Lịch sử truy vấn' });
   await expect(history.getByRole('textbox', { name: 'Tìm trong lịch sử' })).toBeVisible();

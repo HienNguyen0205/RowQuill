@@ -34,6 +34,7 @@ interface TransferDraft extends GridSelectionIds {
   format: TextResultFormat | 'csv';
   target: InsertTarget;
   neutralizeFormulas: boolean;
+  utf8Bom: boolean;
   nullMarker: string;
 }
 
@@ -232,7 +233,7 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
   function openTransfer(action: TransferDraft['action'], format: TransferDraft['format'], ids: GridSelectionIds) {
     setError('');
     setTransfer({
-      ...ids, action, format, neutralizeFormulas: true, nullMarker: 'NULL',
+      ...ids, action, format, neutralizeFormulas: true, utf8Bom: false, nullMarker: 'NULL',
       target: { engine: insertDefaults?.engine ?? 'postgres', schema: insertDefaults?.schema ?? '', table: insertDefaults?.table ?? '' },
     });
   }
@@ -248,9 +249,9 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
     setTransferring(true);
     setError('');
     try {
-      const { format, action, target, rowIds, columnIds, neutralizeFormulas, nullMarker } = transfer;
+      const { format, action, target, rowIds, columnIds, neutralizeFormulas, utf8Bom, nullMarker } = transfer;
       if (format === 'csv') {
-        if (!runId || !await ipc.exportResult({ runId, resultIndex, rowIds, columnIds, neutralizeFormulas, nullMarker })) return;
+        if (!runId || !await ipc.exportResult({ runId, resultIndex, rowIds, columnIds, neutralizeFormulas, utf8Bom, nullMarker })) return;
       } else {
         const text = formatSelection(format, transfer, target);
         if (action === 'copy') await navigator.clipboard.writeText(text);
@@ -343,6 +344,8 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
             </select></label>}
             {transfer.format === 'csv' && <>
               <label><input type="checkbox" checked={transfer.neutralizeFormulas} onChange={event => setTransfer({ ...transfer, neutralizeFormulas: event.target.checked })} /> {t('Neutralize spreadsheet formulas')}</label>
+              <small>{t('Turn off formula neutralizing if you will import this file again.')}</small>
+              <label><input type="checkbox" checked={transfer.utf8Bom} onChange={event => setTransfer({ ...transfer, utf8Bom: event.target.checked })} /> {t('Add a UTF-8 byte order mark for Excel')}</label>
               <label>{t('NULL marker')} <input maxLength={64} value={transfer.nullMarker} onChange={event => setTransfer({ ...transfer, nullMarker: event.target.value })} /></label>
               <small>{t('Empty strings remain empty.')}</small>
             </>}

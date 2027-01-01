@@ -95,7 +95,14 @@ test('large results stay virtualized and export exactly the visible rows and col
   await expect(page.getByRole('dialog', { name: 'Export results' })).toContainText('1 row shown · 11 columns');
   await page.getByRole('button', { name: 'Choose file…' }).click();
   await expect(page.getByText('1 row exported')).toBeVisible();
-  const spec = await page.evaluate(() => (window as unknown as { __rowquillFixture: { exports: { rowIds: number[]; columnIds: number[] }[] } }).__rowquillFixture.exports[0]);
+  type Spec = { rowIds: number[]; columnIds: number[]; utf8Bom: boolean };
+  const exported = () => page.evaluate(() => (window as unknown as { __rowquillFixture: { exports: Spec[] } }).__rowquillFixture.exports);
+  const [spec] = await exported();
+  expect(spec.utf8Bom).toBe(false);
+  await page.getByRole('button', { name: 'Export results' }).click();
+  await page.getByRole('checkbox', { name: 'Add a UTF-8 byte order mark for Excel' }).check();
+  await page.getByRole('button', { name: 'Choose file…' }).click();
+  await expect.poll(async () => (await exported()).map(item => item.utf8Bom)).toEqual([false, true]);
   expect(spec.rowIds).toEqual([0]);
   expect(spec.columnIds).toHaveLength(11);
   expect(spec.columnIds).not.toContain(1);

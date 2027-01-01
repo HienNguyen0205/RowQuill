@@ -14,6 +14,7 @@ export interface ConsoleTab extends WorkspaceDraft {
   plan?: ExplainPlan;
   planSource?: Omit<NewPlan, 'plan'>;
   runningTool?: boolean;
+  openingTool?: boolean;
   explaining?: boolean;
   comparing?: boolean;
   closedByCancel?: boolean;

@@ -464,11 +464,19 @@ pub(crate) async fn choose_ssh_file(
 }
 
 #[tauri::command]
-pub(crate) fn resolve_statement(
+pub(crate) async fn resolve_statement(
+    window: WebviewWindow,
+    sessions: State<'_, Arc<Sessions>>,
     text: String,
     selection: TextSelection,
     engine: Option<Engine>,
+    session_id: Option<String>,
 ) -> Result<StatementSpan, AppError> {
+    if let Some(id) = session_id {
+        return sessions
+            .resolve_statement(window.label(), &id, &text, selection)
+            .await;
+    }
     sql_span::resolve_for_engine(&text, selection, engine.unwrap_or_default())
 }
 

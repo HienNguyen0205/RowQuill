@@ -205,6 +205,41 @@ pub(crate) fn row_version<B: AsRef<[u8]>>(values: impl IntoIterator<Item = (u8, 
     hash.finish().to_string()
 }
 
+/// How to compare a bare column with `value` without losing a row that shows exactly this value.
+///
+/// A whole number is written out: MySQL reads a parameter inside CAST(? AS UNSIGNED) as signed.
+fn index_operand<'a>(engine: Engine, data_type: &str, value: &'a str) -> Option<&'a str> {
+    let data_type = data_type.to_ascii_lowercase();
+    let signed = value.parse::<i64>().is_ok_and(|n| n.to_string() == value);
+    let unsigned = value.parse::<u64>().is_ok_and(|n| n.to_string() == value);
+    match engine {
+        Engine::Mysql => match data_type.split(['(', ' ']).next()? {
+            // ZEROFILL shows digits that the number does not have.
+            _ if data_type.contains("zerofill") => None,
+            "tinyint" | "smallint" | "mediumint" | "int" | "bigint" => {
+                if data_type.contains("unsigned") {
+                    unsigned.then_some(value)
+                } else {
+                    signed.then_some(value)
+                }
+            }
+            // shortcut: other text still reads every row, because MySQL reports an error for a character that
+            // the column's character set lacks; read that character set if such filters are slow.
+            "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" => {
+                value.is_ascii().then_some("?")
+            }
+            _ => None,
+        },
+        // The same order as SQLite's own affinity rules.
+        Engine::Sqlite if data_type.contains("int") => signed.then_some(value),
+        Engine::Sqlite => ["char", "clob", "text"]
+            .iter()
+            .any(|kind| data_type.contains(kind))
+            .then_some("?"),
+        Engine::Postgres => None,
+    }
+}
+
 fn page_query(
     engine: Engine,
     request: &TableBrowseRequest,
@@ -263,6 +298,16 @@ fn page_query(
                     ),
                     _ => format!("CAST({name} AS TEXT) COLLATE BINARY = ?"),
                 };
+                // The expression above reads every row. Let an index narrow the rows down first.
+                if !predicate.starts_with(&name)
+                    && (engine != Engine::Sqlite || request.object.kind != ObjectKind::View)
+                    && let Some(operand) = index_operand(engine, &column.data_type, value)
+                {
+                    predicates.push(format!("{name} = {operand}"));
+                    if operand == "?" {
+                        values.push(value.clone());
+                    }
+                }
                 predicates.push(predicate);
                 values.push(value.clone());
             }
@@ -531,6 +576,114 @@ mod tests {
                 expected,
                 "{table}"
             );
+        }
+    }
+
+    fn filtered(
+        engine: Engine,
+        kind: ObjectKind,
+        column: &Column,
+        value: &str,
+    ) -> (String, Vec<String>) {
+        let request = TableBrowseRequest {
+            object: ObjectRef {
+                connection_id: "c".into(),
+                database: "d".into(),
+                schema: Some("main".into()),
+                kind,
+                name: "t".into(),
+                relation: None,
+                data_type: None,
+            },
+            cursor: None,
+            page_size: 10,
+            filters: vec![crate::postgres::table::Filter {
+                column: column.name.clone(),
+                value: Some(value.into()),
+            }],
+            sort: Vec::new(),
+        };
+        let columns = std::slice::from_ref(column);
+        page_query(engine, &request, "t", columns, &[], Some("rowid"), false).unwrap()
+    }
+
+    #[test]
+    fn sqlite_filters_use_an_index_and_still_match_exactly() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE t (n INTEGER, name VARCHAR(9) COLLATE NOCASE, amount REAL, any);
+             CREATE INDEX by_n ON t(n); CREATE INDEX by_name ON t(name);
+             INSERT INTO t VALUES (42, 'Ab', 1.5, 42), (7, 'aB', 2, '42'), (7, '042', 3, 'x');",
+        )
+        .unwrap();
+        let typed = |name: &str, data_type: &str| Column {
+            data_type: data_type.into(),
+            ..column(name)
+        };
+        let run = |column: &Column, value: &str, kind| {
+            let (sql, values) = filtered(Engine::Sqlite, kind, column, value);
+            let values = rusqlite::params_from_iter(values);
+            let plan: String = conn
+                .query_row(
+                    &format!("EXPLAIN QUERY PLAN {sql}"),
+                    values.clone(),
+                    |row| row.get(3),
+                )
+                .unwrap();
+            let mut statement = conn.prepare(&sql).unwrap();
+            let rows = statement.query_map(values, |_| Ok(())).unwrap().count();
+            (rows, plan.starts_with("SEARCH"))
+        };
+        let (n, name) = (typed("n", "INTEGER"), typed("name", "VARCHAR(9)"));
+        for (column, value, expected) in [
+            (&n, "42", (1, true)),
+            (&n, "7", (2, true)),
+            // Only the exact text of a value matches, as the grid shows it.
+            (&n, "042", (0, false)),
+            (&n, "42.0", (0, false)),
+            (&name, "Ab", (1, true)),
+            (&name, "ab", (0, true)),
+            (&typed("amount", "REAL"), "1.5", (1, false)),
+            // Without a declared type, the number 42 and the text '42' both show as 42.
+            (&typed("any", ""), "42", (2, false)),
+        ] {
+            assert_eq!(
+                run(column, value, ObjectKind::Table),
+                expected,
+                "{} = {value}",
+                column.name
+            );
+        }
+        // A column of a view can mix types, so its declared type says nothing certain.
+        assert_eq!(run(&n, "42", ObjectKind::View), (1, false));
+    }
+
+    #[test]
+    fn mysql_filters_compare_the_bare_column_only_when_that_is_exact() {
+        for (data_type, value, bare) in [
+            ("bigint", "-5", true),
+            ("bigint", "9223372036854775808", false),
+            ("bigint unsigned", "18446744073709551615", true),
+            ("int", "042", false),
+            ("int", "4 2", false),
+            ("int(5) unsigned zerofill", "42", false),
+            ("varchar(20)", "Ab", true),
+            // A character outside the column's character set is an error, not a mismatch.
+            ("varchar(20)", "é", false),
+            ("decimal(10,2)", "1.50", false),
+            ("datetime", "2026-01-01 00:00:00", false),
+        ] {
+            let column = Column {
+                data_type: data_type.into(),
+                ..column("v")
+            };
+            let (sql, values) = filtered(Engine::Mysql, ObjectKind::Table, &column, value);
+            assert_eq!(
+                sql.contains("WHERE `v` = "),
+                bare,
+                "{data_type} {value}: {sql}"
+            );
+            assert_eq!(values.len(), sql.matches('?').count());
         }
     }
 

@@ -2,7 +2,7 @@ import { Download, FileUp, GitCompareArrows, LoaderCircle } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useMessage } from '../../app/strings';
 import * as ipc from '../../ipc/client';
-import { errorMessage, type ConnectionProfile, type DataDiff, type ImportMapping, type ImportPreview, type ObjectRef } from '../../ipc/contracts';
+import { errorMessage, type ConnectionProfile, type CsvOptions, type DataDiff, type ImportMapping, type ImportPreview, type ObjectRef } from '../../ipc/contracts';
 import { cell, DataDifferences } from './DataDifferences';
 import { engineOf } from '../connections/connections';
 import { objectKey, qualifiedName } from '../explorer/objectSearch';
@@ -26,7 +26,7 @@ export function DataTools({ mode, object, profiles, onClose, onBusy }: {
   const [diff, setDiff] = useState<DataDiff>();
   const [file, setFile] = useState<ImportPreview>();
   const [mapping, setMapping] = useState<ImportMapping[]>([]);
-  const [neutralize, setNeutralize] = useState(true);
+  const [csv, setCsv] = useState<CsvOptions>({ neutralize: true, utf8Bom: false });
   const source = profiles.find(profile => profile.id === object.connectionId);
   const engine = engineOf(source);
   const eligible = useMemo(() => profiles.filter(profile => engineOf(profile) === engine), [engine, profiles]);
@@ -123,9 +123,11 @@ export function DataTools({ mode, object, profiles, onClose, onBusy }: {
     </div>}
     {mode === 'export' && <div className="data-tool-body">
       <p className="data-hint">{t('Export every row this connection can read, including rows beyond the table grid.')}</p>
-      <label className="data-export-check"><input type="checkbox" checked={neutralize} disabled={busy} onChange={event => setNeutralize(event.target.checked)} />{t('Neutralize spreadsheet formulas')}</label>
+      <label className="data-export-check"><input type="checkbox" checked={csv.neutralize} disabled={busy} onChange={event => setCsv({ ...csv, neutralize: event.target.checked })} />{t('Neutralize spreadsheet formulas')}</label>
+      <p className="data-hint">{t('Turn off formula neutralizing if you will import this file again.')}</p>
+      <label className="data-export-check"><input type="checkbox" checked={csv.utf8Bom} disabled={busy} onChange={event => setCsv({ ...csv, utf8Bom: event.target.checked })} />{t('Add a UTF-8 byte order mark for Excel')}</label>
       <div className="data-tool-actions"><button className="primary-button" data-autofocus disabled={busy} onClick={() => void perform(async () => {
-        const report = await ipc.exportTableCsv(object, neutralize);
+        const report = await ipc.exportTableCsv(object, csv);
         if (report) setNotice(`${report.rows} ${t('rows exported')}`);
       })}><Download size={15} /> {t('Choose CSV destination')}</button>
         {busy && <button className="quiet-button" onClick={() => void ipc.cancelTableExport().catch(problem => setError(errorMessage(problem)))}>{t('Cancel export')}</button>}</div>

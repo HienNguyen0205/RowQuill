@@ -136,6 +136,50 @@ test('stops a running explain before the window closes', async ({ page }) => {
     .toEqual(['cancel_explain', 'explain cancelled', 'plugin:window|destroy']);
 });
 
+const releaseSession = (page: Page, error?: object) => page.evaluate(problem =>
+  (window as unknown as { __rowquillFixture: { releaseSession(error?: object): void } }).__rowquillFixture.releaseSession(problem), error);
+
+async function startExplainWhileConnecting(page: Page) {
+  await mountFixture(page, { holdSession: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByText('SQL tools', { exact: true }).click();
+  await page.getByRole('button', { name: 'Explain', exact: true }).click();
+  await expect.poll(() => invocations(page)).toContain('open_session');
+}
+
+test('cancels an explain that is still connecting and closes the late session', async ({ page }) => {
+  await startExplainWhileConnecting(page);
+  const cancel = page.getByRole('button', { name: 'Cancel query' });
+  await cancel.click();
+  await expect(cancel).toBeDisabled();
+  await expect(page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ })).toBeEnabled();
+  await releaseSession(page);
+  await expect.poll(() => invocations(page)).toContain('close_session');
+  expect(await invocations(page)).not.toContain('explain_query');
+  await expect(page.getByText(/No active session/)).toBeVisible();
+});
+
+test('a connection error after the cancel stays quiet', async ({ page }) => {
+  await startExplainWhileConnecting(page);
+  await page.getByRole('button', { name: 'Cancel query' }).click();
+  await releaseSession(page, { code: 'connection', message: 'The server did not answer.', retryable: true });
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
+  await expect(page.locator('.workspace-notice')).toHaveCount(0);
+});
+
+test('closes a tab while its transaction is still connecting', async ({ page }) => {
+  await mountFixture(page, { holdSession: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.locator('summary').filter({ hasText: 'Disconnected' }).click();
+  await page.getByRole('button', { name: 'Begin transaction' }).click();
+  await expect.poll(() => invocations(page)).toContain('open_session');
+  await page.getByRole('button', { name: 'Close Console 1' }).click();
+  await expect(page.getByRole('tab', { name: /Console 1/ })).toHaveCount(0);
+  await releaseSession(page);
+  await expect.poll(() => invocations(page)).toContain('close_session');
+  expect(await invocations(page)).not.toContain('transaction_action');
+});
+
 test('stops a running query before the window closes', async ({ page }) => {
   await startQuery(page, { holdQuery: true });
   const messages = answerPrompts(page, true);

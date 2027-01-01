@@ -11,7 +11,7 @@ use crate::{
     catalog::{ObjectKind, ObjectRef},
     driver::{identifier, mysql, sqlite},
     error::AppError,
-    export::{ExportReport, write_row},
+    export::{ExportReport, UTF8_BOM, write_row},
     postgres::{
         connection::{ConnectCredentials, PgConnection, connect_with_credentials},
         table::table_error,
@@ -495,6 +495,13 @@ fn diff_rows(
     Ok(result)
 }
 
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CsvOptions {
+    pub neutralize: bool,
+    pub utf8_bom: bool,
+}
+
 struct CsvSink {
     output: BufWriter<std::fs::File>,
     rows: usize,
@@ -533,7 +540,10 @@ pub async fn export_table(
     credentials: ConnectCredentials<'_>,
     object: &ObjectRef,
     path: &Path,
-    neutralize: bool,
+    CsvOptions {
+        neutralize,
+        utf8_bom,
+    }: CsvOptions,
     cancel: &JoinCancellation,
 ) -> Result<ExportReport, AppError> {
     let cancelled = || AppError::new("export_cancelled", "The export was cancelled.", false);
@@ -580,6 +590,9 @@ pub async fn export_table(
             rows: 0,
             neutralize,
         };
+        if utf8_bom {
+            sink.output.write_all(UTF8_BOM).map_err(file_error)?;
+        }
         write_row(
             &mut sink.output,
             columns.iter().map(String::as_str),

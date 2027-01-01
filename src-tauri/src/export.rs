@@ -7,6 +7,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+pub(crate) const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
+
 #[derive(Default, Clone, Serialize)]
 pub struct ResultData {
     pub columns: Vec<String>,
@@ -21,6 +23,7 @@ pub struct ExportSpec {
     pub row_ids: Vec<usize>,
     pub column_ids: Vec<usize>,
     pub neutralize_formulas: bool,
+    pub utf8_bom: bool,
     pub null_marker: String,
 }
 
@@ -169,6 +172,9 @@ fn write_csv(data: &ResultData, spec: &ExportSpec, path: &Path) -> io::Result<()
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
     {
         let mut output = BufWriter::new(temporary.as_file_mut());
+        if spec.utf8_bom {
+            output.write_all(UTF8_BOM)?;
+        }
         write_row(
             &mut output,
             spec.column_ids
@@ -195,6 +201,14 @@ fn write_csv(data: &ResultData, spec: &ExportSpec, path: &Path) -> io::Result<()
     Ok(())
 }
 
+/// A plain number such as -5 or 1.5e3, which a spreadsheet never reads as a formula.
+pub(crate) fn is_number(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'))
+        && serde_json::from_str::<serde_json::Number>(value).is_ok()
+}
+
 pub(crate) fn write_row<'a>(
     output: &mut impl Write,
     fields: impl Iterator<Item = &'a str>,
@@ -207,7 +221,8 @@ pub(crate) fn write_row<'a>(
         }
         let prefix = neutralize
             && (value.starts_with(['\t', '\r', '\n'])
-                || value.trim_start().starts_with(['=', '+', '-', '@']));
+                || value.trim_start().starts_with(['=', '+', '-', '@']))
+            && !is_number(value);
         let quote = value.contains([',', '"', '\r', '\n'])
             || (index == 0 && value.is_empty() && fields.peek().is_none());
         if quote {

@@ -21,7 +21,7 @@ cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D w
 cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib --test sql_span --test ipc_contract --test workspace --test engines
 ```
 
-The Rust command includes temporary SQLite coverage. The Windows CI job adds desktop-specific checks and additional suites for SQL assistance, export, schema comparison, operations, cross-source queries and enterprise authentication.
+The Rust command includes temporary SQLite coverage. CI also checks the Rust dependencies with `cargo audit --file src-tauri/Cargo.lock`. Install the command with `cargo install cargo-audit --locked`. The Windows CI job adds desktop-specific checks and additional suites for SQL assistance, export, schema comparison, operations, cross-source queries and enterprise authentication.
 
 ## PostgreSQL
 

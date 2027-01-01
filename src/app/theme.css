@@ -241,6 +241,9 @@ dialog.connection-dialog::backdrop { background: #080d16a0; }
 .tree-filter { display: flex; align-items: center; gap: 7px; margin: 9px 10px 6px; padding: 0 7px; min-height: 27px; color: var(--muted); border: 1px solid var(--line); border-radius: 5px; background: var(--editor); }
 .tree-filter input { width: 100%; min-width: 0; background: transparent; border: 0; }
 .database-tree { padding: 1px 5px 8px; }
+.tree-rows { position: relative; }
+/* flow-root keeps the margins of messages inside the measured height. */
+.tree-slot { position: absolute; inset-inline: 0; display: flow-root; }
 .tree-node { position: relative; }
 .tree-item { display: flex; align-items: center; gap: 6px; min-height: 29px; border-radius: 5px; padding-inline-end: 4px; color: var(--text); cursor: default; }
 .tree-item:hover { background: var(--hover); }

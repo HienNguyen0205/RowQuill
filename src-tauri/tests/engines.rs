@@ -545,6 +545,36 @@ async fn mysql_script_splits_by_the_session_escape_mode() {
 
 #[tokio::test]
 #[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_caret_follows_the_session_escape_mode() {
+    let (sessions, id) = mysql_explain_session().await;
+    let sql = r"SELECT 'it\'s'; SELECT 'that\'s'; SELECT 3;";
+    assert_eq!(at(Engine::Mysql, sql, "3"), Err("ambiguous_statement"));
+    let resolve = async |sql: &str, needle: &str| {
+        let caret = sql.find(needle).unwrap() as u32;
+        let selection = TextSelection {
+            anchor_utf16: caret,
+            focus_utf16: caret,
+        };
+        sessions
+            .resolve_statement("test", &id, sql, selection)
+            .await
+            .map(|span| sql[span.start_utf16 as usize..span.end_utf16 as usize].to_owned())
+            .map_err(|error| error.code)
+    };
+    assert_eq!(resolve(sql, "3").await.unwrap(), "SELECT 3;");
+    assert_eq!(resolve(sql, "that").await.unwrap(), r"SELECT 'that\'s';");
+    // Reading the mode must leave the session ready for the query that follows.
+    query(&sessions, &id, "SET sql_mode = 'NO_BACKSLASH_ESCAPES'").await;
+    let sql = r"SELECT 'a\'; SELECT 'b\'; SELECT 3;";
+    assert_eq!(resolve(sql, "b").await.unwrap(), r"SELECT 'b\';");
+    assert_eq!(
+        query(&sessions, &id, "SELECT 3").await[0][0].as_deref(),
+        Some("3")
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
 async fn mysql_explain_keeps_an_open_transaction() {
     let (sessions, id) = mysql_explain_session().await;
     query(&sessions, &id, "START TRANSACTION").await;
@@ -1449,6 +1479,55 @@ async fn mysql_grid_edits_the_exact_bigint_row() {
         assert_eq!(after.rows[0].cells[1].as_deref(), Some("first"));
         assert_eq!(after.rows[1].cells[1].as_deref(), Some("ok"));
     }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_filters_match_exactly_what_the_grid_shows() {
+    let grid = MysqlGrid::new().await;
+    grid.table(
+        "rq_filter",
+        "(id BIGINT UNSIGNED PRIMARY KEY, n INT, z INT(5) ZEROFILL, l VARCHAR(9) CHARACTER SET latin1, c CHAR(5), KEY(l))",
+        "VALUES (1, -5, 42, 'Ab', 'x'), (18446744073709551615, 2147483647, 7, 'aB', 'é')",
+    )
+    .await;
+    for (column, value, expected) in [
+        ("id", "18446744073709551615", 1),
+        ("id", "18446744073709551616", 0),
+        ("id", "01", 0),
+        ("id", "-1", 0),
+        ("n", "-5", 1),
+        ("n", "9999999999", 0),
+        ("n", "5 or 1=1", 0),
+        ("z", "00042", 1),
+        ("z", "42", 0),
+        ("l", "Ab", 1),
+        ("l", "AB", 0),
+        // latin1 has no emoji, and that must be a mismatch and not an error.
+        ("l", "😀", 0),
+        ("c", "é", 1),
+        ("c", "x", 1),
+        ("c", "x ", 0),
+    ] {
+        let page = driver::browse(
+            &grid.profile,
+            grid_credentials(Some(&grid.password)),
+            &TableBrowseRequest {
+                object: sqlite_or_mysql_object(&grid.profile, &grid.profile.database, "rq_filter"),
+                cursor: None,
+                page_size: 10,
+                filters: vec![Filter {
+                    column: column.into(),
+                    value: Some(value.into()),
+                }],
+                sort: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.rows.len(), expected, "{column} = {value}");
+    }
+    grid.sql("DROP TABLE rq_filter").await;
 }
 
 #[tokio::test]

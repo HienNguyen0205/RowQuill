@@ -140,13 +140,14 @@ export function App() {
     let active = true;
     void ipc.appInfo().then(info => { if (active) setCredentialStorage(info.credentialStorage); }).catch(() => {});
     const listener = ipc.onWindowClose(async event => {
-      if (tableWrites.current.size) { event.preventDefault(); setNotice('Wait for the table transaction to finish.'); return; }
       // This effect runs once, so the locale comes from the settings ref rather than the captured t().
+      const say = (message: string) => localizeMessage(message, persistence.locale());
+      if (tableWrites.current.size) { event.preventDefault(); setNotice(say('Wait for the table transaction to finish.')); return; }
       const stopDataTool = dataToolBusy.current;
-      if (stopDataTool && !window.confirm(localizeMessage('A data tool is still running. Stop it and close RowQuill?', persistence.locale()))) { event.preventDefault(); return; }
-      if (openTabs.current.some(item => consoles.holdsWork(item) || consoles.isToolRunning(item.id)) && !window.confirm(localizeMessage('Some consoles have a running query or an open transaction. Close RowQuill and lose uncommitted work?', persistence.locale()))) { event.preventDefault(); return; }
-      if (tableEdits.current.size && !window.confirm('Close RowQuill and discard unapplied table changes?')) { event.preventDefault(); return; }
-      if (persistence.losesSql() && !window.confirm(localizeMessage('RowQuill could not restore the saved workspace, so these tabs will not be saved. Close and lose unsaved SQL?', persistence.locale()))) {
+      if (stopDataTool && !window.confirm(say('A data tool is still running. Stop it and close RowQuill?'))) { event.preventDefault(); return; }
+      if (openTabs.current.some(item => consoles.holdsWork(item) || consoles.isToolRunning(item.id)) && !window.confirm(say('Some consoles have a running query or an open transaction. Close RowQuill and lose uncommitted work?'))) { event.preventDefault(); return; }
+      if (tableEdits.current.size && !window.confirm(say('Close RowQuill and discard unapplied table changes?'))) { event.preventDefault(); return; }
+      if (persistence.losesSql() && !window.confirm(say('RowQuill could not restore the saved workspace, so these tabs will not be saved. Close and lose unsaved SQL?'))) {
         event.preventDefault();
         return;
       }
@@ -224,11 +225,11 @@ export function App() {
   }
 
   function closeTab(closing: ConsoleTab) {
-    if (consoles.isToolRunning(closing.id) && !consoles.isExplaining(closing.id)) { setNotice('Wait for the console tool to finish.'); return; }
-    if (tableWrites.current.has(closing.id)) { setNotice('Wait for the table transaction to finish.'); return; }
+    if (consoles.isToolRunning(closing.id) && !consoles.isToolStoppable(closing.id)) { setNotice(t('Wait for the console tool to finish.')); return; }
+    if (tableWrites.current.has(closing.id)) { setNotice(t('Wait for the table transaction to finish.')); return; }
     if (consoles.holdsWork(closing) && !window.confirm(t('This console has a running query or an open transaction. Close it and lose uncommitted work?'))) return;
-    if (tableEdits.current.has(closing.id) && !window.confirm(`Close ${closing.title} and discard unapplied table changes?`)) return;
-    if (closing.text !== closing.savedText && !window.confirm(`Close ${closing.title} and discard unsaved changes?`)) return;
+    if (tableEdits.current.has(closing.id) && !window.confirm(t('Close {title} and discard unapplied table changes?').replace('{title}', () => closing.title))) return;
+    if (closing.text !== closing.savedText && !window.confirm(t('Close {title} and discard unsaved changes?').replace('{title}', () => closing.title))) return;
     markTableDirty(closing.id, false);
     if (settings.splitTabId === closing.id || settings.bookmarks.some(mark => mark.tabId === closing.id)) {
       updateSettings(current => ({ ...current, splitTabId: current.splitTabId === closing.id ? null : current.splitTabId, bookmarks: current.bookmarks.filter(mark => mark.tabId !== closing.id) }));
@@ -307,9 +308,9 @@ export function App() {
   function bookmark() {
     const point = tab.selection.focusUtf16;
     const line = tab.text.slice(0, point).split('\n').length;
-    const mark = { tabId: tab.id, label: `${tab.title} · Line ${line}`, selection: { ...tab.selection } };
+    const mark = { tabId: tab.id, label: `${tab.title} · ${t('Line')} ${line}`, selection: { ...tab.selection } };
     updateSettings(current => ({ ...current, bookmarks: [...current.bookmarks.filter(item => item.tabId !== mark.tabId || item.selection.focusUtf16 !== point), mark].slice(-200) }));
-    setNotice(`Bookmarked ${mark.label}`);
+    setNotice(t('Bookmarked {label}').replace('{label}', () => mark.label));
   }
 
   function jump(target: Bookmark) {
@@ -455,8 +456,8 @@ export function App() {
   }
 
   const busy = tab.result.status === 'running' || tab.result.status === 'cancelling' || !!tab.runningTool;
-  const stoppable = tab.result.status === 'running' || !!tab.explaining;
-  const runReason = tab.table ? 'Open a SQL console to run a statement.' : !ipc.desktopAvailable ? 'Available in the RowQuill desktop app.' : !profile ? strings.connectFirst
+  const stoppable = tab.result.status === 'running' || !!tab.openingTool || !!tab.explaining;
+  const runReason = tab.table ? t('Open a SQL console to run a statement.') : !ipc.desktopAvailable ? t('Available in the RowQuill desktop app.') : !profile ? strings.connectFirst
     : busy ? strings.runInProgress : !tab.text.trim() ? strings.statementFirst : '';
   const postgresOnly = t('This SQL tool is available for PostgreSQL connections.');
   const canInspect = ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim();
@@ -480,7 +481,7 @@ export function App() {
   actions.register({ id: 'schema-tools', group: 'tools', labelKey: 'schemaTools', isEnabled: () => profiles.length > 0, run: () => setSchemaTools({ mode: 'diagram' }) });
   actions.register({ id: 'compare-schemas', group: 'tools', labelKey: 'compareSchemas', isEnabled: () => profiles.length > 0, run: () => setSchemaTools({ mode: 'compare' }) });
   actions.register({ id: 'git-workspace', group: 'tools', labelKey: 'gitWorkspace', shortcut: 'Mod+Alt+G', isEnabled: () => ipc.desktopAvailable, run: () => setOperations('git') });
-  actions.register({ id: 'server-activity', group: 'tools', labelKey: 'serverActivity', shortcut: 'Mod+Alt+A', isEnabled: () => canInspectActivity, disabledReason: () => 'Choose PostgreSQL or MySQL to inspect server sessions.', run: () => setOperations('activity') });
+  actions.register({ id: 'server-activity', group: 'tools', labelKey: 'serverActivity', shortcut: 'Mod+Alt+A', isEnabled: () => canInspectActivity, disabledReason: () => t('Choose PostgreSQL or MySQL to inspect server sessions.'), run: () => setOperations('activity') });
   actions.register({ id: 'cross-source', group: 'tools', labelKey: 'crossSource', shortcut: 'Mod+Alt+J', isEnabled: () => ipc.desktopAvailable && profiles.length >= 2, disabledReason: () => t('Add two connections to join data across sources.'), run: () => setOperations('cross-source') });
   actions.register({ id: 'history', group: 'history', labelKey: 'history', shortcut: isMac() ? 'Mod+Shift+H' : 'Mod+Alt+H', isEnabled: () => ipc.desktopAvailable, run: () => setHistoryOpen(true) });
   actions.register({ id: 'format', group: 'sql', labelKey: 'format', shortcut: 'Mod+Alt+L', isEnabled: () => postgresTools && ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim(), disabledReason: () => !postgresTools ? postgresOnly : '', run: () => void formatDocument() });
@@ -501,8 +502,8 @@ export function App() {
   } });
   const keymapActions = actions.list().map(action => ({ ...action, shortcut: action.defaultShortcut }));
   const shortcut = (id: string) => shortcutLabel(actions.shortcutFor(id));
-  for (const item of settings.snippets) actions.register({ id: `snippet-${item.id}`, group: 'snippets', labelKey: 'snippets', label: `Snippet · ${item.title}`, keywords: item.sql, isEnabled: () => true, run: () => createConsole(tab.connectionId, item.title, item.sql) });
-  for (const item of paletteHistory) actions.register({ id: `history-${item.id}`, group: 'history', labelKey: 'history', label: `History · ${item.sql.trim().replace(/\s+/g, ' ').slice(0, 85)}`, keywords: `${item.connectionLabel} ${item.sql}`, isEnabled: () => true, run: () => openHistory(item) });
+  for (const item of settings.snippets) actions.register({ id: `snippet-${item.id}`, group: 'snippets', labelKey: 'snippets', label: `${t('Snippet')} · ${item.title}`, keywords: item.sql, isEnabled: () => true, run: () => createConsole(tab.connectionId, item.title, item.sql) });
+  for (const item of paletteHistory) actions.register({ id: `history-${item.id}`, group: 'history', labelKey: 'history', label: `${t('History')} · ${item.sql.trim().replace(/\s+/g, ' ').slice(0, 85)}`, keywords: `${item.connectionLabel} ${item.sql}`, isEnabled: () => true, run: () => openHistory(item) });
 
   function openHistory(item: HistoryItem) {
     const connectionId = profiles.some(profile => profile.id === item.connectionId) ? item.connectionId : '';
@@ -526,7 +527,7 @@ export function App() {
     const matcher = new RegExp(usages.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
     const matches: Bookmark[] = [];
     for (const match of item.text.matchAll(matcher)) {
-      matches.push({ tabId: item.id, label: `${item.title} · Line ${item.text.slice(0, match.index).split('\n').length}`, selection: { anchorUtf16: match.index, focusUtf16: match.index + match[0].length } });
+      matches.push({ tabId: item.id, label: `${item.title} · ${t('Line')} ${item.text.slice(0, match.index).split('\n').length}`, selection: { anchorUtf16: match.index, focusUtf16: match.index + match[0].length } });
       if (matches.length === 20) break;
     }
     return matches;
@@ -554,14 +555,14 @@ export function App() {
       </>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed} searchShortcut={shortcut('find-object')}
         {...explorerActions} onDebug={ipc.desktopAvailable ? onDebug : undefined} />}
-      tabs={<div className="tabbar"><div role="tablist" aria-label="SQL consoles" className="console-tabs" onKeyDown={event => {
+      tabs={<div className="tabbar"><div role="tablist" aria-label={t('SQL consoles')} className="console-tabs" onKeyDown={event => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
         const index = tabs.findIndex(item => item.id === tab.id);
         const next = tabs[(index + (event.key === 'ArrowLeft' ? -1 : 1) + tabs.length) % tabs.length];
         event.preventDefault(); setActiveId(next.id); document.getElementById(`tab-${next.id}`)?.focus();
       }}>{tabs.map(item => <div className={`tab-container${item.id === tab.id ? ' active' : ''}`} key={item.id}>
-        <button type="button" role="tab" tabIndex={item.id === tab.id ? 0 : -1} aria-selected={item.id === tab.id} id={`tab-${item.id}`} onClick={() => setActiveId(item.id)} title={item.path || item.title}>{item.table ? <Table2 size={15} /> : <FileCode2 size={15} />}<span>{item.title}</span>{(item.text !== item.savedText || dirtyTables.includes(item.id)) && <span className="dirty-dot" aria-label="Unsaved changes" />}{item.restored && <Clock3 className="restored-tab" size={12} aria-label="Restored tab" />}</button>
-        <button className="icon-button close-tab" aria-label={`Close ${item.title}`} title={`Close ${item.title}`} onClick={() => closeTab(item)}><X size={13} /></button>
+        <button type="button" role="tab" tabIndex={item.id === tab.id ? 0 : -1} aria-selected={item.id === tab.id} id={`tab-${item.id}`} onClick={() => setActiveId(item.id)} title={item.path || item.title}>{item.table ? <Table2 size={15} /> : <FileCode2 size={15} />}<span>{item.title}</span>{(item.text !== item.savedText || dirtyTables.includes(item.id)) && <span className="dirty-dot" aria-label={t('Unsaved changes')} />}{item.restored && <Clock3 className="restored-tab" size={12} aria-label={t('Restored tab')} />}</button>
+        <button className="icon-button close-tab" aria-label={`${t('Close')} ${item.title}`} title={`${t('Close')} ${item.title}`} onClick={() => closeTab(item)}><X size={13} /></button>
       </div>)}<TabInk activeId={tab.id} /></div><button className="icon-button add-tab" aria-label={strings.newConsole} title={`${strings.newConsole} (${shortcut('console')})`} onClick={() => createConsole()}><Plus size={16} /></button></div>}
       toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (${shortcut('run')})`} disabled={!!runReason} onClick={() => void consoles.run(tab)}><Play size={14} fill="currentColor" />{t('Run')} <kbd>{shortcut('run')}</kbd></button><button className="quiet-button stop-button" aria-label={strings.stop} title={`${strings.stop} (${shortcut('stop')})`} disabled={!stoppable} onClick={() => consoles.cancel(tab.id)}><Square size={14} aria-hidden="true" />{t('Cancel')}</button>
         <div className="run-divider" /><Database size={15} className="toolbar-db" /><select className="profile-select" aria-label={t('Console connection')} value={tab.connectionId} disabled={busy || !profiles.length || tab.preview} onChange={event => assignConnection(event.target.value)}><option value="">{t('Select connection')}</option>{profiles.map(item => <option key={item.id} value={item.id}>{item.label} / {item.database}</option>)}</select>{tab.preview && <span className="preview-label">{t('Read-only preview')}</span>}
@@ -575,7 +576,7 @@ export function App() {
           {postgresTools && <button disabled={!canInspect} onClick={() => openIde('rename')}>{strings.renameSql} <kbd>{shortcut('rename-sql')}</kbd></button>}
         </Menu><div className="run-spacer" />
         <button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.openFile} title={`${strings.openFile} (${shortcut('open')})`} onClick={() => void openFile()}><FolderOpen size={17} /></button><button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.saveFile} title={`${strings.saveFile} (${shortcut('save')})`} onClick={() => void saveFile()}><Save size={16} /></button></div>}
-        {notice && <div className="workspace-notice" role="alert"><CircleAlert size={15} />{notice}<button className="icon-button" aria-label="Dismiss notice" onClick={() => setNotice('')}><X size={14} /></button></div>}</>}
+        {notice && <div className="workspace-notice" role="alert"><CircleAlert size={15} />{notice}<button className="icon-button" aria-label={t('Dismiss notice')} onClick={() => setNotice('')}><X size={14} /></button></div>}</>}
       editor={<Suspense fallback={<div className="editor-loading" role="status" aria-label={t('Loading SQL editor…')}><i aria-hidden="true" /><i aria-hidden="true" /><i aria-hidden="true" /></div>}><SplitWorkspace primary={<SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} language={engine === 'mysql' ? 'mysql' : 'sql'} engine={engine} connectionId={profile?.id} readOnly={tab.preview} diagnostics={diagnostics}
         span={highlight?.tabId === tab.id ? highlight.span : undefined} issue={tab.issue} selection={tab.selection}
         onEdit={(id, text) => changeTab(id, item => ({ ...item, text, issue: undefined, restored: false }))}
@@ -631,8 +632,8 @@ export function App() {
       open={item => { createConsole(tab.connectionId, item.title, item.sql); setSnippetsOpen(false); }} jump={jump}
       removeBookmark={mark => updateSettings(current => ({ ...current, bookmarks: current.bookmarks.filter(item => item !== mark) }))} />}
     {usages !== undefined && <TableDialog title="Find usages in workspace" onClose={() => setUsages(undefined)}>
-      <div className="table-dialog-content productivity-list"><input aria-label="Find SQL text" placeholder="SQL text in open tabs" data-autofocus value={usages} onChange={event => setUsages(event.target.value)} />
-        {usageMatches.length ? usageMatches.map(item => <button key={`${item.tabId}:${item.selection.focusUtf16}`} className="quiet-button" onClick={() => jump(item)}>{item.label}</button>) : <p>No matches in open tabs.</p>}
+      <div className="table-dialog-content productivity-list"><input aria-label={t('Find SQL text')} placeholder={t('SQL text in open tabs')} data-autofocus value={usages} onChange={event => setUsages(event.target.value)} />
+        {usageMatches.length ? usageMatches.map(item => <button key={`${item.tabId}:${item.selection.focusUtf16}`} className="quiet-button" onClick={() => jump(item)}>{item.label}</button>) : <p>{t('No matches in open tabs.')}</p>}
       </div>
     </TableDialog>}
     {consoles.explainPrompt && <ExplainConfirmation sql={consoles.explainPrompt.sql} onCancel={() => consoles.finishExplainPrompt(false)} onConfirm={() => consoles.finishExplainPrompt(true)} />}

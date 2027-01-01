@@ -289,7 +289,7 @@ pub(crate) async fn export_table_csv(
     jobs: State<'_, ExportJobs>,
     profiles: State<'_, Arc<Profiles>>,
     object: ObjectRef,
-    neutralize: bool,
+    options: data_tools::CsvOptions,
 ) -> Result<Option<ExportReport>, AppError> {
     let profile = profiles.get(&object.connection_id)?;
     let job = jobs.begin(window.label())?;
@@ -321,7 +321,7 @@ pub(crate) async fn export_table_csv(
         credentials(&password, &ssh, true),
         &object,
         &path,
-        neutralize,
+        options,
         &job.cancel,
     )
     .await

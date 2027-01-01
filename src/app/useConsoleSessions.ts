@@ -6,6 +6,7 @@ import { errorMessage, type AppError, type ConnectionProfile, type ExplainMode, 
 import { holdsWork as statusHoldsWork, type ConsoleTab } from './workspaceModel';
 
 interface ActiveRun { id: string; started: boolean; cancelled: boolean; closed?: boolean }
+interface ToolRun { opening: boolean }
 interface ParameterPrompt { names: string[]; remember: boolean; initial: ReadonlyMap<string, QueryParameterValue> }
 const parameterKey = (id: string) => `rowquill.query-parameters.${id}`;
 
@@ -33,6 +34,8 @@ const riskLabels: Record<ProductionQueryRisk, string> = {
   unverified: 'SQL could not be checked for destructive statements',
 };
 
+const errorCode = (error: unknown) => error && typeof error === 'object' && 'code' in error ? String(error.code) : undefined;
+
 export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t }: {
   profiles: ConnectionProfile[];
   currentTab(id: string): ConsoleTab | undefined;
@@ -42,8 +45,8 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
 }) {
   const sessions = useRef(new Map<string, string>());
   const runs = useRef(new Map<string, ActiveRun>());
-  const sessionTools = useRef(new Set<string>());
-  // Tabs whose session is reading a plan. That is the only console tool that can be stopped.
+  const sessionTools = useRef(new Map<string, ToolRun>());
+  // Tabs whose session is reading a plan. Once its session is open, that is the only console tool that can be stopped.
   const explaining = useRef(new Set<string>());
   const [explainPrompt, setExplainPrompt] = useState<{ tab: ConsoleTab; sql: string }>();
   const [parameterPrompt, setParameterPrompt] = useState<ParameterPrompt>();
@@ -81,9 +84,10 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
 
   function hasSession(id: string) { return sessions.current.has(id); }
   function isQuerying(id: string) { return runs.current.has(id); }
-  // App's window-close handler keeps the first render's hook, so isToolRunning, isExplaining, holdsWork and stopAll may read only refs and arguments.
+  // App's window-close handler keeps the first render's hook, so isToolRunning, isToolStoppable, isExplaining, holdsWork and stopAll may read only refs and arguments.
   function isToolRunning(id: string) { return sessionTools.current.has(id); }
   function isExplaining(id: string) { return explaining.current.has(id); }
+  function isToolStoppable(id: string) { return isExplaining(id) || !!sessionTools.current.get(id)?.opening; }
   function isBusy(id: string) { return isQuerying(id) || isToolRunning(id); }
   function holdsWork(tab: ConsoleTab) { return statusHoldsWork(tab.status, hasSession(tab.id), isQuerying(tab.id) || isExplaining(tab.id)); }
 
@@ -107,6 +111,7 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
     if (run) run.closed = true;
     runs.current.delete(id);
     explaining.current.delete(id);
+    sessionTools.current.delete(id);
     if (pendingParameters.current?.tabId === id) finishParameters(null);
     acknowledgements.current.delete(id);
     forgetSession(id);
@@ -178,27 +183,44 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
     }
 
     function abandoned() { return runs.current.get(snapshot.id) !== context || context.cancelled; }
+    function withdraw() {
+      runs.current.delete(snapshot.id);
+      changeTab(snapshot.id, item => ({ ...item, result: snapshot.result }));
+    }
+    async function ensureSession(connectionId: string) {
+      const live = sessions.current.get(snapshot.id);
+      if (live) return live;
+      const session = await ipc.openSession(connectionId, snapshot.preview, snapshot.readOnly);
+      if (abandoned()) { await ipc.closeSession(session); return undefined; }
+      sessions.current.set(snapshot.id, session);
+      return session;
+    }
+    async function findStatement({ id: connectionId, engine }: ConnectionProfile): Promise<StatementSpan | undefined> {
+      const resolve = (session?: string) => ipc.resolveStatement(snapshot.text, snapshot.selection, engine ?? 'postgres', session);
+      const live = sessions.current.get(snapshot.id);
+      try { return await resolve(live); }
+      catch (error) {
+        if (live || engine !== 'mysql' || errorCode(error) !== 'ambiguous_statement' || abandoned()) throw error;
+      }
+      // sql_mode decides what a backslash means, so ask the session itself.
+      changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' } }));
+      const session = await ensureSession(connectionId);
+      return session ? await resolve(session) : undefined;
+    }
     try {
-      const span = mode === 'script' ? { startUtf16: 0, endUtf16: snapshot.text.length } : await ipc.resolveStatement(snapshot.text, snapshot.selection, engineOf(profile));
-      if (abandoned()) return;
+      const span = mode === 'script' ? { startUtf16: 0, endUtf16: snapshot.text.length } : await findStatement(profile);
+      if (abandoned() || !span) return;
       const sql = snapshot.text.slice(span.startUtf16, span.endUtf16);
       const parameters = await requestParameters(profile, snapshot.id, sql, () => !abandoned());
       if (abandoned()) return;
-      if (parameters === null) { runs.current.delete(snapshot.id); return; }
+      if (parameters === null) { withdraw(); return; }
       const risks = await queryRisks(profile, snapshot, sql, parameters);
       if (abandoned()) return;
-      if (risks.length && !confirmProduction(source, risks)) {
-        runs.current.delete(snapshot.id);
-        return;
-      }
+      if (risks.length && !confirmProduction(source, risks)) { withdraw(); return; }
       acknowledgements.current.delete(snapshot.id);
       changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, closedByCancel: false, resultId: context.id, resultSource: source, issue: undefined, plan: undefined, planSource: undefined }));
-      let session = sessions.current.get(snapshot.id);
-      if (!session) {
-        session = await ipc.openSession(profile.id, snapshot.preview, snapshot.readOnly);
-        if (abandoned()) { await ipc.closeSession(session); return; }
-        sessions.current.set(snapshot.id, session);
-      }
+      const session = await ensureSession(profile.id);
+      if (!session) return;
       context.started = true;
       await ipc.startQuery(session, context.id, snapshot.id, sql, event => handle(event, span), mode, risks.length > 0, parameters);
       if (context.closed) { await ipc.releaseResult(snapshot.id); return; }
@@ -226,31 +248,40 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
     return window.confirm(`${t('Run this SQL on production?')}\n\n${source}\n${risks.map(risk => t(riskLabels[risk])).join('\n')}`);
   }
 
-  async function consoleTool(requested: ConsoleTab, useSession: (sessionId: string) => Promise<void>, openIfMissing = true, prepare?: () => Promise<boolean>) {
+  function endTool(id: string) {
+    sessionTools.current.delete(id);
+    changeTab(id, item => ({ ...item, runningTool: false, openingTool: false }));
+  }
+
+  async function consoleTool(requested: ConsoleTab, useSession: (sessionId: string) => Promise<void>, openIfMissing = true, prepare?: (active: () => boolean) => Promise<boolean>) {
     if (!requested.connectionId || runs.current.has(requested.id) || sessionTools.current.has(requested.id)) return;
-    sessionTools.current.add(requested.id);
-    changeTab(requested.id, item => ({ ...item, runningTool: true }));
+    const tool: ToolRun = { opening: true };
+    const active = () => sessionTools.current.get(requested.id) === tool;
+    sessionTools.current.set(requested.id, tool);
+    changeTab(requested.id, item => ({ ...item, runningTool: true, openingTool: true }));
     notify('');
     try {
-      if (prepare && !await prepare()) return;
+      if (prepare && (!await prepare(active) || !active())) return;
       let sessionId = sessions.current.get(requested.id);
       if (!sessionId) {
         if (!openIfMissing) { notify(t('This transaction session is no longer available.')); return; }
         sessionId = await ipc.openSession(requested.connectionId, requested.preview, requested.readOnly);
+        if (!active()) { await ipc.closeSession(sessionId); return; }
         sessions.current.set(requested.id, sessionId);
         changeTab(requested.id, item => ({ ...item, closedByCancel: false }));
       }
+      tool.opening = false;
+      changeTab(requested.id, item => ({ ...item, openingTool: false }));
       await useSession(sessionId);
     } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && ['session_closed', 'explain_timeout', 'explain_cancelled', 'explain_connection'].includes(String(error.code))) {
+      // Stopping the tool or closing its tab leaves nobody to tell.
+      if (!active()) return;
+      if (['session_closed', 'explain_timeout', 'explain_cancelled', 'explain_connection'].includes(errorCode(error) ?? '')) {
         forgetSession(requested.id);
         changeTab(requested.id, item => ({ ...item, status: 'disconnected', closedByCancel: false }));
       }
       notify(errorMessage(error));
-    } finally {
-      sessionTools.current.delete(requested.id);
-      changeTab(requested.id, item => ({ ...item, runningTool: false }));
-    }
+    } finally { if (active()) endTool(requested.id); }
   }
 
   async function transaction(requested: ConsoleTab, action: TransactionAction) {
@@ -264,7 +295,7 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
       let outcome;
       try { outcome = await ipc.transactionAction(sessionId, action, confirmed); }
       catch (error) {
-        if (action !== 'commit' || !(error && typeof error === 'object' && 'code' in error && error.code === 'transaction_unknown')) throw error;
+        if (action !== 'commit' || errorCode(error) !== 'transaction_unknown') throw error;
         changeTab(requested.id, item => ({ ...item, status: 'unknown' }));
         if (!window.confirm(t('The transaction state could not be verified. Send COMMIT to PostgreSQL?'))) return;
         outcome = await ipc.transactionAction(sessionId, action, true);
@@ -298,11 +329,12 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
         explaining.current.delete(requested.id);
         changeTab(requested.id, item => ({ ...item, explaining: false }));
       }
-    }, true, async () => {
-      const values = await requestParameters(profile, requested.id, sql, () => sessionTools.current.has(requested.id));
+    }, true, async active => {
+      const values = await requestParameters(profile, requested.id, sql, active);
       if (values === null) return false;
       parameters = values;
       const risks = mode === 'analyze' ? await queryRisks(profile, requested, sql, parameters) : [];
+      if (!active()) return false;
       if (risks.length && !confirmProduction(`${profile.label} / ${profile.database}`, risks)) return false;
       dangerConfirmed = risks.length > 0;
       return true;
@@ -312,7 +344,7 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
   async function prepareExplain(requested: ConsoleTab, mode: ExplainMode) {
     try {
       const engine = engineOf(profiles.find(item => item.id === requested.connectionId));
-      const span = await ipc.resolveStatement(requested.text, requested.selection, engine);
+      const span = await ipc.resolveStatement(requested.text, requested.selection, engine, sessions.current.get(requested.id));
       const current = currentTab(requested.id);
       if (!current || current.connectionId !== requested.connectionId || current.text !== requested.text || current.readOnly !== requested.readOnly) return;
       const sql = requested.text.slice(span.startUtf16, span.endUtf16);
@@ -331,6 +363,11 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
   }
 
   function cancel(id: string) {
+    if (sessionTools.current.get(id)?.opening) {
+      endTool(id);
+      if (pendingParameters.current?.tabId === id) finishParameters(null);
+      return;
+    }
     const session = sessions.current.get(id);
     if (session && isExplaining(id)) {
       void ipc.cancelExplain(session).catch(error => notify(errorMessage(error)));
@@ -354,5 +391,5 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
     }
   }
 
-  return { acknowledge, hasSession, isQuerying, isToolRunning, isExplaining, isBusy, holdsWork, liveStatuses, run, cancel, stopAll, transaction, prepareExplain, explainPrompt, finishExplainPrompt, close, forgetSession, parameterPrompt, finishParameters, forgetParameters };
+  return { acknowledge, hasSession, isQuerying, isToolRunning, isToolStoppable, isBusy, holdsWork, liveStatuses, run, cancel, stopAll, transaction, prepareExplain, explainPrompt, finishExplainPrompt, close, forgetSession, parameterPrompt, finishParameters, forgetParameters };
 }

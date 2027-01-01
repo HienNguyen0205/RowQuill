@@ -81,3 +81,24 @@ test('keeps MySQL and SQLite consoles and capabilities separate in one workspace
   ] })]);
   await expect(grid.getByRole('gridcell', { name: 'Hà Nội' })).toBeVisible();
 });
+
+test('runs the first MySQL statement at the caret when only the session can place a backslash', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('rowquill.fixture.profiles', JSON.stringify([{
+    id: '0b553091-a991-4c12-9a0a-5101cd730f88', label: 'Local MySQL', host: 'localhost', user: 'root', database: 'sales', port: 3306,
+    engine: 'mysql', environment: 'local', tls: { mode: 'verifyFull' }, saveHistory: true,
+  }])));
+  await mountFixture(page);
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local MySQL / sales' });
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText("SELECT 'a\\'; b';");
+  await editor.press('ControlOrMeta+Enter');
+  const grid = page.getByRole('grid', { name: 'Query result grid' });
+  await expect(grid.getByRole('gridcell', { name: 'Sài Gòn' })).toBeVisible();
+  await editor.press('ControlOrMeta+Enter');
+  const fixture = () => page.evaluate(() => {
+    const { invocations, queryRequests } = (window as unknown as { __rowquillFixture: { invocations: string[]; queryRequests: { sql: string }[] } }).__rowquillFixture;
+    return { opened: invocations.filter(call => call === 'open_session').length, sql: queryRequests.map(request => request.sql) };
+  });
+  await expect.poll(fixture).toEqual({ opened: 1, sql: ["SELECT 'a\\'; b';", "SELECT 'a\\'; b';"] });
+});

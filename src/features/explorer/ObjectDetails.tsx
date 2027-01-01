@@ -21,7 +21,7 @@ export function ObjectDetails({ object, close, follow, onDebug, engine = 'postgr
   const copy = (text: string) => { void navigator.clipboard.writeText(text).catch(issue => setError(errorMessage(issue))); };
   return <TableDialog title="Object definition" description={qualifiedName(object, engine)} onClose={close}>
     <div className="table-dialog-content">
-      {error && <p className="notice-error" role="alert">{error}</p>}{loading && <p role="status">Loading schema definition…</p>}
+      {error && <p className="notice-error" role="alert">{error}</p>}{loading && <p role="status">{t('Loading schema definition…')}</p>}
       {details && <>{details.reconstructed && <p className="notice-warning">{t('Reconstructed from PostgreSQL catalog')}</p>}
         <pre className="plan-sql" tabIndex={0}>{details.ddl}</pre>
         {!!details.foreignKeys.length && <><h3>{t('Foreign keys')}</h3><ul className="schema-links">{details.foreignKeys.map(key => <li key={key.name}>

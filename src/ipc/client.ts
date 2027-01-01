@@ -1,6 +1,6 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
+import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, CsvOptions, ExportReport, ExportSpec, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
 import type { EditBatch, EditReport, ExplainMode, ExplainPlan, ProductionQueryRisk, QueryMode, QueryParameterValues, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
 import type { CompletionItem, CompletionRequest, Engine, GitLayer, GitPatch, GitSelection, GitSnapshot, ObjectDetails, ProductivitySettings, ServerActivity, SqlInspection, SqlRename } from './contracts';
 import type { DataDiff, ImportMapping, ImportPreview, ImportReport, SchemaDiff, SchemaSnapshot } from './contracts';
@@ -42,11 +42,11 @@ export const compareTableData = (source: ObjectRef, target: ObjectRef) => invoke
 export const previewTableImport = (object: ObjectRef) => invoke<ImportPreview | null>('preview_table_import', { object });
 export const discardTableImport = (token: string) => invoke<void>('discard_table_import', { token });
 export const applyTableImport = (token: string, mappings: ImportMapping[]) => invoke<ImportReport>('apply_table_import', { token, mappings });
-export const exportTableCsv = (object: ObjectRef, neutralize: boolean) => invoke<ExportReport | null>('export_table_csv', { object, neutralize });
+export const exportTableCsv = (object: ObjectRef, options: CsvOptions) => invoke<ExportReport | null>('export_table_csv', { object, options });
 export const cancelTableExport = () => invoke<void>('cancel_table_export');
 export const browseTable = ({ reference, ...request }: TableBrowseRequest) => invoke<TablePage>('browse_table', { request, reference });
 export const applyTableEdits = (request: EditBatch) => invoke<EditReport>('apply_table_edits', { request });
-export const resolveStatement = (text: string, selection: TextSelection, engine?: ConnectionProfile['engine']) => invoke<StatementSpan>('resolve_statement', { text, selection, engine });
+export const resolveStatement = (text: string, selection: TextSelection, engine?: ConnectionProfile['engine'], sessionId?: string) => invoke<StatementSpan>('resolve_statement', { text, selection, engine, sessionId });
 export const queryParameterNames = (sql: string, engine: Engine) => invoke<string[]>('query_parameter_names', { sql, engine });
 export const chooseSqliteFile = () => invoke<string | null>('choose_sqlite_file');
 export const openSqlFile = () => invoke<SqlFile | null>('open_sql_file');

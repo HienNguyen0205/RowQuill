@@ -1,7 +1,7 @@
 import { Search } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ActionRegistry, keyboardShortcut, paletteShortcut, shortcutLabel } from './actions';
-import { searchKey, useStrings } from './strings';
+import { searchKey, useMessage, useStrings } from './strings';
 import { CommandPalette } from './CommandPalette';
 import logo from './logo.svg';
 import { InkLine, type InkState } from './InkLine';
@@ -32,6 +32,7 @@ interface Props {
 
 export function WorkspaceShell(props: Props) {
   const strings = useStrings();
+  const t = useMessage();
   const explorer = useRef<HTMLElement>(null);
   const editor = useRef<HTMLElement>(null);
   const results = useRef<HTMLElement>(null);
@@ -118,17 +119,17 @@ export function WorkspaceShell(props: Props) {
     <div className={`work-area${props.explorerHidden ? ' explorer-hidden' : ''}`}>
       <section className="explorer-panel" ref={explorer} tabIndex={-1} aria-label={strings.connections} hidden={props.explorerHidden}
         onFocus={event => { if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')?.focus(); }}>{props.explorer}</section>
-      {!props.explorerHidden && <div className="splitter vertical" role="separator" aria-label="Connections width" aria-orientation="vertical" aria-valuemin={200} aria-valuemax={400} aria-valuenow={explorerWidth} tabIndex={0}
+      {!props.explorerHidden && <div className="splitter vertical" role="separator" aria-label={t('Connections width')} aria-orientation="vertical" aria-valuemin={200} aria-valuemax={400} aria-valuenow={explorerWidth} tabIndex={0}
         onKeyDown={event => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); resize({ explorerWidth: Math.min(400, Math.max(200, explorerWidth + (event.key === 'ArrowLeft' ? -12 : 12))) }); } }}
         onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resize({ explorerWidth: Math.min(400, Math.max(200, event.clientX)) }); }} />}
       <main className="console-area">
         {props.tabs}
         {props.toolbar}
-        <section ref={data} aria-label="Table workspace" className="table-workspace" hidden={!props.dataActive}>{props.dataTabs}</section>
+        <section ref={data} aria-label={t('Table workspace')} className="table-workspace" hidden={!props.dataActive}>{props.dataTabs}</section>
         <div className="sql-workspace" hidden={props.dataActive}>
         <section className="editor-panel" ref={editor} tabIndex={-1} aria-label={strings.editor} data-active-tab={props.activeTabId}
           onFocus={event => { if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLTextAreaElement>('.monaco-editor textarea')?.focus(); }}>{props.editor}</section>
-        <div className="splitter horizontal" role="separator" aria-label="Results height" aria-orientation="horizontal" aria-valuemin={155} aria-valuemax={480} aria-valuenow={resultsHeight} tabIndex={0}
+        <div className="splitter horizontal" role="separator" aria-label={t('Results height')} aria-orientation="horizontal" aria-valuemin={155} aria-valuemax={480} aria-valuenow={resultsHeight} tabIndex={0}
           onKeyDown={event => { if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); resize({ resultsHeight: Math.min(480, Math.max(155, resultsHeight + (event.key === 'ArrowUp' ? 12 : -12))) }); } }}
           onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resize({ resultsHeight: Math.min(480, Math.max(155, window.innerHeight - event.clientY - 28)) }); }}><InkLine state={props.ink ?? 'idle'} /></div>
         <section className="results-panel" ref={results} tabIndex={-1} aria-label={strings.results}

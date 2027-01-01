@@ -166,7 +166,8 @@ export interface NewPlan { connectionId: string; connectionLabel: string; engine
 export interface PlanSummary { id: number; connectionLabel: string; sql: string; createdAt: number }
 export interface SavedPlan extends PlanSummary { plan: Omit<ExplainPlan, 'sessionStatus'> }
 export type Row = (string | null)[];
-export interface ExportSpec { runId: RunId; resultIndex: number; rowIds: number[]; columnIds: number[]; neutralizeFormulas: boolean; nullMarker: string }
+export interface ExportSpec { runId: RunId; resultIndex: number; rowIds: number[]; columnIds: number[]; neutralizeFormulas: boolean; nullMarker: string; utf8Bom: boolean }
+export interface CsvOptions { neutralize: boolean; utf8Bom: boolean }
 export interface ExportReport { rows: number }
 /** Row and column of a value that the row shows as hex. */
 export type BinaryCell = [row: number, column: number];
@@ -183,5 +184,5 @@ export function errorMessage(error: unknown): string {
   const locale = typeof document === 'undefined' ? 'en-US' : document.documentElement.lang;
   if (typeof error === 'string') return localizeMessage(error, locale);
   if (error && typeof error === 'object' && 'message' in error) return localizeMessage(String(error.message), locale, 'code' in error ? String(error.code) : undefined);
-  return 'Something went wrong.';
+  return localizeMessage('Something went wrong.', locale);
 }

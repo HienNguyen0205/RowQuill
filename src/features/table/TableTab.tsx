@@ -153,7 +153,7 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
   }
 
   function refresh() {
-    if (changes.length && !window.confirm('Discard pending table edits and reload data?')) return;
+    if (changes.length && !window.confirm(t('Discard pending table edits and reload data?'))) return;
     if (changes.length) discard();
     setRevision(value => value + 1);
   }

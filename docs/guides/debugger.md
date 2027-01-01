@@ -28,7 +28,7 @@ Choose a `SECURITY INVOKER` routine with concrete argument types. Set-returning 
 2. Check the generated `SELECT` or `CALL` and enter the arguments for the declared PostgreSQL types.
 3. Use arrow keys, `Home` or `End` to move through the source. Press `F9` on an executable line to toggle a breakpoint.
 4. Press `F5` to start. The session pauses at the first statement. Inspect the current frame's variables while paused. Press `F10` to step over or `F5` to continue to the next breakpoint.
-5. Press `Shift+F5` to stop and `Esc` to close the debugger. A session waiting at a breakpoint stops after five minutes of inactivity.
+5. Press `Shift+F5` to stop and `Esc` to close the debugger. A session waiting at a breakpoint stops after five minutes of inactivity. The whole call, pauses included, can run for up to one hour.
 
 ## Check cleanup
 

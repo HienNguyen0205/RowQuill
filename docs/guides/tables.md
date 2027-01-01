@@ -34,6 +34,11 @@ Choose the command by how much data you need.
 
 For **SQL INSERT**, select the destination dialect and enter the target table. Review the generated SQL before running it elsewhere. JSON and SQL exports use text for non-NULL scalar values. When exporting MySQL or SQLite results as INSERT, binary data is written as bytes. Binary values over 64 KiB are refused.
 
+CSV exports have two options for spreadsheets.
+
+- **Neutralize spreadsheet formulas** is on by default. It puts an apostrophe before text that a spreadsheet could run as a formula, such as `=SUM(A1)`. Plain numbers, including negative ones, stay as they are. Turn it off if you will import the file again, because the import keeps the apostrophe.
+- **Add a UTF-8 byte order mark for Excel** is off by default. Turn it on if Excel shows accented characters incorrectly. RowQuill skips the mark when it imports the file.
+
 Check the loaded count and **Truncated** indicator before sharing query results. A pinned result supports copying. File export needs a live result.
 
 ## Import rows
