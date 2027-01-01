@@ -2,6 +2,8 @@
 
 [Documentation](../README.md) · [Testing](testing.md) · [Release checks](releasing.md)
 
+**Proposed roadmap · 1.1–2.0** — [Feature specification](../superpowers/specs/2027-01-01-rowquill-1.1-to-2.0-design.md) · [Implementation plan](../superpowers/plans/2027-01-01-rowquill-1.1-to-2.0.md) (Vietnamese). These documents describe planned work.
+
 ## Prerequisites
 
 Use Node.js 24 with npm, stable Rust and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. Install the platform toolchain before building dependencies.
