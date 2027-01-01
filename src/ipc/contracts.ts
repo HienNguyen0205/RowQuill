@@ -94,6 +94,16 @@ export interface ImportReport { inserted: number }
 export interface SchemaChange { object: string; item: string; kind: 'added' | 'removed' | 'changed'; before: string | null; after: string | null; sql: string | null }
 export interface SchemaDiff { changes: SchemaChange[] }
 export interface ObjectDetails { object: ObjectRef; ddl: string; reconstructed: boolean; foreignKeys: { name: string; target: ObjectRef }[] }
+export type TemplateKind = 'select' | 'insert' | 'update' | 'delete' | 'create';
+export interface SqlTemplate {
+  sql: string;
+  columns: { name: string; dataType: string; writable: boolean }[];
+  keys: { column: string; parameter: string }[];
+  reconstructed: boolean;
+}
+export interface GridPins { object: ObjectRef; columns: string[] }
+export interface GridPreferences { favorites: ObjectRef[]; pins: GridPins[] }
+export type FavoriteAction = 'toggle' | 'earlier' | 'later';
 export interface CompletionRequest { text: string; cursorUtf16: number; connectionId: string; catalogGeneration: number }
 export interface CompletionItem { label: string; kind: 'table' | 'column'; startUtf16: number; endUtf16: number; insertText: string }
 export interface SqlEdit extends StatementSpan { original: string; replacement: string; declaration: boolean }

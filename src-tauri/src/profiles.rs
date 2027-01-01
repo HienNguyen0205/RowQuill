@@ -275,6 +275,26 @@ impl ConnectionProfile {
 }
 
 impl Profiles {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn with_current_profile<T>(
+        &self,
+        expected: &ConnectionProfile,
+        id: &str,
+        database: &str,
+        run: impl FnOnce(Engine) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let storage = self.connection.lock().map_err(|_| local_error())?;
+        let record = read_record(&storage, id)?.ok_or_else(profile_missing)?;
+        if record.profile != *expected || record.profile.database != database {
+            return Err(AppError::new(
+                "favorite_stale",
+                "The connection changed. Open the object again.",
+                true,
+            ));
+        }
+        run(record.profile.engine)
+    }
+
     pub fn open(path: &Path, system_secrets: Arc<dyn CredentialStore>) -> Result<Self, AppError> {
         Ok(Self {
             connection: Mutex::new(storage::open(path)?),
@@ -547,6 +567,17 @@ impl Profiles {
         transaction.execute("INSERT INTO profiles (id, label, profile_json) VALUES (?1, ?2, ?3)
             ON CONFLICT(id) DO UPDATE SET label = excluded.label, profile_json = excluded.profile_json",
             params![profile.id, profile.label, contents]).map_err(storage::sqlite_error)?;
+        if previous.as_ref().is_some_and(|saved| {
+            saved.engine != profile.engine
+                || saved.database != profile.database
+                || saved.sqlite_path != profile.sqlite_path
+                || saved.host != profile.host
+                || saved.port != profile.port
+                || saved.user != profile.user
+                || !same_ssh_credential_scope(saved.ssh.as_ref(), profile.ssh.as_ref())
+        }) {
+            crate::favorites::clear(&transaction, &profile.id)?;
+        }
         let ssh_id = format!("ssh/{}", profile.id);
         let enterprise_id = entra_key(&profile.id);
         let changed_target = previous
@@ -595,6 +626,7 @@ impl Profiles {
         if removed == 0 {
             return Err(profile_missing());
         }
+        crate::favorites::clear(&transaction, id)?;
         let mut access = self.entra_access.lock().map_err(|_| local_error())?;
         self.commit_credentials(
             transaction,

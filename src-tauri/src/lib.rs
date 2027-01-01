@@ -6,6 +6,7 @@ pub mod driver;
 mod entra;
 pub mod error;
 pub mod export;
+mod favorites;
 pub mod git_workspace;
 pub mod monitor;
 pub mod postgres;
@@ -15,6 +16,8 @@ pub mod schema_tools;
 pub mod secrets;
 pub mod session;
 pub mod sql_assist;
+#[cfg(any(feature = "desktop", test))]
+mod sql_generate;
 pub mod sql_ide;
 #[cfg(any(feature = "desktop", test))]
 mod sql_parameters;
@@ -169,6 +172,7 @@ pub fn run() {
             ipc::get_object_details,
             ipc::preview_object,
             ipc_tools::load_schema,
+            ipc_tools::generate_table_sql,
             ipc_tools::compare_schemas,
             ipc_tools::compare_table_data,
             ipc_tools::preview_table_import,
@@ -184,6 +188,9 @@ pub fn run() {
             ipc::save_workspace,
             ipc::restore_workspace,
             ipc::productivity_settings,
+            ipc::grid_preferences,
+            ipc::change_favorite,
+            ipc::save_grid_pins,
             ipc::save_productivity_settings,
             ipc::save_plan,
             ipc::list_plans,

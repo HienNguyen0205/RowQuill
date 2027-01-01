@@ -54,6 +54,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let saveUnavailable = false;
     type FinishOptions = { error?: AppError; sessionClosed?: boolean; sessionStatus?: SessionStatus };
     let finishQuery: ((status: string, options?: FinishOptions) => void) | undefined;
+    let holdNextResult = false;
+    let releaseResult: (() => void) | undefined;
     let sessionAlive = true;
     let releaseProfiles: (() => void) | undefined;
     let releaseSession: ((error?: AppError) => void) | undefined;
@@ -83,6 +85,10 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
       return id === undefined ? undefined : callbacks.get(id)?.({ event: 'tauri://close-requested', id, payload: null });
     } };
     host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+    Object.assign(host.__rowquillFixture as object, {
+      holdNextResult: () => { holdNextResult = true; },
+      releaseResult: () => { holdNextResult = false; releaseResult?.(); releaseResult = undefined; },
+    });
     host.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
       transformCallback(callback: (payload: unknown) => void) { const id = ++callbackId; callbacks.set(id, callback); return id; },
@@ -193,6 +199,42 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             await settingsReady;
             return JSON.parse(localStorage.getItem('rowquill.fixture.productivity') ?? '{"snippets":[],"bookmarks":[],"keymap":{}}');
           case 'save_productivity_settings': localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(args.settings)); return null;
+          case 'grid_preferences': return JSON.parse(localStorage.getItem('rowquill.fixture.grid') ?? '{"favorites":[],"pins":[]}');
+          case 'change_favorite': case 'save_grid_pins': {
+            const saved = JSON.parse(localStorage.getItem('rowquill.fixture.grid') ?? '{"favorites":[],"pins":[]}') as {
+              favorites: (typeof table)[]; pins: { object: typeof table; columns: string[] }[];
+            };
+            const identity = (object: typeof table) => JSON.stringify([object.connectionId, object.database, object.schema, object.kind, object.name]);
+            if (command === 'save_grid_pins') {
+              const pin = args.pins as typeof saved.pins[number];
+              saved.pins = saved.pins.filter(item => identity(item.object) !== identity(pin.object));
+              saved.pins.push(pin);
+            } else {
+              const object = args.object as typeof table;
+              const index = saved.favorites.findIndex(item => identity(item) === identity(object));
+              if (args.action === 'toggle') {
+                if (index === -1) saved.favorites.push(object);
+                else saved.favorites.splice(index, 1);
+              } else {
+                const neighbor = index + (args.action === 'earlier' ? -1 : 1);
+                if (index >= 0 && neighbor >= 0 && neighbor < saved.favorites.length) {
+                  [saved.favorites[index], saved.favorites[neighbor]] = [saved.favorites[neighbor], saved.favorites[index]];
+                }
+              }
+            }
+            localStorage.setItem('rowquill.fixture.grid', JSON.stringify(saved));
+            return saved;
+          }
+          case 'generate_table_sql': {
+            const object = args.object as typeof table;
+            const columns = ['n', 'customer', 'customer_id'].map(name => ({ name, dataType: name === 'customer' ? 'text' : 'bigint', writable: true }));
+            const fields = (args.columns as string[] | undefined) ?? columns.map(column => column.name);
+            const source = '"' + object.schema + '"."' + object.name + '"';
+            const select = fields.map(name => '"' + name + '"').join(', ');
+            const sql = args.kind === 'delete' ? 'DELETE FROM ' + source + ' WHERE "n" = :rq_key_num_1;'
+              : 'SELECT ' + select + ' FROM ' + source + ';';
+            return { sql, columns, keys: [{ column: 'n', parameter: 'rq_key_num_1' }], reconstructed: false };
+          }
           case 'save_workspace':
             if (saveUnavailable) throw new Error('The workspace could not be saved.');
             localStorage.setItem('rowquill.fixture.workspace', JSON.stringify(args.snapshot)); return;
@@ -376,7 +418,10 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
                     }
                     offset = 0;
                   }
-                  window.setTimeout(emit, 30);
+                  if (holdNextResult) {
+                    holdNextResult = false;
+                    releaseResult = () => window.setTimeout(emit, 30);
+                  } else window.setTimeout(emit, 30);
                 });
                 deliver({ type: 'rows', runId, resultIndex, rows, batchSeq: batchSeq++, emittedAtMs });
               };

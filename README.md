@@ -45,7 +45,7 @@
 
 ## Get started
 
-[Install RowQuill](docs/getting-started.md) on Windows 11 x64, macOS 15 or Ubuntu 24.04. If you're upgrading, the first launch migrates your workspace to schema 4. Earlier builds cannot reopen the upgraded file.
+[Install RowQuill](docs/getting-started.md) on Windows 11 x64, macOS 15 or Ubuntu 24.04. Before an upgrade, [back up the workspace](docs/getting-started.md#before-you-upgrade) so you can return to an older build if needed.
 
 1. Choose **New connection**. Enter a server address or select an existing SQLite file.
 2. Choose **Test connection**, save the profile and open a console.

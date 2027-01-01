@@ -202,6 +202,8 @@ pub(crate) async fn metadata(
                         | "timestamp"
                         | "timestamptz"
                         | "uuid"
+                        | "json"
+                        | "jsonb"
                 ))
             .then_some(name);
             Column {
@@ -399,14 +401,27 @@ pub async fn browse(
             params.push(&filter.value);
             typed.as_str()
         });
-        predicates.push(filter_term(&format!("r.{}", ident(&column.name)), typed));
+        let field = format!("r.{}", ident(&column.name));
+        if column.input_type.as_deref() == Some("json") {
+            let typed = typed.map(|typed| format!("({typed})::pg_catalog.text"));
+            predicates.push(filter_term(
+                &format!("{field}::pg_catalog.text"),
+                typed.as_deref(),
+            ));
+        } else {
+            predicates.push(filter_term(&field, typed));
+        }
     }
     let mut visited = HashSet::new();
     let mut order = Vec::new();
     for sort in &request.sort {
         let column = meta.column(&sort.column)?;
         if visited.insert(column.name.as_str()) {
-            let expression = if column.input_type.is_some() {
+            let expression = if column
+                .input_type
+                .as_deref()
+                .is_some_and(|kind| kind != "json")
+            {
                 format!("r.{}", ident(&column.name))
             } else {
                 format!("r.{}::pg_catalog.text COLLATE \"C\"", ident(&column.name))

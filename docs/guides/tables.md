@@ -8,6 +8,31 @@ Expand a connection and schema in **Database explorer**. Select a table and pres
 
 In a table grid, select a foreign key such as `orders.customer_id` and press `F4` or click its arrow. The referenced table opens in a new tab with a filter for every column of the key. **Clear filter** shows the full table. Return to the original tab to continue browsing.
 
+## Inspect a record or JSON value
+
+Use **Record** to see one row as a vertical form. Find fields by name, move to the previous or next visible row, and inspect original and pending values. **Grid** returns to the same row. Query result records are read-only.
+
+Press `Enter` on a grid cell for the inspector. **View JSON tree** expands objects and arrays, finds keys or values and copies JSON Pointer paths. Valid JSON can be copied in formatted form without rounding numbers. Duplicate keys and documents over 1 MiB or 64 levels stay available as raw text. In an editable table cell, **Edit JSON** validates the text before staging it. An SQL NULL is separate from the JSON value `null`.
+
+## Edit a range
+
+Select an anchor cell and paste tab-separated values from Excel. Check the **Review pasted cells** dialog before staging. The range starts at the active cell and uses the current page and visible column order. An empty field is an empty string. Choose **Edit range → Stage NULL** for a database NULL.
+
+- Select a range and use **Fill down** or **Fill right** to repeat its first row or column. The keyboard shortcuts are `Ctrl+D` and `Ctrl+R` on Windows and Ubuntu, and `Cmd+D` and `Cmd+R` on macOS. Drag the handle at the selection corner to repeat the selected pattern.
+- Choose **Paste new rows** from **Edit range** to add rows. The preview maps data from the first visible column. Columns outside the pasted range use database defaults when available.
+- Use **Undo range edit** or `Ctrl+Z` (`Cmd+Z` on macOS) in the grid before staging another edit or applying the current batch.
+- Open **Visible columns** to pin up to three columns on the left. The positions are saved per table and connection.
+
+A range can contain up to 10,000 cells and 2 MiB. The pending batch can contain up to 200 row operations. If a range would exceed the page or includes a read-only or binary cell, the existing draft stays intact. Range changes use the same [review and apply](#review-edits) flow as individual edits.
+
+## See selection statistics and draft SQL
+
+Select cells to see the count, NULL count and number of numeric values alongside SUM, AVG, MIN and MAX. The summary covers visible selected cells and uses exact decimal arithmetic, with AVG rounded to six decimal places. **Copy statistics** copies the summary.
+
+Open **Generate SQL** from the table grid or the explorer menu. Choose SELECT, INSERT, UPDATE, DELETE or CREATE TABLE, then review the SQL before copying it or opening a draft. UPDATE and DELETE require a primary key and include every key column in the predicate. From a table grid you can use the selected row to prefill key parameters in the console. Review the parameter values when you run the draft.
+
+Add tables, views or routines to **Favorites** using the explorer menu. Find them under the expanded connection or through **Search commands**. Use the menu on a favorite to reorder or remove it. Saved SQL bookmarks also appear in command search.
+
 ## Review edits
 
 1. Open the table itself. Press `F2` on an editable cell, stage a new row or press `Delete` to stage a row removal.

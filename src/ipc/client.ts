@@ -8,6 +8,7 @@ import type { JoinPreview, JoinRequest, JoinResult } from './contracts';
 import type { EntraPrompt, EntraResult } from './contracts';
 import type { DebuggerAction, DebuggerEvent, DebuggerRoutine } from './contracts';
 import type { NewPlan, PlanSummary, SavedPlan } from './contracts';
+import type { FavoriteAction, GridPins, GridPreferences, SqlTemplate, TemplateKind } from './contracts';
 
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
@@ -35,6 +36,11 @@ export const renameSqlSymbol = (text: string, cursorUtf16: number, newName: stri
   invoke<SqlRename>('rename_sql_symbol', { text, cursorUtf16, newName });
 export const formatSql = (sql: string) => invoke<string>('format_sql', { sql });
 export const getObjectDetails = (object: ObjectRef) => invoke<ObjectDetails>('get_object_details', { object });
+export const generateTableSql = (object: ObjectRef, kind: TemplateKind, columns?: string[]) =>
+  invoke<SqlTemplate>('generate_table_sql', { object, kind, columns });
+export const gridPreferences = () => invoke<GridPreferences>('grid_preferences');
+export const changeFavorite = (object: ObjectRef, action: FavoriteAction, expected: ConnectionProfile) => invoke<GridPreferences>('change_favorite', { object, action, expected });
+export const saveGridPins = (pins: GridPins, expected: ConnectionProfile) => invoke<GridPreferences>('save_grid_pins', { pins, expected });
 export const previewObject = (object: ObjectRef) => invoke<string>('preview_object', { object });
 export const loadSchema = (scope: ObjectRef) => invoke<SchemaSnapshot>('load_schema', { scope });
 export const compareSchemas = (source: ObjectRef, target: ObjectRef) => invoke<SchemaDiff>('compare_schemas', { request: { source, target } });

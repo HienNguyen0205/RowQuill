@@ -12,8 +12,10 @@ import { QueryParametersDialog } from '../features/editor/QueryParametersDialog'
 import { applySqlEdits } from '../features/editor/sqlEdits';
 import { ExplainConfirmation } from '../features/explain/ExplainPanel';
 import { Explorer } from '../features/explorer/Explorer';
+import { GenerateSql, type GenerateRequest } from '../features/explorer/GenerateSql';
 import { ObjectDetails } from '../features/explorer/ObjectDetails';
-import { qualifiedName } from '../features/explorer/objectSearch';
+import { objectKey, qualifiedName } from '../features/explorer/objectSearch';
+import { useGridPreferences } from '../features/explorer/useGridPreferences';
 import { HistoryPanel } from '../features/history/HistoryPanel';
 import { CrossSource } from '../features/operations/CrossSource';
 import { GitWorkspace } from '../features/operations/GitWorkspace';
@@ -27,6 +29,7 @@ import { emptyResult } from '../features/results/results';
 import * as ipc from '../ipc/client';
 import { errorMessage, type Bookmark, type ConnectionProfile, type CredentialStorage, type Engine, type GitSelection, type HistoryItem, type ObjectRef, type SqlDiagnostic, type SqlEdit, type SqlFile, type StatementSpan, type TextSelection, type WorkspaceSnapshot } from '../ipc/contracts';
 import { ActionRegistry, isMac, shortcutLabel } from './actions';
+import type { FavoriteAction, QueryParameterValues } from '../ipc/contracts';
 import { HelpPanel } from './HelpPanel';
 import { KeymapSettings } from './KeymapSettings';
 import { SplitWorkspace } from './SplitWorkspace';
@@ -64,6 +67,11 @@ export function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [catalogEpoch, setCatalogEpoch] = useState(0);
   const [notice, setNotice] = useState('');
+  const { preferences, change: changeGridPreferences } = useGridPreferences(catalogEpoch, setNotice);
+  const [missingFavorites, setMissingFavorites] = useState<ReadonlySet<string>>(() => new Set());
+  const [generate, setGenerate] = useState<GenerateRequest>();
+  const latestProfiles = useRef(profiles);
+  latestProfiles.current = profiles;
   const [dirtyTables, setDirtyTables] = useState<string[]>([]);
   const [tableRevisions, setTableRevisions] = useState<Record<string, number>>({});
   const [details, setDetails] = useState<ObjectRef>();
@@ -109,6 +117,12 @@ export function App() {
     onBrowse: openTable,
     onDetails: setDetails,
     onDraft: openObjectDraft,
+    onGenerate: (object: ObjectRef) => setGenerate({ object }),
+    onFavorite: (object: ObjectRef, action: FavoriteAction) => {
+      const expected = profiles.find(item => item.id === object.connectionId);
+      if (expected) changeGridPreferences(() => ipc.changeFavorite(object, action, expected));
+    },
+    onOpenFavorite: (object: ObjectRef) => void openFavorite(object),
     onDebug: openDebugger,
     onSchemaTools: (mode: SchemaMode, initial: ObjectRef) => setSchemaTools({ mode, initial }),
     onDataTools: (mode: DataMode, object: ObjectRef) => setDataTools({ mode, object }),
@@ -191,10 +205,36 @@ export function App() {
     setTabs(list => list.map(current => current.id === id ? update(current) : current));
   }
 
-  function createConsole(connectionId = tab.connectionId, name?: string, text?: string, path?: string) {
-    const next = { ...newTab(name ?? `Console ${++tabCounter.current}`, connectionId, text), path };
+  function createConsole(connectionId = tab.connectionId, name?: string, text?: string, path?: string, bindings?: QueryParameterValues) {
+    const next = { ...newTab(name ?? `Console ${++tabCounter.current}`, connectionId, text), path,
+      generatedBindings: text && bindings ? { connectionId, sql: text, values: bindings } : undefined };
     setTabs(current => [...current, next]);
     setActiveId(next.id);
+  }
+
+  async function openFavorite(object: ObjectRef) {
+    const source = latestProfiles.current.find(item => item.id === object.connectionId);
+    if (!source || source.database !== object.database || !object.schema) return;
+    const key = objectKey(object);
+    try {
+      const currentPreferences = await ipc.gridPreferences();
+      if (!currentPreferences.favorites.some(item => objectKey(item) === key)) {
+        changeGridPreferences(ipc.gridPreferences);
+        return;
+      }
+      const { objects } = await ipc.listChildren({ kind: 'schema', schema: object.schema, name: object.schema,
+        database: object.database, connectionId: object.connectionId }, true);
+      if (latestProfiles.current.find(item => item.id === source.id) !== source) return;
+      const current = objects.find(item => objectKey(item) === key);
+      setMissingFavorites(existing => {
+        const next = new Set(existing);
+        if (current) next.delete(key); else next.add(key);
+        return next;
+      });
+      if (!current) { setNotice(t('Object not found')); return; }
+      if (current.kind === 'function') setDetails(current);
+      else openTable(current);
+    } catch (error) { setNotice(errorMessage(error)); }
   }
 
   function openDebugger(object: ObjectRef) {
@@ -244,7 +284,7 @@ export function App() {
     if (connectionId === tab.connectionId || tab.preview || tab.table || consoles.isBusy(tab.id)) return;
     if (consoles.holdsWork(tab) && !window.confirm(t('Changing the connection closes this session. Lose uncommitted work?'))) return;
     consoles.close(tab.id);
-    changeTab(tab.id, item => ({ ...item, connectionId, result: emptyResult, resultId: undefined, resultSource: undefined, issue: undefined, plan: undefined, planSource: undefined }));
+    changeTab(tab.id, item => ({ ...item, connectionId, generatedBindings: undefined, result: emptyResult, resultId: undefined, resultSource: undefined, issue: undefined, plan: undefined, planSource: undefined }));
   }
 
   function toggleConsoleReadOnly() {
@@ -265,7 +305,7 @@ export function App() {
   }
 
   function openTable(object: ObjectRef, referenceFilters?: ConsoleTab['referenceFilters']) {
-    const previous = !referenceFilters && tabs.find(item => !item.referenceFilters && item.table?.connectionId === object.connectionId && item.table.schema === object.schema && item.table.name === object.name);
+    const previous = !referenceFilters && tabs.find(item => !item.referenceFilters && item.table && objectKey(item.table) === objectKey(object));
     if (previous) { setActiveId(previous.id); return; }
     const next = { ...newTab(object.name, object.connectionId), table: object, referenceFilters };
     setTabs(items => [...items, next]);
@@ -392,6 +432,7 @@ export function App() {
     if (previous) setCatalogEpoch(epoch => epoch + 1);
     if (reconnect) {
       tabs.filter(item => item.connectionId === saved.id).forEach(item => consoles.forgetSession(item.id));
+      setTabs(current => current.map(item => item.connectionId === saved.id ? { ...item, generatedBindings: undefined } : item));
       setTableRevisions(current => ({ ...current, [saved.id]: (current[saved.id] ?? 0) + 1 }));
     }
     setProfiles(current => [...current.filter(item => item.id !== saved.id), saved].sort((a, b) => a.label.localeCompare(b.label)));
@@ -505,6 +546,18 @@ export function App() {
   for (const item of settings.snippets) actions.register({ id: `snippet-${item.id}`, group: 'snippets', labelKey: 'snippets', label: `${t('Snippet')} · ${item.title}`, keywords: item.sql, isEnabled: () => true, run: () => createConsole(tab.connectionId, item.title, item.sql) });
   for (const item of paletteHistory) actions.register({ id: `history-${item.id}`, group: 'history', labelKey: 'history', label: `${t('History')} · ${item.sql.trim().replace(/\s+/g, ' ').slice(0, 85)}`, keywords: `${item.connectionLabel} ${item.sql}`, isEnabled: () => true, run: () => openHistory(item) });
 
+  preferences.favorites.forEach((object, index) => {
+    const source = profiles.find(item => item.id === object.connectionId && item.database === object.database);
+    if (!source) return;
+    const name = qualifiedName(object, engineOf(source));
+    actions.register({ id: 'favorite-' + index, group: 'workspace', labelKey: 'findObject', label: t('Favorite') + ' · ' + name,
+      keywords: source.label + ' ' + object.name, isEnabled: () => true, run: () => void openFavorite(object) });
+  });
+  settings.bookmarks.forEach((mark, index) => {
+    actions.register({ id: 'saved-bookmark-' + index, group: 'snippets', labelKey: 'bookmark', label: t('SQL bookmark') + ' · ' + mark.label,
+      isEnabled: () => tabs.some(item => item.id === mark.tabId), run: () => jump(mark) });
+  });
+
   function openHistory(item: HistoryItem) {
     const connectionId = profiles.some(profile => profile.id === item.connectionId) ? item.connectionId : '';
     const draft = { ...newTab(`Console ${++tabCounter.current}`, connectionId, item.sql), savedText: '' };
@@ -554,7 +607,7 @@ export function App() {
         </Menu>
       </>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed} searchShortcut={shortcut('find-object')}
-        {...explorerActions} onDebug={ipc.desktopAvailable ? onDebug : undefined} />}
+        {...explorerActions} favorites={preferences.favorites} missingFavorites={missingFavorites} onDebug={ipc.desktopAvailable ? onDebug : undefined} />}
       tabs={<div className="tabbar"><div role="tablist" aria-label={t('SQL consoles')} className="console-tabs" onKeyDown={event => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
         const index = tabs.findIndex(item => item.id === tab.id);
@@ -593,6 +646,12 @@ export function App() {
       dataActive={!!tab.table} dataTabs={tabs.filter(item => item.table).map(item => <div key={`${item.id}:${tableRevisions[item.connectionId] ?? 0}`} className="data-tab-panel" tabIndex={-1} hidden={item.id !== tab.id} onFocus={event => {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
       }}><TableTab object={item.table!} referenceFilters={item.referenceFilters} onFollow={openTable} onReferenceEnd={() => changeTab(item.id, current => ({ ...current, referenceFilters: undefined }))} engine={engineOf(profiles.find(value => value.id === item.connectionId))} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} locked={profiles.find(value => value.id === item.connectionId)?.gridReadOnly}
+        onGenerate={(object, row) => setGenerate({ object, row })}
+        pinnedColumns={preferences.pins.find(pin => objectKey(pin.object) === objectKey(item.table!))?.columns}
+        onPinColumns={columns => {
+          const expected = profiles.find(value => value.id === item.connectionId);
+          if (expected) changeGridPreferences(() => ipc.saveGridPins({ object: item.table!, columns }, expected));
+        }}
         onDirty={dirty => markTableDirty(item.id, dirty)} onApplying={pending => { if (pending) tableWrites.current.add(item.id); else tableWrites.current.delete(item.id); }} /></div>)}
       status={<><span>{tab.status === 'disconnected' && !tab.closedByCancel
         ? <CircleAlert className="session-warning" size={14} aria-hidden="true" />
@@ -607,6 +666,10 @@ export function App() {
     {consoles.parameterPrompt && <QueryParametersDialog {...consoles.parameterPrompt} onClose={() => consoles.finishParameters(null)} onApply={consoles.finishParameters} />}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
     {details && <ObjectDetails object={details} engine={engineOf(profiles.find(item => item.id === details.connectionId))} close={() => setDetails(undefined)} follow={setDetails} onDebug={ipc.desktopAvailable ? openDebugger : undefined} />}
+    {generate && <GenerateSql request={generate} close={() => setGenerate(undefined)} draft={(sql, bindings) => {
+      createConsole(generate.object.connectionId, t('SQL draft') + ' · ' + generate.object.name, sql, undefined, bindings ?? {});
+      setGenerate(undefined);
+    }} />}
     {debuggerPanel && <PlpgsqlDebugger key={debuggerPanel.id} object={debuggerPanel.object} workspaceId={debuggerPanel.id} onClose={closeDebugger} />}
     {schemaTools && <SchemaTools initialMode={schemaTools.mode} initial={schemaTools.initial} activeProfile={profile?.id} profiles={profiles}
       onClose={() => setSchemaTools(undefined)} onOpen={object => { setSchemaTools(undefined); openTable(object); }}

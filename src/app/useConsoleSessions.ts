@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { updateResult, emptyResult } from '../features/results/results';
+import { generatedKeyKind } from '../features/editor/QueryParametersDialog';
 import * as ipc from '../ipc/client';
 import { engineOf } from '../features/connections/connections';
 import { errorMessage, type AppError, type ConnectionProfile, type ExplainMode, type ProductionQueryRisk, type QueryEvent, type QueryMode, type QueryParameterValue, type QueryParameterValues, type SessionStatus, type StatementSpan, type TransactionAction } from '../ipc/contracts';
@@ -126,12 +127,14 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
     return new Promise<QueryParameterValues | null>(resolve => {
       pendingParameters.current = { tabId, connectionId: profile.id, sql, resolve };
       const stored = rememberedParameters(profile.id);
+      const generated = currentTab(tabId)?.generatedBindings;
+      const seeded = generated?.connectionId === profile.id && generated.sql.trim() === sql.trim() ? generated.values : undefined;
       const initial = new Map(names.flatMap(name => {
-        const value = stored.get(storedName(name, sql));
+        const value = seeded ? seeded[name] : generatedKeyKind(name) ? undefined : stored.get(storedName(name, sql));
         return value ? [[name, value] as const] : [];
       }));
       // Query history skips SQL that mentions a password, so its values are not stored by default either.
-      setParameterPrompt({ names, remember: !/password|identified/i.test(sql), initial });
+      setParameterPrompt({ names, remember: !seeded && !/password|identified/i.test(sql), initial });
     });
   }
 
@@ -145,7 +148,7 @@ export function useConsoleSessions({ profiles, currentTab, changeTab, notify, t 
       for (const [name, value] of Object.entries(values)) {
         const key = storedName(name, prompt.sql);
         stored.delete(key);
-        if (remember) stored.set(key, value);
+        if (remember && !generatedKeyKind(name)) stored.set(key, value);
       }
       try {
         // Keep the most recently submitted values if many SQL files share a connection.

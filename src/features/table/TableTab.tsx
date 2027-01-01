@@ -5,8 +5,11 @@ import * as ipc from '../../ipc/client';
 import { errorMessage, type BinaryCell, type EditOperation, type EditReport, type EditValues, type Engine, type ObjectRef, type TableBrowseRequest, type TableColumn, type TablePage } from '../../ipc/contracts';
 import { ResultGrid } from '../results/ResultGrid';
 import type { Density, SortOrder } from '../results/gridModel';
+import { parseJsonDocument } from '../results/jsonDocument';
+import { jsonIssue } from '../results/JsonViewer';
 import { EditDiff, TableDialog, type PendingEdit } from './EditDiff';
 import { filtersForKey, indexForeignKeys, referencesForCell } from './foreignKeys';
+import { maxTableEdits, planMatrix, planPaste, type PastePlan } from './gridPaste';
 import './table.css';
 
 function ValueInput({ column, value, onChange, label }: { column: TableColumn; value: string; onChange: (value: string) => void; label?: string }) {
@@ -17,20 +20,34 @@ function ValueInput({ column, value, onChange, label }: { column: TableColumn; v
   return <input aria-label={label} data-autofocus value={value} onChange={event => onChange(event.target.value)} spellCheck={false} placeholder={column.dataType} />;
 }
 
-function CellEditor({ column, initial, onClose, onSave }: { column: TableColumn; initial: string | null; onClose: () => void; onSave: (value: string | null) => void }) {
+function CellEditor({ column, initial, json, onClose, onSave }: { column: TableColumn; initial: string | null; json?: boolean; onClose: () => void; onSave: (value: string | null) => void }) {
   const t = useMessage();
   const [isNull, setNull] = useState(initial === null);
   const [value, setValue] = useState(initial ?? '');
+  const [issue, setIssue] = useState('');
+  function validate(format = false) {
+    const parsed = parseJsonDocument(value);
+    if (parsed.issue) { setIssue(jsonIssue(parsed.issue, t)); return false; }
+    setIssue(t('Valid JSON'));
+    if (format) setValue(parsed.pretty!);
+    return true;
+  }
   return <TableDialog title={t('Edit {name}').replace('{name}', column.name)} description={column.dataType} onClose={onClose}>
     <form onSubmit={event => {
       event.preventDefault();
       if (isNull) onSave(null);
+      else if (json) { if (validate()) onSave(value); }
       else if (initial?.includes('\r\n')) {
         const normalized = value.replace(/\r?\n/g, '\r\n');
         onSave(normalized === initial.replace(/\r?\n/g, '\r\n') ? initial : normalized);
       } else onSave(value);
     }}>
-      <div className="table-dialog-content input-stack">{!isNull && <ValueInput column={column} value={value} onChange={setValue} />}
+      <div className="table-dialog-content input-stack">{!isNull && (json ? <>
+        <textarea aria-label={t('JSON value')} data-autofocus rows={10} spellCheck={false} value={value} onChange={event => { setValue(event.target.value); setIssue(''); }} />
+        <div className="json-controls"><button type="button" className="quiet-button" onClick={() => validate()}>{t('Validate JSON')}</button>
+          <button type="button" className="quiet-button" onClick={() => validate(true)}>{t('Format JSON')}</button></div>
+        {issue && <p role="status">{issue}</p>}
+      </> : <ValueInput column={column} value={value} onChange={setValue} />)}
         {column.nullable && <label><input type="checkbox" checked={isNull} onChange={event => setNull(event.target.checked)} /> <span>{t('Set NULL')}</span></label>}</div>
       <footer className="dialog-footer"><button type="button" className="quiet-button" onClick={onClose}>{t('Cancel')}</button><button className="primary-button" disabled={!isNull && column.inputType === 'bool' && !value}>{t('Stage change')}</button></footer>
     </form>
@@ -54,12 +71,15 @@ function NewRow({ columns, onClose, onSave }: { columns: TableColumn[]; onClose:
   </TableDialog>;
 }
 
-export function TableTab({ object, density, onDensity, onDirty, locked, onApplying, engine = 'postgres', referenceFilters, onFollow, onReferenceEnd }: {
+export function TableTab({ object, density, onDensity, onDirty, locked, onApplying, engine = 'postgres', referenceFilters, onFollow, onReferenceEnd, pinnedColumns, onPinColumns, onGenerate }: {
   object: ObjectRef; density: Density; onDensity: (density: Density) => void; onDirty: (dirty: boolean) => void;
   locked?: boolean; onApplying?: (busy: boolean) => void; engine?: Engine;
   referenceFilters?: TableBrowseRequest['filters'];
   onFollow?: (target: ObjectRef, filters: TableBrowseRequest['filters']) => void;
   onReferenceEnd?: () => void;
+  pinnedColumns?: readonly string[];
+  onPinColumns?: (columns: string[]) => void;
+  onGenerate?: (object: ObjectRef, row?: Record<string, string | null>) => void;
 }) {
   const t = useMessage();
   const id = useId();
@@ -75,7 +95,9 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
   const [saved, setSaved] = useState<{ page: TablePage; request: TableBrowseRequest; revision: number; columns: Map<string, string[]>; at: number }>();
   const pendingSaved = useRef<{ revision: number; request: TableBrowseRequest; columns: Map<string, string[]> } | undefined>(undefined);
   const [changes, setChanges] = useState<PendingEdit[]>([]);
-  const [cell, setCell] = useState<{ index: number; column: TableColumn; value: string | null }>();
+  const [paste, setPaste] = useState<{ plan: PastePlan; page: TablePage; request: TableBrowseRequest; revision: number; changes: PendingEdit[]; pins: string }>();
+  const [undo, setUndo] = useState<PendingEdit[]>();
+  const [cell, setCell] = useState<{ index: number; column: TableColumn; value: string | null; json?: boolean }>();
   const [insert, setInsert] = useState(false);
   const [review, setReview] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -132,6 +154,11 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
   }, [page, changes, loading, saved, request, revision]);
 
   function stage(next: PendingEdit[]) {
+    if (next.length > maxTableEdits) {
+      setError(t('A batch supports at most 200 row changes.'));
+      return;
+    }
+    setUndo(undefined);
     setSaved(undefined);
     setSavedCount(0);
     setChanges(next);
@@ -159,7 +186,39 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
   }
 
   const mutable = !!page?.editable && !locked && !loading && !applying && report?.status !== 'unknown';
-  function editCell(displayRow: number, index: number) {
+
+  function previewPaste(input: string | (string | null)[][], visibleRows: number[], visibleColumns: number[], mode: 'update' | 'insert') {
+    if (!page || !mutable) return;
+    const target = { page, changes, rows: visibleRows.map(row => display.displayIds[row]), columns: visibleColumns, engine, insert: mode === 'insert' };
+    const plan = typeof input === 'string' ? planPaste(input, target) : planMatrix(input, target);
+    setPaste({ plan, page, request, revision, changes, pins: JSON.stringify(pinnedColumns ?? []) });
+  }
+
+  const stalePaste = paste && (page !== paste.page || request !== paste.request || changes !== paste.changes ||
+    revision !== paste.revision || paste.pins !== JSON.stringify(pinnedColumns ?? []));
+
+  function acceptPaste() {
+    if (!paste || paste.plan.issue || !mutable || stalePaste) return;
+    stage(paste.plan.changes);
+    setUndo(changes);
+    setPaste(undefined);
+  }
+
+  const pasteError = paste?.plan.issue && {
+    syntax: 'Clipboard data must be a rectangular TSV range.',
+    outside: 'The range extends beyond the displayed page or columns.',
+    locked: 'The range contains a read-only or binary cell.',
+    limit: 'The range exceeds 200 rows, 10,000 cells, or 2 MiB.',
+    type: 'A value does not match the column type.',
+  }[paste.plan.issue];
+  function canEditCell(displayRow: number, index: number) {
+    const row = display.displayIds[displayRow];
+    const prior = changes.find(change => change.row === row)?.operation;
+    return mutable && !!page?.table.columns[index]?.editable && prior?.kind !== 'delete' &&
+      (prior?.kind === 'insert' || !!page?.canUpdate && !!page.rows[row]?.identity) && !page?.rows[row]?.binary?.includes(index);
+  }
+
+  function editCell(displayRow: number, index: number, json = false) {
     const column = page?.table.columns[index];
     const row = display.displayIds[displayRow];
     const prior = changes.find(change => change.row === row)?.operation;
@@ -169,7 +228,8 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
       return;
     }
     setError('');
-    setCell({ index: row, column, value: display.rows[displayRow][index] });
+    if (canEditCell(displayRow, index)) setCell({ index: row, column, value: display.rows[displayRow][index],
+      json: json || /^jsonb?$/i.test(column.dataType) });
   }
 
   function saveCell(value: string | null) {
@@ -265,7 +325,21 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
     {loading && <p className="table-banner" role="status">{t('Loading table page…')}</p>}
     {page && <ResultGrid binary={binary} key={`${revision}:${request.cursor}:${selectedSort?.column}:${selectedSort?.descending}:${JSON.stringify(request.filters)}`} rows={display.rows} columns={columns.map(column => column.name)} truncated={false} running={loading} density={density} onDensity={onDensity}
       insertDefaults={{ engine, schema: object.schema ?? undefined, table: object.name }}
-      table={{ id, marks: display.marks, onSort: updateSort, onEdit: editCell, onDelete: stageDelete, referenceAt, reference: request.reference,
+      table={{ id, marks: display.marks, onSort: updateSort, onEdit: editCell, onEditJson: (row, column) => editCell(row, column, true), canEdit: canEditCell, onDelete: stageDelete, referenceAt, reference: request.reference,
+        columnTypes: columns.map(column => column.dataType),
+        original: (row, column) => page.rows[display.displayIds[row]]?.cells[column],
+        onGenerate: onGenerate && object.kind === 'table' ? row => {
+          const source = page.rows[display.displayIds[row]];
+          const keys = page.table.primaryKey;
+          const values = source && keys.every(key => {
+            const index = columns.findIndex(column => column.name === key);
+            return index >= 0 && !source.binary?.includes(index);
+          }) ? Object.fromEntries(keys.map(key => [key, source.cells[columns.findIndex(column => column.name === key)]])) : undefined;
+          onGenerate(object, values);
+        } : undefined,
+        onPaste: mutable ? previewPaste : undefined, canInsert: page.canInsert,
+        onUndo: undo && mutable ? () => stage(undo) : undefined,
+        pinnedColumns, onPinColumns,
         sort: selectedSort ? { column: columns.findIndex(column => column.name === selectedSort.column), ascending: !selectedSort.descending } : undefined }} />}
     <footer className="table-paging"><span aria-live="polite">{t('Page {number}').replace('{number}', String(Math.floor((request.cursor ?? 0) / request.pageSize) + 1))}{changes.length > 0 && ` · ${t('Review or discard changes before navigating')}`}</span>
       <div><button className="icon-button" aria-label={t('Previous page')} disabled={!allowNavigate || !request.cursor} onClick={() => setRequest(current => ({ ...current, cursor: Math.max(0, (current.cursor ?? 0) - current.pageSize) }))}><ChevronLeft size={17} /></button>
@@ -278,7 +352,17 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
           onFollow?.(key.target, filtersForKey(key, display.rows[choice.row]));
         }}>{key.name} → {key.label}</button>)}</div>
     </TableDialog>}
-    {cell && <CellEditor column={cell.column} initial={cell.value} onClose={() => setCell(undefined)} onSave={saveCell} />}
+    {cell && <CellEditor column={cell.column} initial={cell.value} json={cell.json} onClose={() => setCell(undefined)} onSave={saveCell} />}
+    {paste && <TableDialog title="Review pasted cells" onClose={() => setPaste(undefined)}>
+      <div className="table-dialog-content">
+        <p>{t('{rows} rows × {columns} columns').replace('{rows}', String(paste.plan.height)).replace('{columns}', String(paste.plan.width))}</p>
+        {pasteError && <p className="notice-error" role="alert">{t(pasteError)} {paste.plan.at && t('Row {row}, column {column}').replace('{row}', String(paste.plan.at.row + 1)).replace('{column}', String(paste.plan.at.column + 1))}</p>}
+        {stalePaste && <p role="alert">{t('The grid changed. Start the range edit again.')}</p>}
+        {!pasteError && !stalePaste && <p>{t('The changes will be added to your pending edits.')}</p>}
+      </div>
+      <footer className="dialog-footer"><button type="button" className="quiet-button" data-autofocus onClick={() => setPaste(undefined)}>{t('Cancel')}</button>
+        <button type="button" className="primary-button" disabled={!!pasteError || !mutable || stalePaste} onClick={acceptPaste}>{t('Stage range')}</button></footer>
+    </TableDialog>}
     {insert && <NewRow columns={columns} onClose={() => setInsert(false)} onSave={values => { replace(Math.min(0, ...changes.map(change => change.row)) - 1, { kind: 'insert', values }); setInsert(false); }} />}
     {review && page && <EditDiff page={page} changes={changes} report={report} applying={applying} onClose={() => setReview(false)} onApply={() => void apply()} onDiscard={discard} />}
   </section>;

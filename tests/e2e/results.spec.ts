@@ -143,9 +143,13 @@ for (const locale of ['en-US', 'vi-VN']) test(`the results bar keeps its height 
       requestAnimationFrame(sample);
     };
     sample();
+    (window as unknown as { __rowquillFixture: { holdNextResult(): void } }).__rowquillFixture.holdNextResult();
   });
   await run.click();
   await expect(page.locator('.query-progress')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => [...(window as unknown as { states: Set<string> }).states]
+    .some(state => state.startsWith('true') && !state.endsWith('undefined')))).toBe(true);
+  await page.evaluate(() => (window as unknown as { __rowquillFixture: { releaseResult(): void } }).__rowquillFixture.releaseResult());
   await expect(page.getByText('25 ms')).toBeVisible();
   const states = await page.evaluate(() => [...(window as unknown as { states: Set<string> }).states]);
   const shown = states.map(state => state.split(' ')).filter(([, , top]) => top !== 'undefined');

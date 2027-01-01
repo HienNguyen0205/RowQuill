@@ -35,6 +35,51 @@ pub(crate) async fn load_schema(
 }
 
 #[tauri::command]
+pub(crate) async fn generate_table_sql(
+    profiles: State<'_, Arc<Profiles>>,
+    object: ObjectRef,
+    kind: crate::sql_generate::TemplateKind,
+    columns: Option<Vec<String>>,
+) -> Result<crate::sql_generate::SqlTemplate, AppError> {
+    use crate::sql_generate::{TemplateKind, generate_sql};
+    let profile = profiles.get(&object.connection_id)?;
+    let password = profiles.database_secret_for(&profile).await?;
+    let ssh = profiles.ssh_password_for(&profile)?;
+    let template = tokio::time::timeout(
+        Duration::from_secs(u64::from(profile.connect_timeout_seconds) + 12),
+        async {
+            let relation =
+                data_tools::table(&profile, credentials(&password, &ssh, true), &object).await?;
+            let mut result = generate_sql(profile.engine, &relation, kind, columns.as_deref())?;
+            if kind == TemplateKind::Create {
+                let details =
+                    crate::driver::details(&profile, credentials(&password, &ssh, true), &object)
+                        .await?;
+                result.sql = details.ddl;
+                result.reconstructed = details.reconstructed;
+            }
+            Ok::<_, AppError>(result)
+        },
+    )
+    .await
+    .map_err(|_| {
+        AppError::new(
+            "object_timeout",
+            "Loading the object definition timed out.",
+            true,
+        )
+    })??;
+    if profile != profiles.get(&object.connection_id)? {
+        return Err(AppError::new(
+            "template_stale",
+            "The connection changed. Generate the SQL again.",
+            true,
+        ));
+    }
+    Ok(template)
+}
+
+#[tauri::command]
 pub(crate) async fn compare_schemas(
     profiles: State<'_, Arc<Profiles>>,
     request: SchemaPair,

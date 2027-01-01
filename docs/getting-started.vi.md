@@ -6,7 +6,7 @@ RowQuill là ứng dụng desktop để chạy SQL, duyệt bảng và so sánh 
 
 ## Cài đặt
 
-**Nếu đang dùng bản cũ**, hãy thoát RowQuill rồi sao lưu [thư mục dữ liệu](guides/connections.md#local-data). Trên Windows, mở `%LOCALAPPDATA%\com.rowquill.desktop` trong File Explorer. Lần mở đầu tiên sẽ nâng cấp workspace từ phiên bản 3 lên 4. Bản cũ không đọc được tệp đã nâng cấp.
+**Nếu đang dùng bản cũ**, hãy thoát RowQuill rồi sao lưu [thư mục dữ liệu](guides/connections.md#local-data). Trên Windows, mở `%LOCALAPPDATA%\com.rowquill.desktop` trong File Explorer. Bản Windows preview bên dưới dùng workspace schema 4. Bản dựng có tính năng bảng dữ liệu 1.1 sẽ nâng lên schema 5 để lưu mục yêu thích và cột ghim. Nếu quay về bản cũ, hãy khôi phục bản sao lưu tương thích khi RowQuill đã đóng.
 
 - **Windows 11 x64** — Tải bộ cài MSI và tệp `.sha256` tại [v1.0.0-preview.3](https://github.com/HienNguyen0205/RowQuill/releases/tag/v1.0.0-preview.3). Đây là bản thử nghiệm chưa ký số. [Kiểm tra SHA-256](getting-started.md#windows-11-x64) trước khi cài.
 - **macOS 15 và Ubuntu 24.04** — [Chọn gói CI đúng kiến trúc máy](getting-started.md#macos-and-ubuntu). Bản macOS chưa được Apple công chứng.

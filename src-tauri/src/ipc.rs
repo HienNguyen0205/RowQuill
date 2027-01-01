@@ -162,6 +162,44 @@ pub(crate) fn catalog_revision(catalog: State<'_, Catalog>) -> u64 {
 }
 
 #[tauri::command]
+pub(crate) fn grid_preferences(
+    workspace: State<'_, Workspace>,
+) -> Result<crate::favorites::GridPreferences, AppError> {
+    workspace.grid_preferences()
+}
+
+#[tauri::command]
+pub(crate) fn change_favorite(
+    workspace: State<'_, Workspace>,
+    profiles: State<'_, Arc<Profiles>>,
+    object: ObjectRef,
+    action: crate::favorites::FavoriteAction,
+    expected: ConnectionProfile,
+) -> Result<crate::favorites::GridPreferences, AppError> {
+    profiles.with_current_profile(
+        &expected,
+        &object.connection_id,
+        &object.database,
+        |engine| workspace.change_favorite(engine, &object, action),
+    )
+}
+
+#[tauri::command]
+pub(crate) fn save_grid_pins(
+    workspace: State<'_, Workspace>,
+    profiles: State<'_, Arc<Profiles>>,
+    pins: crate::favorites::GridPins,
+    expected: ConnectionProfile,
+) -> Result<crate::favorites::GridPreferences, AppError> {
+    profiles.with_current_profile(
+        &expected,
+        &pins.object.connection_id,
+        &pins.object.database,
+        |engine| workspace.save_grid_pins(engine, &pins),
+    )
+}
+
+#[tauri::command]
 pub(crate) async fn complete_sql(
     profiles: State<'_, Arc<Profiles>>,
     catalog: State<'_, Catalog>,

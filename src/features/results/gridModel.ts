@@ -5,6 +5,15 @@ export const rowHeights: Record<Density, number> = { compact: 24, normal: 28, co
 export interface SortOrder { column: number; ascending: boolean }
 export interface GridPoint { row: number; column: number }
 export interface GridSelection { anchor: GridPoint; active: GridPoint }
+export type Scalar = string | null | { kind: 'binary' | 'masked' };
+export interface VisibleSlice {
+  rowIds: readonly number[];
+  columnIds: readonly number[];
+  columns: readonly { id: number; label: string; typeHint?: string }[];
+  cell: (rowId: number, columnId: number) => Scalar;
+  scope: 'page' | 'loaded';
+  truncated: boolean;
+}
 const natural = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 export const numberText = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
 
@@ -51,7 +60,7 @@ export function bounds(selection: GridSelection) {
     left: Math.min(selection.anchor.column, selection.active.column), right: Math.max(selection.anchor.column, selection.active.column) };
 }
 
-function tsvValue(text: string) { return /[\t\r\n"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text; }
+function tsvValue(text: string) { return !text || /[\t\r\n"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text; }
 
 export function toTsv(rows: Row[], headers: string[], rowIds: number[], columnIds: number[], withHeaders = false) {
   const lines = rowIds.map(id => columnIds.map(column => tsvValue(rows[id]?.[column] ?? 'NULL')).join('\t'));

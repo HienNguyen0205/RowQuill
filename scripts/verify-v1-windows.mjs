@@ -217,7 +217,7 @@ try {
 
   const verified = new DatabaseSync(join(root, 'workspace.sqlite'), { readOnly: true });
   try {
-    assert.equal(verified.prepare('PRAGMA user_version').get().user_version, 4);
+    assert.equal(verified.prepare('PRAGMA user_version').get().user_version, 5);
     assert.equal(verified.prepare('SELECT count(*) AS count FROM query_history').get().count, 1);
   } finally { verified.close(); }
   passed('A5: migrated SQLite schema is version 4 and opt-out kept history at one row');

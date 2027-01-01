@@ -166,6 +166,30 @@ fn invalid_workspace() -> AppError {
 }
 
 impl Workspace {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn grid_preferences(&self) -> Result<crate::favorites::GridPreferences, AppError> {
+        crate::favorites::list(&*self.db()?)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn change_favorite(
+        &self,
+        engine: Engine,
+        object: &crate::catalog::ObjectRef,
+        action: crate::favorites::FavoriteAction,
+    ) -> Result<crate::favorites::GridPreferences, AppError> {
+        crate::favorites::change(&mut *self.db()?, engine, object, action)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn save_grid_pins(
+        &self,
+        engine: Engine,
+        pins: &crate::favorites::GridPins,
+    ) -> Result<crate::favorites::GridPreferences, AppError> {
+        crate::favorites::save_pins(&*self.db()?, engine, pins)
+    }
+
     pub fn open(path: &Path) -> Result<Self, AppError> {
         Ok(Self(Mutex::new(storage::open(path)?)))
     }

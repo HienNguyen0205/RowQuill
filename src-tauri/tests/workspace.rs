@@ -61,7 +61,7 @@ fn upgrades_an_mvp_workspace_with_profiles_history_and_unsaved_sql() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn upgrades_v3_without_losing_snippets_and_refuses_a_future_version() {
         "SELECT 1"
     );
     assert!(workspace.plans("local", Engine::Sqlite).unwrap().is_empty());
-    old.execute_batch("PRAGMA user_version = 5").unwrap();
+    old.execute_batch("PRAGMA user_version = 6").unwrap();
     assert_eq!(
         Workspace::open(&path).err().unwrap().code,
         "storage_version"
@@ -104,6 +104,52 @@ fn sample_plan() -> NewPlan {
             "analyzed": false
         }),
     }
+}
+
+#[test]
+fn upgrades_v4_preserving_saved_plan_and_unsaved_draft() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.sqlite");
+    let database = rusqlite::Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../migrations/001_init.sql"),
+        include_str!("../migrations/002_workspace.sql"),
+        include_str!("../migrations/003_productivity.sql"),
+        include_str!("../migrations/004_plans.sql"),
+    ] {
+        database.execute_batch(sql).unwrap();
+    }
+    database
+        .execute(
+            "INSERT INTO plans (connection_id, connection_label, engine, sql, plan, created_at)
+        VALUES ('demo', 'Demo', 'postgres', 'SELECT 17', '{}', 100)",
+            [],
+        )
+        .unwrap();
+    let snapshot = serde_json::json!({
+        "activeId": "draft",
+        "tabs": [{ "id": "draft", "title": "Draft", "text": "SELECT '🙂';", "savedText": "",
+            "connectionId": "demo", "selection": { "anchorUtf16": 8, "focusUtf16": 10 },
+            "eol": "\n", "path": null }],
+        "layout": { "explorerWidth": 260, "resultsHeight": 265, "explorerHidden": false, "theme": "dark", "density": "normal" }
+    });
+    database
+        .execute(
+            "INSERT INTO workspace VALUES (1, ?1)",
+            [snapshot.to_string()],
+        )
+        .unwrap();
+    let workspace = Workspace::open(&path).unwrap();
+    let restored = workspace.restore().unwrap().unwrap();
+    assert_eq!(restored.tabs[0].text, "SELECT '🙂';");
+    assert_eq!(restored.tabs[0].selection.focus_utf16, 10);
+    assert_eq!(workspace.plans("demo", Engine::Postgres).unwrap().len(), 1);
+    assert_eq!(
+        database
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
+            .unwrap(),
+        5
+    );
 }
 
 #[test]

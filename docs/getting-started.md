@@ -6,7 +6,7 @@ Use a test connection or a local SQLite file for this walkthrough. The [sample s
 
 ## Before you upgrade
 
-Quit RowQuill and copy its [local data directory](guides/connections.md#local-data) to a safe place. Opening a version 3 workspace automatically migrates it to version 4. Older builds cannot open the upgraded workspace. If you roll back, restore the pre-upgrade copy with RowQuill closed. Keep a separate backup of your databases and SQL files.
+Quit RowQuill and copy its [local data directory](guides/connections.md#local-data) to a safe place. The Windows preview below opens workspace schema 4. Builds with the 1.1 data-grid features migrate the workspace to schema 5 for favorites and pinned columns. If you return to an older build, restore its compatible backup with RowQuill closed. Back up your databases and SQL files separately.
 
 ## Windows 11 x64
 
