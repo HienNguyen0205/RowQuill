@@ -48,13 +48,11 @@ export function ResultsPreview({ result, source, pinned, onPin, runId, plan, pla
           {Object.keys(result.sets).map(key => <option key={key} value={key}>{t('Result {number}').replace('{number}', String(Number(key) + 1))}</option>)}
         </select>}
       </div>
-      <div className="result-meta">{displayedSource && <span className="result-source">{displayedSource}</span>}{(showingPin ? showingPin.truncated : result.truncated) && <span title="Only the retained preview rows are shown" className="notice-warning">Truncated</span>}{!showingPin && result.elapsedMs !== undefined && <span>{result.elapsedMs.toLocaleString()} ms</span>}</div>
+      <div className="result-meta">{working && (view !== 'rows' || current.columns.length > 0) && <span className="query-progress" role="status"><LoaderCircle size={13} className="spin" aria-hidden="true" />{t(result.status === 'cancelling' ? 'Cancelling query' : 'Running query')}</span>}{displayedSource && <span className="result-source">{displayedSource}</span>}{(showingPin ? showingPin.truncated : result.truncated) && <span title="Only the retained preview rows are shown" className="notice-warning">Truncated</span>}{!showingPin && result.elapsedMs !== undefined && <span>{result.elapsedMs.toLocaleString()} ms</span>}</div>
     </div>
     {result.error && <div role="alert" className="result-alert"><CircleAlert size={15} /><span>{errorMessage(result.error)}</span>{result.error.details && <small>{result.error.details}</small>}</div>}
     {!result.error && (result.status === 'failed' || result.status === 'disconnected') && current.columns.length > 0 &&
       <div role="alert" className="result-alert"><CircleAlert size={15} />{t(result.status === 'failed' ? 'Query failed' : 'Session disconnected')}</div>}
-    {working && (view !== 'rows' || current.columns.length > 0) &&
-      <span className="query-progress" role="status"><LoaderCircle size={13} className="spin" aria-hidden="true" />{t(result.status === 'cancelling' ? 'Cancelling query' : 'Running query')}</span>}
     {current.columns.length > 0 && result.status === 'cancelled' && !result.error &&
       <div role="status" className="result-warning"><CircleAlert size={15} /> {t('Query cancelled')}</div>}
     {result.truncated && result.status === 'running' &&

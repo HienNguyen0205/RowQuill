@@ -104,7 +104,7 @@ test('distinguishes a timeout, a successful cancellation and an idle disconnect'
   expect(await page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running').length)).toBe(0);
   await finish(page, 'cancelled', { error: { code: 'timeout', message: 'Query timed out', retryable: true }, sessionClosed: true, sessionStatus: 'disconnected' });
   await expect(ink).toHaveAttribute('data-state', 'failed');
-  await expect(page.getByRole('alert')).toContainText('Query timed out');
+  await expect(page.getByRole('region', { name: 'Query results' }).getByRole('alert')).toContainText('Query timed out');
   await expect(page.getByText('Query cancelled')).toHaveCount(0);
   await start();
   await finish(page, 'cancelled', { sessionClosed: true, sessionStatus: 'disconnected' });

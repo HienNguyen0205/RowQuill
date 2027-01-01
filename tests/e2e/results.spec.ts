@@ -101,6 +101,19 @@ test('large results stay virtualized and export exactly the visible rows and col
   expect(spec.columnIds).not.toContain(1);
 });
 
+test('the grid stays in place when the query finishes', async ({ page }) => {
+  await mountFixture(page, { holdQuery: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ }).click();
+  const progress = page.getByRole('status').filter({ hasText: 'Running query' });
+  await expect(progress).toBeVisible();
+  const header = page.getByRole('grid', { name: 'Query result grid' }).getByRole('columnheader', { name: 'n', exact: true });
+  const before = await header.boundingBox();
+  await page.evaluate(() => (window as unknown as { __rowquillFixture: { finishQuery(status: string): void } }).__rowquillFixture.finishQuery('succeeded'));
+  await expect(progress).toHaveCount(0);
+  expect(await header.boundingBox()).toEqual(before);
+});
+
 test('keeps rows interactive and only animates the first 12 rows of each result set', async ({ page }) => {
   await page.addInitScript(() => {
     const native = Element.prototype.animate;
