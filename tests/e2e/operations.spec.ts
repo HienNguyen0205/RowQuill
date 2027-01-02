@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { mountFixture } from './mvpFixture';
+import { installClock, mountFixture } from './mvpFixture';
 
 test('S09 exports filtered audit metadata independently of query history', async ({ page }) => {
   await mountFixture(page, { safetyFixture: true });
@@ -32,6 +32,179 @@ test('S09 exports filtered audit metadata independently of query history', async
   const entries = await page.evaluate(() => (window as unknown as { __rowquillFixture: { exportedAudits: unknown[][] } }).__rowquillFixture.exportedAudits);
   expect(entries.at(-1)).toEqual([expect.objectContaining({ operation: 'sql', outcome: 'succeeded', affectedRows: '1' })]);
   expect(JSON.stringify(entries)).not.toContain('audit-sentinel-42');
+});
+
+type Page = import('@playwright/test').Page;
+interface RefreshFixture {
+  trustTarget(): void;
+  setRefresh(next: { rows?: string[][]; failing?: string[]; hold?: boolean }): void;
+  finishRefresh(): void;
+  refreshLog(): { sources: string[]; most: number; active: number };
+}
+const refreshFixture = (page: Page, run: (fixture: RefreshFixture) => unknown) =>
+  page.evaluate(`(${run.toString()})(window.__rowquillFixture)`) as Promise<ReturnType<RefreshFixture['refreshLog']>>;
+const log = (page: Page) => refreshFixture(page, fixture => fixture.refreshLog());
+
+const refreshMenu = (page: Page) => page.locator('summary[aria-label="Auto refresh"]');
+async function openRefresh(page: Page) {
+  const controls = page.getByRole('group', { name: 'Auto refresh' });
+  if (!await controls.isVisible()) await refreshMenu(page).click();
+  return controls;
+}
+async function refreshAction(page: Page, name: string) {
+  await (await openRefresh(page)).getByRole('button', { name }).click();
+}
+
+async function consoleQuery(page: Page, sql: string, connection = 'Local PostgreSQL') {
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: `${connection} / postgres` });
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText(sql);
+  return editor;
+}
+
+test('A07 waits for a slow refresh, keeps the view and the last good rows, and pauses after three failures', async ({ page }) => {
+  await installClock(page);
+  await mountFixture(page);
+  await refreshFixture(page, fixture => fixture.trustTarget());
+  await consoleQuery(page, 'SELECT n, customer FROM orders');
+  await refreshAction(page, 'Refresh now');
+  await expect(page.getByRole('gridcell', { name: 'Hanoi' })).toBeVisible();
+  await page.getByRole('button', { name: 'Filter customer' }).click();
+  const filter = page.getByRole('dialog', { name: 'Column filter' });
+  await filter.getByRole('checkbox', { name: 'Hue' }).check();
+  await filter.getByRole('button', { name: 'Apply column filter' }).click();
+  await page.getByRole('tab', { name: 'Chart', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Chart type' }).selectOption('bar');
+
+  await refreshFixture(page, fixture => fixture.setRefresh({ hold: true, rows: [['1', 'Hanoi'], ['7', 'Hue']] }));
+  await refreshAction(page, 'Start refresh');
+  await expect.poll(async () => (await log(page)).active).toBe(1);
+  await page.clock.runFor(8_000);
+  expect(await log(page)).toMatchObject({ active: 1, most: 1 });
+  await refreshFixture(page, fixture => { fixture.setRefresh({ hold: false }); fixture.finishRefresh(); });
+  await expect(refreshMenu(page)).toContainText('Next refresh');
+  await expect(page.getByRole('combobox', { name: 'Chart type' })).toHaveValue('bar');
+  await page.getByText('Chart data', { exact: true }).first().click();
+  await expect(page.getByRole('table', { name: 'Chart data' }).getByRole('row')).toHaveCount(2);
+  await expect(page.getByRole('table', { name: 'Chart data' })).toContainText('7');
+  const before = (await log(page)).sources.length;
+  await page.clock.runFor(2_500);
+  expect((await log(page)).sources).toHaveLength(before);
+  await page.clock.runFor(2_700);
+  await expect.poll(async () => (await log(page)).sources.length).toBe(before + 1);
+
+  await refreshFixture(page, fixture => fixture.setRefresh({ failing: ['console'] }));
+  for (let failure = 1; failure <= 3; failure++) {
+    await page.clock.runFor(5_100);
+    await expect.poll(async () => (await log(page)).sources.length).toBe(before + 1 + failure);
+  }
+  await expect(refreshMenu(page)).toContainText('Refresh paused');
+  await expect(page.locator('.refresh-error')).toContainText('Showing the last successful result.');
+  await expect(page.getByRole('table', { name: 'Chart data' })).toContainText('7');
+  await page.clock.runFor(60_000);
+  expect((await log(page)).sources).toHaveLength(before + 4);
+});
+
+test('A07 drops a cancelled read, stops when the SQL or visibility changes and refuses writes', async ({ page }) => {
+  await installClock(page);
+  await mountFixture(page, { environment: 'production' });
+  const editor = await consoleQuery(page, 'DELETE FROM orders');
+  await refreshAction(page, 'Refresh now');
+  await expect(page.locator('.refresh-error')).toContainText('Verify the connection target');
+  await refreshFixture(page, fixture => fixture.trustTarget());
+  await refreshAction(page, 'Refresh now');
+  await expect(page.locator('.refresh-error')).toContainText('Refresh requires one read-only SELECT');
+  expect((await log(page)).sources).toEqual([]);
+  const controls = await openRefresh(page);
+  await expect(controls.getByRole('option', { name: '5 seconds' })).toHaveCount(0);
+  await controls.getByRole('combobox', { name: 'Refresh interval' }).selectOption('custom');
+  await controls.getByRole('spinbutton').fill('29');
+  await expect(controls.getByRole('button', { name: /^(Start|Resume) refresh$/ })).toBeDisabled();
+  await controls.getByRole('spinbutton').fill('30');
+
+  await consoleQuery(page, 'SELECT 1');
+  await refreshFixture(page, fixture => fixture.setRefresh({ hold: true, rows: [['9', 'Late']] }));
+  await refreshAction(page, 'Start refresh');
+  await expect.poll(async () => (await log(page)).active).toBe(1);
+  await refreshAction(page, 'Stop refresh');
+  await expect.poll(async () => (await log(page)).active).toBe(0);
+  await expect(page.getByRole('gridcell', { name: 'Late' })).toHaveCount(0);
+
+  await refreshFixture(page, fixture => fixture.setRefresh({ hold: false }));
+  await refreshAction(page, 'Start refresh');
+  await expect(page.getByRole('gridcell', { name: 'Late' })).toBeVisible();
+  const reads = (await log(page)).sources.length;
+  await editor.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' ');
+  await page.clock.runFor(31_000);
+  expect((await log(page)).sources).toHaveLength(reads);
+  await refreshAction(page, 'Start refresh');
+  await expect.poll(async () => (await log(page)).sources.length).toBe(reads + 1);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.runFor(31_000);
+  expect((await log(page)).sources).toHaveLength(reads + 1);
+});
+
+test('A08 pins up to 12 widgets, isolates failures and never runs after reopening', async ({ page }) => {
+  await mountFixture(page, { extraLocal: true });
+  await refreshFixture(page, fixture => fixture.trustTarget());
+  const dashboards = page.getByRole('dialog', { name: 'Dashboards' });
+  const widgets = dashboards.getByRole('article');
+  async function pin(connection: string) {
+    await consoleQuery(page, 'SELECT n, customer FROM orders', connection);
+    await refreshAction(page, 'Refresh now');
+    await expect(page.getByRole('gridcell', { name: 'Hanoi' })).toBeVisible();
+    await page.getByRole('button', { name: 'Pin to dashboard' }).click();
+  }
+  await pin('Local PostgreSQL');
+  await dashboards.getByRole('textbox', { name: 'New dashboard name' }).fill('Sales');
+  await dashboards.getByRole('button', { name: 'Create dashboard' }).click();
+  await dashboards.getByRole('button', { name: 'Save pinned widget' }).click();
+  await expect(widgets).toHaveCount(1);
+  await widgets.getByText('Widget settings').click();
+  await widgets.getByRole('textbox', { name: 'Widget name' }).fill('A');
+  await widgets.getByRole('combobox', { name: 'Width' }).selectOption('2');
+  await widgets.getByRole('button', { name: 'Save widget' }).click();
+  await expect(dashboards.getByRole('article', { name: 'A', exact: true })).toBeVisible();
+  await dashboards.press('Escape');
+  await pin('Second Local');
+  await dashboards.getByRole('button', { name: 'Save pinned widget' }).click();
+  await expect(widgets).toHaveCount(2);
+
+  await refreshFixture(page, fixture => fixture.setRefresh({ failing: ['A'] }));
+  await dashboards.getByRole('button', { name: 'Refresh all widgets' }).click();
+  await expect(widgets.nth(0)).toContainText('Refresh could not read the result.');
+  await expect(widgets.nth(1).getByRole('gridcell', { name: 'Hanoi' })).toBeVisible();
+  await expect(widgets.nth(1)).toContainText('Last refresh');
+
+  await page.evaluate(() => {
+    const items = JSON.parse(localStorage.getItem('rowquill.fixture.dashboards')!) as { widgets: { id: string; name: string; profileId: string }[] }[];
+    const [first] = items[0].widgets;
+    items[0].widgets = Array.from({ length: 12 }, (_, index) => ({ ...first, id: crypto.randomUUID(), name: `W${index}`, profileId: index ? first.profileId : 'removed' }));
+    localStorage.setItem('rowquill.fixture.dashboards', JSON.stringify(items));
+  });
+  await page.reload();
+  await refreshFixture(page, fixture => fixture.trustTarget());
+  await pin('Local PostgreSQL');
+  const consoleReads = (await log(page)).sources.length;
+  await expect(widgets).toHaveCount(12);
+  await expect(dashboards.getByRole('button', { name: 'Save pinned widget' })).toBeDisabled();
+  await expect(dashboards).toContainText('A dashboard can have up to 12 widgets.');
+  await expect(widgets.nth(0)).toContainText('Relink this widget to a verified connection.');
+  await expect(widgets.nth(0).getByRole('button', { name: 'Refresh widget' })).toBeDisabled();
+  await expect(widgets.nth(1)).toContainText('Refresh to load data.');
+  expect((await log(page)).sources).toHaveLength(consoleReads);
+  await widgets.nth(0).getByText('Widget settings').click();
+  await widgets.nth(0).getByRole('combobox', { name: 'Link connection' }).selectOption({ label: 'Second Local' });
+  await widgets.nth(0).getByRole('button', { name: 'Relink widget' }).click();
+  await expect(widgets.nth(0).getByRole('button', { name: 'Refresh widget' })).toBeEnabled();
+  await dashboards.getByRole('button', { name: 'Refresh all widgets' }).click();
+  await expect.poll(async () => (await log(page)).sources.length).toBe(consoleReads + 12);
+  expect((await log(page)).most).toBeLessThanOrEqual(2);
 });
 
 test('reviews Git layers by keyboard and reopens an existing SQL draft', async ({ page }) => {

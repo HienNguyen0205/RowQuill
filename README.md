@@ -76,6 +76,7 @@ All three engines support scripts, query parameters, table browsing, result comp
 | --- | --- |
 | Run one statement, bind values or cancel a script | [SQL console](docs/guides/sql.md) |
 | Follow relationships, import CSV or copy results as INSERT, JSON or Markdown | [Tables and exports](docs/guides/tables.md) |
+| Filter, chart and profile results, export Excel or build a dashboard | [Data analysis](docs/guides/analytics.md) |
 | Join two connections, spot schema drift or compare query plans | [Comparison tools](docs/guides/compare.md) |
 | Set up a private CA, connect over SSH or locate saved data | [Connections and storage](docs/guides/connections.md) |
 | Resolve a connection, editing or export problem | [Troubleshooting](docs/troubleshooting.md) |

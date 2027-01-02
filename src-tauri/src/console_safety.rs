@@ -29,7 +29,7 @@ pub(crate) fn known_lexing(engine: Engine, sql: &str) -> bool {
     }
     // MySQL's parser can expand executable comments regardless of server version.
     // A WHERE inside one may be skipped by the actual server.
-    if engine == Engine::Mysql && sql.contains("/*!") {
+    if engine == Engine::Mysql && (sql.contains("/*!") || sql.contains("/*M!")) {
         return false;
     }
     true
@@ -146,6 +146,141 @@ pub(crate) fn require_read_only(engine: Engine, sql: &str) -> Result<(), AppErro
     }
 }
 
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn require_refresh_select(engine: Engine, sql: &str) -> Result<(), AppError> {
+    use sqlparser::ast::SetExpr;
+
+    fn selects(expr: &SetExpr) -> bool {
+        match expr {
+            SetExpr::Select(_) => true,
+            SetExpr::Query(query) => selects(&query.body),
+            SetExpr::SetOperation { left, right, .. } => selects(left) && selects(right),
+            _ => false,
+        }
+    }
+
+    let invalid = || {
+        AppError::new(
+            "refresh_select",
+            "Refresh requires one read-only SELECT with no parameters or unverified functions.",
+            false,
+        )
+    };
+    if sql.len() > 1024 * 1024
+        || !crate::sql_parameters::names(sql, engine).is_ok_and(|names| names.is_empty())
+    {
+        return Err(invalid());
+    }
+    let statements = parse(engine, sql).ok_or_else(invalid)?;
+    if !matches!(statements.as_slice(), [Statement::Query(query)] if selects(&query.body))
+        || statements.visit(&mut ReadOnly).is_break()
+        || statements.visit(&mut RefreshSelect(engine)).is_break()
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "desktop", test))]
+struct RefreshSelect(Engine);
+
+#[cfg(any(feature = "desktop", test))]
+impl Visitor for RefreshSelect {
+    type Break = ();
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        use sqlparser::ast::BinaryOperator;
+        match expr {
+            Expr::Function(function) => {
+                let name = function.name.to_string().to_ascii_lowercase();
+                let name = if self.0 == Engine::Postgres {
+                    name.strip_prefix("pg_catalog.").unwrap_or(&name)
+                } else {
+                    &name
+                };
+                if matches!(
+                    name,
+                    "abs"
+                        | "array_agg"
+                        | "avg"
+                        | "ceil"
+                        | "ceiling"
+                        | "coalesce"
+                        | "concat"
+                        | "count"
+                        | "curdate"
+                        | "current_date"
+                        | "current_time"
+                        | "current_timestamp"
+                        | "date"
+                        | "date_add"
+                        | "date_format"
+                        | "date_sub"
+                        | "date_trunc"
+                        | "datetime"
+                        | "day"
+                        | "dense_rank"
+                        | "first_value"
+                        | "floor"
+                        | "greatest"
+                        | "group_concat"
+                        | "ifnull"
+                        | "lag"
+                        | "last_value"
+                        | "lead"
+                        | "least"
+                        | "left"
+                        | "localtimestamp"
+                        | "length"
+                        | "lower"
+                        | "max"
+                        | "min"
+                        | "month"
+                        | "now"
+                        | "ntile"
+                        | "nullif"
+                        | "rank"
+                        | "replace"
+                        | "right"
+                        | "round"
+                        | "row_number"
+                        | "strftime"
+                        | "string_agg"
+                        | "substr"
+                        | "substring"
+                        | "sum"
+                        | "to_char"
+                        | "trim"
+                        | "upper"
+                        | "year"
+                ) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            }
+            Expr::BinaryOp {
+                op: BinaryOperator::Assignment,
+                ..
+            } => ControlFlow::Break(()),
+            Expr::Value(value) if matches!(value.value, Value::Placeholder(_)) => {
+                ControlFlow::Break(())
+            }
+            _ => ControlFlow::Continue(()),
+        }
+    }
+
+    fn pre_visit_table_factor(&mut self, factor: &sqlparser::ast::TableFactor) -> ControlFlow<()> {
+        use sqlparser::ast::TableFactor;
+        match factor {
+            TableFactor::Table { args: None, .. }
+            | TableFactor::Derived { .. }
+            | TableFactor::NestedJoin { .. } => ControlFlow::Continue(()),
+            _ => ControlFlow::Break(()),
+        }
+    }
+}
+
 pub(crate) fn only_rollback(engine: Engine, sql: &str) -> bool {
     matches!(
         parse(engine, sql).as_deref(),
@@ -210,6 +345,59 @@ impl Visitor for ReadOnly {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a07_refresh_requires_one_verified_select() {
+        assert!(
+            require_refresh_select(
+                Engine::Postgres,
+                "WITH x AS (SELECT 1) SELECT count(*) FROM x;"
+            )
+            .is_ok()
+        );
+        for (engine, sql) in [
+            (
+                Engine::Postgres,
+                "SELECT * FROM orders WHERE placed > now() - interval '1 day'",
+            ),
+            (
+                Engine::Postgres,
+                "SELECT current_date, extract(hour FROM placed), string_agg(city, ',') FROM orders GROUP BY 1, 2",
+            ),
+            (
+                Engine::Mysql,
+                "SELECT year(placed), ifnull(city, ''), group_concat(city) FROM orders WHERE placed >= curdate() GROUP BY 1, 2",
+            ),
+            (
+                Engine::Sqlite,
+                "SELECT datetime('now'), ifnull(city, '') FROM orders",
+            ),
+        ] {
+            assert!(require_refresh_select(engine, sql).is_ok(), "{sql}");
+        }
+        for sql in [
+            "UPDATE orders SET paid = true",
+            "SELECT 1; SELECT 2",
+            "WITH gone AS (DELETE FROM orders RETURNING *) SELECT * FROM gone",
+            "SELECT * FROM orders FOR UPDATE",
+            "SELECT nextval('seq')",
+            "SELECT * FROM custom_function()",
+            "SELECT :minimum",
+            "VALUES (1)",
+        ] {
+            assert_eq!(
+                require_refresh_select(Engine::Postgres, sql)
+                    .unwrap_err()
+                    .code,
+                "refresh_select",
+                "{sql}"
+            );
+        }
+        assert!(require_refresh_select(Engine::Mysql, "SELECT @value := 1").is_err());
+        assert!(
+            require_refresh_select(Engine::Mysql, "SELECT 1 INTO OUTFILE '/tmp/data'").is_err()
+        );
+    }
 
     #[test]
     fn production_limits_checks_to_the_actual_statements_and_outer_where() {

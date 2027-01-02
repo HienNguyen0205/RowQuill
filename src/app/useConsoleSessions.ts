@@ -6,6 +6,7 @@ import * as ipc from '../ipc/client';
 import { engineOf } from '../features/connections/connections';
 import { errorMessage, type AppError, type ConnectionProfile, type ExplainMode, type QueryEvent, type QueryMode, type QueryParameterValue, type QueryParameterValues, type SessionStatus, type StatementSpan, type TransactionAction, type TxEvent, type WriteReview } from '../ipc/contracts';
 import { holdsWork as statusHoldsWork, type ConsoleTab } from './workspaceModel';
+import { refreshCancelled, type RefreshResult, type RefreshSource } from '../features/operations/refresh';
 
 interface ActiveRun { id: string; started: boolean; cancelled: boolean; closed?: boolean; invalidated?: boolean }
 interface ToolRun { opening: boolean }
@@ -198,7 +199,41 @@ export function useConsoleSessions({ profiles, tabs, currentTab, changeTab, noti
     sessionTools.current.delete(id);
     if (pendingParameters.current?.tabId === id) finishParameters(null);
     acknowledgements.current.delete(id);
+    if (ipc.desktopAvailable) void ipc.releaseResult(`refresh:${id}`).catch(() => {});
     forgetSession(id);
+  }
+
+  function sameRefreshScope(snapshot: ConsoleTab) {
+    const current = currentTab(snapshot.id);
+    return current && !current.table && !isBusy(snapshot.id) && current.connectionId === snapshot.connectionId
+      && current.text === snapshot.text && current.selection.anchorUtf16 === snapshot.selection.anchorUtf16
+      && current.selection.focusUtf16 === snapshot.selection.focusUtf16;
+  }
+
+  async function resolveRefresh(snapshot: ConsoleTab): Promise<RefreshSource> {
+    const profile = profiles.find(item => item.id === snapshot.connectionId);
+    if (!profile || !sameRefreshScope(snapshot)) throw refreshCancelled;
+    const span = await ipc.resolveStatement(snapshot.text, snapshot.selection, engineOf(profile));
+    if (!sameRefreshScope(snapshot)) throw refreshCancelled;
+    return { kind: 'console', tabId: snapshot.id, profileId: profile.id, sql: snapshot.text.slice(span.startUtf16, span.endUtf16) };
+  }
+
+  function publishRefresh(snapshot: ConsoleTab, source: RefreshSource, runId: string, refreshed: RefreshResult) {
+    const profile = profiles.find(item => item.id === snapshot.connectionId);
+    if (!profile || !sameRefreshScope(snapshot) || source.kind !== 'console' || source.profileId !== profile.id) return false;
+    changeTab(snapshot.id, item => ({
+      ...item,
+      result: { ...emptyResult, ...refreshed, status: 'succeeded', displayedRows: refreshed.rows.length },
+      resultId: runId,
+      resultView: item.resultId && JSON.stringify(item.result.columns) === JSON.stringify(refreshed.columns) ? item.resultView : runId,
+      resultSource: `${profile.label} / ${profile.database}`,
+      resultQuery: { sql: source.sql, profileId: source.profileId },
+      queryDeadline: undefined,
+      plan: undefined,
+      planSource: undefined,
+      issue: undefined,
+    }));
+    return true;
   }
 
   async function requestParameters(profile: ConnectionProfile, tabId: string, sql: string, active: () => boolean) {
@@ -385,7 +420,9 @@ export function useConsoleSessions({ profiles, tabs, currentTab, changeTab, noti
         if (!confirmed || !sameScope() || sessions.current.get(snapshot.id) !== session) { withdraw(); return; }
       }
       acknowledgements.current.delete(snapshot.id);
-      changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, closedByCancel: false, resultId: context.id, resultSource: source, issue: undefined, plan: undefined, planSource: undefined }));
+      changeTab(snapshot.id, item => ({ ...item, result: { ...emptyResult, status: 'running' }, closedByCancel: false, resultId: context.id, resultView: context.id, resultSource: source,
+        resultQuery: mode === 'statement' && !options.commit && parameters === undefined ? { sql, profileId: profile.id } : undefined,
+        issue: undefined, plan: undefined, planSource: undefined }));
       context.started = true;
       await ipc.startQuery(session, context.id, snapshot.id, sql, event => handle(event, span), mode, span, review?.reviewId, parameters);
       if (context.closed) { await ipc.releaseResult(snapshot.id); return; }
@@ -557,5 +594,5 @@ export function useConsoleSessions({ profiles, tabs, currentTab, changeTab, noti
     }
   }
 
-  return { acknowledge, hasSession, isQuerying, isToolRunning, isToolStoppable, isBusy, holdsWork, liveStatuses, run, cancel, stopAll, transaction, prepareExplain, explainPrompt, finishExplainPrompt, close, forgetSession, parameterPrompt, finishParameters, forgetParameters, reviewPrompt, finishReview, invalidateReview, invalidateData, warningTabs, snoozeIdle, setIdleMinutes };
+  return { acknowledge, hasSession, isQuerying, isToolRunning, isToolStoppable, isBusy, holdsWork, liveStatuses, run, cancel, stopAll, transaction, prepareExplain, explainPrompt, finishExplainPrompt, close, forgetSession, parameterPrompt, finishParameters, forgetParameters, reviewPrompt, finishReview, invalidateReview, invalidateData, warningTabs, snoozeIdle, setIdleMinutes, resolveRefresh, publishRefresh };
 }

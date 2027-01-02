@@ -23,6 +23,7 @@ git2 = { version = "0.22", default-features = false }
 mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
 open = { version = "5", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["form", "rustls-no-provider"] }
+rust_xlsxwriter = { version = "0.109", features = ["constant_memory"] }
 rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
 russh = { version = "0.67.1", default-features = false, features = ["ring", "key-rsa", "key-ecdsa", "key-encryption", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "hash-sha1"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -42,7 +43,9 @@ uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 
 [dev-dependencies]
+calamine = "0.41"
 rand = "0.10"
+zip = { version = "9.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 keyring-core = "1.1"

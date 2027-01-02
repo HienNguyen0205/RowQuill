@@ -1,6 +1,7 @@
 //! Drives the write paths of a production profile through the real drivers.
 use crate::{
     catalog::{ObjectKind, ObjectRef},
+    column_filters::{ColumnRule, ColumnRuleGroup, ValueType},
     console_safety::only_rollback,
     data_tools::{self, ImportMapping},
     driver,
@@ -16,7 +17,7 @@ use crate::{
     profiles::{ConnectionProfile, Engine, Profiles},
     query::{QueryEvent, QueryMode, RunStatus, SessionStatus},
     review::{self, QueryRequest},
-    secrets::MemorySecrets,
+    secrets::{CredentialStore, MemorySecrets},
     session::Sessions,
     transaction_events::TxKind,
     workspace::{Draft, Layout, Workspace, WorkspaceSnapshot},
@@ -26,6 +27,9 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 const OWNER: &str = "main";
+
+/// The MySQL fixture has one schema, and any change to it ends every open review.
+pub(crate) static MYSQL_SCHEMA: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Production {
     _directory: tempfile::TempDir,
@@ -62,9 +66,11 @@ impl Production {
                 ],
             )
             .unwrap();
+        let secrets = MemorySecrets::default();
+        secrets.put(&profile.id, password).unwrap();
         Self {
             safety: Safety::new(workspace),
-            profiles: Arc::new(Profiles::open(&path, Arc::new(MemorySecrets::default())).unwrap()),
+            profiles: Arc::new(Profiles::open(&path, Arc::new(secrets)).unwrap()),
             sessions: Arc::new(Sessions::default()),
             password: password.map(str::to_owned),
             table: format!("rq_prod_{}", Uuid::new_v4().simple()),
@@ -241,6 +247,7 @@ impl Production {
     async fn rows(&self) -> Vec<Vec<Option<String>>> {
         let request = TableBrowseRequest {
             object: self.object(),
+            column_rules: vec![],
             filters: vec![],
             sort: vec![],
             cursor: None,
@@ -432,6 +439,7 @@ async fn production_writes(profile: ConnectionProfile, password: Option<&str>) {
         prod.credentials(),
         &TableBrowseRequest {
             object: prod.object(),
+            column_rules: vec![],
             filters: vec![],
             sort: vec![],
             cursor: None,
@@ -498,6 +506,57 @@ async fn production_writes(profile: ConnectionProfile, password: Option<&str>) {
         prod.rows().await,
         cells(&[("1", "one"), ("4", "grid"), ("5", "csv")])
     );
+
+    // Column conditions share paging and the existing engine-specific scalar rendering.
+    let mut page_request = TableBrowseRequest {
+        object: prod.object(),
+        filters: Vec::new(),
+        column_rules: vec![
+            ColumnRuleGroup {
+                column: "note".into(),
+                rules: vec![
+                    ColumnRule::OneOf {
+                        values: vec!["grid".into(), "one".into()],
+                    },
+                    ColumnRule::Contains {
+                        value: "csv".into(),
+                    },
+                    ColumnRule::Contains {
+                        value: "O'Reilly%_".into(),
+                    },
+                ],
+            },
+            ColumnRuleGroup {
+                column: "id".into(),
+                rules: vec![ColumnRule::Gt {
+                    value: "1".into(),
+                    kind: ValueType::Number,
+                }],
+            },
+        ],
+        sort: Vec::new(),
+        cursor: None,
+        page_size: 1,
+    };
+    let first_page = driver::browse(&prod.profile, prod.credentials(), &page_request)
+        .await
+        .unwrap();
+    assert_eq!(first_page.rows[0].cells, cells(&[("4", "grid")]).remove(0));
+    assert_eq!(first_page.next_cursor, Some(1));
+    page_request.cursor = first_page.next_cursor;
+    let second_page = driver::browse(&prod.profile, prod.credentials(), &page_request)
+        .await
+        .unwrap();
+    assert_eq!(second_page.rows[0].cells, cells(&[("5", "csv")]).remove(0));
+    assert!(second_page.next_cursor.is_none());
+    page_request.column_rules[0].rules = vec![ColumnRule::OneOf {
+        values: (0..101).map(|value| value.to_string()).collect(),
+    }];
+    let error = driver::browse(&prod.profile, prod.credentials(), &page_request)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "column_filter");
 
     // Without a place to record the intent, nothing new is written and ROLLBACK still runs.
     prod.reviewed(&session, "BEGIN", QueryMode::Statement).await;
@@ -589,9 +648,7 @@ async fn postgres_production_writes_follow_the_lease() {
     drop_database(&admin, &database).await;
 }
 
-#[tokio::test]
-#[ignore = "requires a disposable MySQL server with TLS on loopback"]
-async fn mysql_production_writes_follow_the_lease() {
+fn mysql_profile() -> (ConnectionProfile, String) {
     let port: u16 = std::env::var("ROWQUILL_TEST_MYSQL_PORT")
         .expect("disposable MySQL")
         .parse()
@@ -604,6 +661,14 @@ async fn mysql_production_writes_follow_the_lease() {
         "environment": "production", "saveHistory": false
     }))
     .unwrap();
+    (profile, password)
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_production_writes_follow_the_lease() {
+    let _schema = MYSQL_SCHEMA.lock().await;
+    let (profile, password) = mysql_profile();
     production_writes(profile, Some(&password)).await;
 }
 
@@ -756,4 +821,302 @@ fn s04_masking_holds_saved_sql_until_it_is_reviewed() {
     let restored = workspace.restore().unwrap().unwrap();
     assert_eq!(restored.tabs.len(), 1);
     assert!(!restored.hidden_drafts);
+}
+
+/// A value picked from the grid must select the rows that show it, whatever its type.
+async fn picked_values_find_their_rows(prod: &Production, columns: &str, rows: &[&str]) {
+    prod.trust().await;
+    prod.unlock().await;
+    let session = prod.session().await;
+    let table = &prod.table;
+    for sql in [
+        format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY, {columns})"),
+        format!("INSERT INTO {table} VALUES {}", rows.join(", ")),
+    ] {
+        let run = prod.reviewed(&session, &sql, QueryMode::Statement).await;
+        assert_eq!(run.error, None, "{sql}");
+    }
+    let browse = async |column_rules| {
+        let request = TableBrowseRequest {
+            object: prod.object(),
+            column_rules,
+            filters: vec![],
+            sort: vec![],
+            cursor: None,
+            page_size: 50,
+        };
+        driver::browse(&prod.profile, prod.credentials(), &request)
+            .await
+            .unwrap()
+    };
+    let page = browse(vec![]).await;
+    assert_eq!(page.rows.len(), rows.len());
+    let browse = &browse;
+    let page = &page;
+    let filterable = page.table.columns.iter().enumerate();
+    let filterable = filterable.filter(|(_, column)| column.input_type.is_some());
+    let checks = filterable.flat_map(|(index, column)| {
+        page.rows.iter().map(move |row| async move {
+            let value = &row.cells[index];
+            let rule = match value.clone() {
+                Some(value) => ColumnRule::OneOf {
+                    values: vec![value],
+                },
+                None => ColumnRule::IsNull,
+            };
+            let found = browse(vec![ColumnRuleGroup {
+                column: column.name.clone(),
+                rules: vec![rule],
+            }])
+            .await;
+            let shown = page.rows.iter().filter(|row| row.cells[index] == *value);
+            assert_eq!(
+                found.rows.iter().map(|row| &row.cells).collect::<Vec<_>>(),
+                shown.map(|row| &row.cells).collect::<Vec<_>>(),
+                "{} = {value:?}",
+                column.name
+            );
+        })
+    });
+    futures_util::future::join_all(checks).await;
+    // Nothing samples the clock here, and the app ends a lease after ten seconds without a sample.
+    prod.unlock().await;
+    prod.reviewed(
+        &session,
+        &format!("DROP TABLE {table}"),
+        QueryMode::Statement,
+    )
+    .await;
+}
+
+/// Refresh reads committed data in a session of its own, which cannot write.
+async fn refresh_reads_apart(prod: &Production, slow: &str) {
+    use crate::background_refresh::{RefreshJobs, RefreshScope, read};
+    prod.trust().await;
+    prod.unlock().await;
+    let session = prod.session().await;
+    let table = &prod.table;
+    for sql in [
+        format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY, note VARCHAR(20))"),
+        format!("INSERT INTO {table} VALUES (1, 'committed')"),
+        "BEGIN".into(),
+        format!("UPDATE {table} SET note = 'open' WHERE id = 1"),
+    ] {
+        prod.reviewed(&session, &sql, QueryMode::Statement).await;
+    }
+    let jobs = RefreshJobs::default();
+    let target = prod.safety.verified_refresh_target(&prod.profile).unwrap();
+    let masking = prod
+        .safety
+        .workspace
+        .masking_lease(&prod.profile.id)
+        .unwrap();
+    let revision = prod.safety.revision(&prod.profile.id);
+    let refresh = async |id, sql: &str, revision| {
+        let mut job = jobs.start(OWNER, id, &prod.profile.id).unwrap();
+        let scope = RefreshScope {
+            profile: &prod.profile,
+            revision,
+            expected: &target,
+            sql: sql.to_owned(),
+        };
+        read(
+            &prod.sessions,
+            &prod.profiles,
+            &prod.safety,
+            &mut job,
+            scope,
+            &masking,
+        )
+        .await
+    };
+    let select = format!("SELECT id, note FROM {table}");
+    let result = refresh(Uuid::new_v4(), &select, revision).await.unwrap();
+    assert_eq!(result.columns, ["id", "note"]);
+    assert_eq!(result.rows, cells(&[("1", "committed")]));
+    let write = format!("DELETE FROM {table}");
+    assert!(refresh(Uuid::new_v4(), &write, revision).await.is_err());
+    assert_eq!(
+        code(refresh(Uuid::new_v4(), &select, revision + 1).await),
+        "refresh_policy_changed"
+    );
+    let id = Uuid::new_v4();
+    let started = std::time::Instant::now();
+    let (stopped, ()) = tokio::join!(refresh(id, slow, revision), async {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        jobs.cancel(OWNER, id);
+    });
+    assert_eq!(code(stopped), "refresh_cancelled");
+    assert!(started.elapsed() < Duration::from_secs(8));
+    // The user's transaction was never borrowed.
+    let undone = prod.run(&session, "ROLLBACK").await.unwrap();
+    assert_eq!(undone.session, SessionStatus::Idle);
+    assert_eq!(prod.rows().await, cells(&[("1", "committed")]));
+    prod.reviewed(
+        &session,
+        &format!("DROP TABLE {table}"),
+        QueryMode::Statement,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_analysis_reads_match_the_grid() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("shop.sqlite");
+    let prod = Production::open(sqlite_profile(&path), None).await;
+    picked_values_find_their_rows(
+        &prod,
+        "amount REAL, big INTEGER, note TEXT, anything NUMERIC",
+        &[
+            "(1, 1.0, 9223372036854775807, 'O''Reilly', 0.1)",
+            "(2, 1e20, -5, '', 'text')",
+            "(3, 0.30000000000000004, 0, '%_', 1e-7)",
+            "(4, NULL, NULL, NULL, NULL)",
+        ],
+    )
+    .await;
+    // A writer and a reader share one file, so the open transaction must not block the read.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("PRAGMA journal_mode = WAL")
+        .unwrap();
+    refresh_reads_apart(
+        &prod,
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000000000) SELECT sum(i) FROM n",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL server"]
+async fn postgres_analysis_reads_match_the_grid() {
+    let (admin, profile, password) = own_database().await;
+    let prod = Production::open(profile, password.as_deref()).await;
+    picked_values_find_their_rows(
+        &prod,
+        "flag boolean, big bigint, amount numeric(20,2), ratio float8, small float4, day date, at timestamptz, clock time, code varchar(20), pad char(5), doc jsonb, uid uuid, span interval",
+        &[
+            "(1, true, 9223372036854775807, 93.50, 0.1, 0.1, '2027-01-02', '2027-01-02 08:00+07', '08:00', 'O''Reilly', 'ab', '{\"b\": 1, \"a\": null}', '6f9619ff-8b86-d011-b42d-00c04fc964ff', '1 day 02:00')",
+            "(2, false, -5, 1234567890123456.78, 1e20, 1e-5, '1999-12-31', '2027-07-02 08:00:00.123456+00', '23:59:59.5', '', '', '[]', '00000000-0000-0000-0000-000000000000', '-3 mons')",
+            "(3, NULL, NULL, NULL, 'NaN', 'Infinity', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+        ],
+    )
+    .await;
+    refresh_reads_apart(&prod, "SELECT pg_sleep(20)").await;
+    drop_database(&admin, &prod.profile.database).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server with TLS on loopback"]
+async fn mysql_analysis_reads_match_the_grid() {
+    let _schema = MYSQL_SCHEMA.lock().await;
+    let (profile, password) = mysql_profile();
+    let prod = Production::open(profile, Some(&password)).await;
+    picked_values_find_their_rows(
+        &prod,
+        "flag TINYINT(1), big BIGINT UNSIGNED, amount DECIMAL(20,2), ratio DOUBLE, small FLOAT, day DATE, at DATETIME(6), clock TIME, code VARCHAR(20), pad CHAR(5), doc JSON, yr YEAR, state ENUM('new','paid')",
+        &[
+            "(1, 1, 18446744073709551615, 93.50, 0.1, 0.1, '2027-01-02', '2027-01-02 08:00:00', '08:00:00', 'O''Reilly', 'ab', '{\"b\": 1, \"a\": null}', 2027, 'paid')",
+            "(2, 0, 5, 1234567890123456.78, 1e20, 0.3, '1999-12-31', '2027-07-02 08:00:00.123456', '-10:00:00', '', '', '[]', 1999, 'new')",
+            "(3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+        ],
+    )
+    .await;
+    refresh_reads_apart(&prod, "SELECT SLEEP(20)").await;
+}
+
+#[tokio::test]
+async fn a08_dashboards_keep_queries_and_refuse_the_thirteenth_widget() {
+    use crate::dashboards;
+    let directory = tempfile::tempdir().unwrap();
+    let mut profile = sqlite_profile(&directory.path().join("shop.sqlite"));
+    profile.save_history = true;
+    let prod = Production::open(profile, None).await;
+    let workspace = &prod.safety.workspace;
+    let list = || {
+        let items = dashboards::list(workspace, &prod.profiles, &prod.safety).unwrap();
+        serde_json::to_value(items).unwrap()
+    };
+    let change = |mut change: serde_json::Value| {
+        let current = list();
+        if let Some(dashboard) = current.get(0) {
+            for key in ["id", "revision"] {
+                if change.get(key).is_none() {
+                    change[key] = dashboard[key].clone();
+                }
+            }
+        }
+        dashboards::change(
+            workspace,
+            &prod.profiles,
+            &prod.safety,
+            serde_json::from_value(change).unwrap(),
+        )
+    };
+    let pin = |name: &str, sql: &str| serde_json::json!({ "kind": "addWidget", "name": name, "profileId": prod.profile.id, "sql": sql, "view": { "kind": "table" } });
+    change(serde_json::json!({ "kind": "create", "name": "Sales" })).unwrap();
+    assert_eq!(
+        code(change(pin("early", "SELECT 1"))),
+        "refresh_target_unverified"
+    );
+    prod.trust().await;
+    for sql in [
+        "DELETE FROM orders",
+        "SELECT :city",
+        "SELECT load_extension('x')",
+    ] {
+        assert_eq!(code(change(pin("unsafe", sql))), "refresh_select");
+    }
+    assert_eq!(
+        code(change(pin("secret", "SELECT 'password=hunter2'"))),
+        "dashboard_save_disabled"
+    );
+    for index in 0..12 {
+        change(pin(&format!("w{index}"), "SELECT 1")).unwrap();
+    }
+    assert_eq!(code(change(pin("w12", "SELECT 1"))), "dashboard_limit");
+    let widget = |index: usize| list()[0]["widgets"][index].clone();
+    change(
+        serde_json::json!({ "kind": "moveWidget", "widgetId": widget(11)["id"], "position": 0 }),
+    )
+    .unwrap();
+    assert_eq!(widget(0)["name"], "w11");
+    assert!(widget(0).get("sql").is_none());
+    assert_eq!(widget(0)["needsRelink"], false);
+    assert_eq!(
+        code(change(
+            serde_json::json!({ "kind": "rename", "name": "Old", "revision": 1 })
+        )),
+        "dashboard_changed"
+    );
+
+    // Formatting rules belong to the profile. Its widgets stay and wait for a new link.
+    let scope = || {
+        serde_json::from_value(serde_json::json!({ "profileId": prod.profile.id, "source": "orders", "columns": ["total"] }))
+            .unwrap()
+    };
+    let rule = |id: Uuid| serde_json::json!({ "kind": "gradient", "id": id, "column": 0, "target": "background" });
+    let rules = |count: usize| {
+        let rules = (0..count).map(|_| rule(Uuid::new_v4())).collect::<Vec<_>>();
+        serde_json::from_value(serde_json::json!({ "version": 1, "enabled": true, "rules": rules }))
+            .unwrap()
+    };
+    crate::view_rules::access(workspace, scope(), Some(rules(20))).unwrap();
+    assert_eq!(
+        code(crate::view_rules::access(
+            workspace,
+            scope(),
+            Some(rules(21))
+        )),
+        "view_rules"
+    );
+    prod.profiles.remove_profile(&prod.profile.id).unwrap();
+    let stored: u32 = workspace
+        .db()
+        .unwrap()
+        .query_row("SELECT count(*) FROM view_rules", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(stored, 0);
+    assert_eq!(widget(0)["needsRelink"], true);
 }

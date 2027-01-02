@@ -1,4 +1,5 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
+import type { WorkbookProgress, WorkbookSpec } from './contracts';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, CsvOptions, ExportReport, ExportSpec, HistoryCursor, HistoryFilter, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
 import type { EditBatch, EditReport, ExplainMode, ExplainPlan, QueryMode, QueryParameterValues, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
@@ -57,6 +58,8 @@ export const getObjectDetails = (object: ObjectRef) => invoke<ObjectDetails>('ge
 export const generateTableSql = (object: ObjectRef, kind: TemplateKind, columns?: string[]) =>
   invoke<SqlTemplate>('generate_table_sql', { object, kind, columns });
 export const gridPreferences = () => invoke<GridPreferences>('grid_preferences');
+export const viewRules = (scope: import('./contracts').ViewRuleScope, change?: import('./contracts').ViewRules) =>
+  invoke<import('./contracts').ViewRules>('view_rules', { scope, change });
 export const changeFavorite = (object: ObjectRef, action: FavoriteAction, expected: ConnectionProfile) => invoke<GridPreferences>('change_favorite', { object, action, expected });
 export const saveGridPins = (pins: GridPins, expected: ConnectionProfile) => invoke<GridPreferences>('save_grid_pins', { pins, expected });
 export const previewObject = (object: ObjectRef) => invoke<string>('preview_object', { object });
@@ -84,6 +87,13 @@ export const gitWorkspaceStatus = (repositoryId: string) => invoke<GitSnapshot>(
 export const gitWorkspaceDiff = (repositoryId: string, path: string, layer: GitLayer) => invoke<GitPatch>('git_workspace_diff', { repositoryId, path, layer });
 export const openGitSql = (repositoryId: string, path: string) => invoke<SqlFile>('open_git_sql', { repositoryId, path });
 export const inspectServerActivity = (connectionId: string) => invoke<ServerActivity>('inspect_server_activity', { connectionId });
+export const prepareRefresh = (source: import('../features/operations/refresh').RefreshSource, interval?: number) =>
+  invoke<import('../features/operations/refresh').RefreshPermission>('prepare_refresh', { source, interval });
+export const runRefresh = (source: import('../features/operations/refresh').RefreshSource, permission: import('../features/operations/refresh').RefreshPermission, runId: string, interval?: number) =>
+  invoke<import('../features/operations/refresh').RefreshResult>('run_refresh', { source, permission, runId, interval });
+export const cancelRefresh = (runId: string) => invoke<void>('cancel_refresh', { runId });
+export const dashboards = (change?: import('../features/operations/dashboard').DashboardChange) =>
+  invoke<import('../features/operations/dashboard').DashboardModel[]>('dashboards', { change });
 export const previewCrossSource = (jobId: string, request: JoinRequest) => invoke<JoinPreview>('preview_cross_source', { jobId, request });
 export const runCrossSource = (jobId: string, request: JoinRequest, previewId: string) =>
   invoke<JoinResult>('run_cross_source', { jobId, request, previewId });
@@ -115,6 +125,9 @@ export const explainQuery = (sessionId: SessionId, sql: string, mode: ExplainMod
 export const cancelExplain = (sessionId: SessionId) => invoke<void>('cancel_explain', { sessionId });
 export const releaseResult = (tabId: string) => invoke<void>('release_result', { tabId });
 export const exportResult = (spec: ExportSpec) => invoke<ExportReport | null>('export_result_csv', { spec });
+export const exportWorkbook = (exportId: string, spec: WorkbookSpec, progress: (progress: WorkbookProgress) => void) =>
+  invoke<ExportReport | null>('export_result_xlsx', { exportId, spec, channel: new Channel<WorkbookProgress>(progress) });
+export const cancelWorkbook = (exportId: string) => invoke<void>('cancel_result_xlsx', { exportId });
 export const exportResultText = (format: 'insert' | 'json' | 'markdown', text: string, runId?: string) =>
   invoke<boolean>('export_result_text', { format, text, runId });
 export const restoreWorkspace = () => invoke<WorkspaceSnapshot | null>('restore_workspace');

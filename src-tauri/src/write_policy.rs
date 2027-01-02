@@ -274,6 +274,25 @@ impl Safety {
         self.registry().revision(profile)
     }
 
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn verified_refresh_target(
+        &self,
+        profile: &ConnectionProfile,
+    ) -> Result<TargetIdentity, AppError> {
+        if self.registry().mismatches.contains_key(&profile.id) {
+            return Err(target_changed());
+        }
+        self.baseline(&profile.id)?
+            .filter(|target| target.has_physical_id() && target.describes(profile))
+            .ok_or_else(|| {
+                AppError::new(
+                    "refresh_target_unverified",
+                    "Verify the connection target in Connection safety before refreshing.",
+                    false,
+                )
+            })
+    }
+
     pub fn settings(&self, profile: &ConnectionProfile) -> Result<SafetySettings, AppError> {
         let db = self.workspace.db()?;
         db.query_row(
@@ -324,11 +343,12 @@ impl Safety {
             serde_json::to_string(&current.masking).map_err(|_| settings_error())? != mask;
         let save = || {
             self.workspace.db()?.execute(
-                "INSERT INTO safety_policies(profile_id, affected_rows_limit, idle_minutes, audit_enabled, masking_json, masking_review_required)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO safety_policies(profile_id, affected_rows_limit, idle_minutes, audit_enabled, masking_json, masking_review_required, views_revision)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
                    ON CONFLICT(profile_id) DO UPDATE SET affected_rows_limit=excluded.affected_rows_limit,
                    idle_minutes=excluded.idle_minutes, audit_enabled=excluded.audit_enabled, masking_json=excluded.masking_json,
-                   masking_review_required=max(safety_policies.masking_review_required, excluded.masking_review_required)",
+                   masking_review_required=max(safety_policies.masking_review_required, excluded.masking_review_required),
+                   views_revision = safety_policies.views_revision + excluded.views_revision",
                 params![profile.id, settings.affected_rows_limit.map(|limit| limit as i64), settings.idle_minutes,
                     settings.audit_enabled, mask, changed && settings.masking.is_some()]
             ).map_err(sqlite_error)?;

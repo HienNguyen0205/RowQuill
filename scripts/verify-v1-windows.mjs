@@ -218,10 +218,10 @@ try {
 
   const verified = new DatabaseSync(join(root, 'workspace.sqlite'), { readOnly: true });
   try {
-    assert.equal(verified.prepare('PRAGMA user_version').get().user_version, 7);
+    assert.equal(verified.prepare('PRAGMA user_version').get().user_version, 8);
     assert.equal(verified.prepare('SELECT count(*) AS count FROM query_history').get().count, 1);
   } finally { verified.close(); }
-  passed('A5: migrated SQLite schema is version 7 and opt-out kept history at one row');
+  passed('A5: migrated SQLite schema is version 8 and opt-out kept history at one row');
 
   await page.locator('summary[aria-label="Cài đặt"]').click();
   await page.getByRole('combobox', { name: 'Ngôn ngữ giao diện' }).selectOption('en-US');
@@ -233,7 +233,7 @@ try {
   await expect(truncated).toBeVisible({ timeout: 15000 });
   await queryGrid.press('Control+End');
   await expect(queryGrid.getByRole('rowheader', { name: '10000', exact: true })).toBeVisible();
-  const largeTab = await page.getByRole('tab', { selected: true }).getAttribute('id');
+  const largeTab = await page.getByRole('tablist', { name: 'SQL consoles' }).getByRole('tab', { selected: true }).getAttribute('id');
   await page.getByRole('tab', { name: 'MVP draft' }).click();
   await page.locator(`#${largeTab}`).click();
   await expect(truncated).toBeVisible();

@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
+const consoleTabs = (page: Page) => page.getByRole('tablist', { name: 'SQL consoles' }).getByRole('tab');
+
 test('restores draft, pane size and theme after a reload', async ({ page }) => {
   await mountFixture(page);
   await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
@@ -264,11 +266,11 @@ test('opens one new console when the removed connection had the only tab', async
   await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
   await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
   await page.getByRole('treeitem', { name: 'orders' }).press('Enter');
-  await expect(page.getByRole('tab')).toHaveText(['Console 1', 'orders']);
+  await expect(consoleTabs(page)).toHaveText(['Console 1', 'orders']);
   await page.getByRole('button', { name: 'Close Console 1' }).click();
   answerPrompts(page, true);
   await chooseRemove(page);
-  await expect(page.getByRole('tab')).toHaveText(['Console 2']);
+  await expect(consoleTabs(page)).toHaveText(['Console 2']);
   await expect(page.getByRole('tab', { selected: true })).toHaveCount(1);
   await expect(page.getByRole('textbox', { name: 'SQL editor input' })).toBeVisible();
 });
@@ -276,7 +278,7 @@ test('opens one new console when the removed connection had the only tab', async
 test('keeps the end of a query while another tab is closed', async ({ page }) => {
   await startQuery(page, { holdQuery: true });
   await page.getByRole('button', { name: 'New console' }).click();
-  await expect(page.getByRole('tab')).toHaveCount(2);
+  await expect(consoleTabs(page)).toHaveCount(2);
   await page.evaluate(() => {
     (window as unknown as { __rowquillFixture: { finishQuery(status: string): void } }).__rowquillFixture.finishQuery('succeeded');
     document.querySelector<HTMLElement>('[aria-label="Close Console 2"]')!.click();
@@ -285,7 +287,7 @@ test('keeps the end of a query while another tab is closed', async ({ page }) =>
   await expect(page.getByRole('button', { name: /^Run/ })).toBeEnabled();
   answerPrompts(page, true);
   await page.getByRole('button', { name: 'Close Console 1' }).click();
-  await expect(page.getByRole('tab')).toHaveText(['Console 3']);
+  await expect(consoleTabs(page)).toHaveText(['Console 3']);
   await expect(page.getByRole('tab', { selected: true })).toHaveCount(1);
 });
 
@@ -321,7 +323,7 @@ test('takes no input while a connection is being removed', async ({ page }) => {
   await page.keyboard.press('ControlOrMeta+Enter');
   await page.keyboard.press('ControlOrMeta+t');
   expect(await invocations(page)).not.toContain('open_session');
-  await expect(page.getByRole('tab')).toHaveCount(1);
+  await expect(consoleTabs(page)).toHaveCount(1);
   await expect(page.getByRole('dialog', { name: 'Removing connection' })).toBeVisible();
   await closeWindow(page);
   await expect.poll(() => invocations(page)).toContain('plugin:window|destroy');
@@ -519,7 +521,7 @@ test('E08 reopens closed consoles in reverse order without running them', async 
   await page.getByRole('button', { name: 'New console', exact: true }).click();
   await page.getByRole('button', { name: 'Close Console 1' }).click();
   await page.getByRole('button', { name: 'Close Console 2' }).click();
-  await expect(page.getByRole('tab')).toHaveCount(1);
+  await expect(consoleTabs(page)).toHaveCount(1);
   const sql = page.getByRole('region', { name: 'SQL editor' });
   await reopen(page);
   await expect(page.getByRole('tab', { name: /Console 2/ })).toHaveAttribute('aria-selected', 'true');
@@ -530,7 +532,7 @@ test('E08 reopens closed consoles in reverse order without running them', async 
   await expect(page.getByRole('button', { name: 'Read-only console' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('combobox', { name: 'Console connection' }).locator('option:checked')).toHaveText('Local PostgreSQL / postgres');
   await reopen(page);
-  await expect(page.getByRole('tab')).toHaveCount(3);
+  await expect(consoleTabs(page)).toHaveCount(3);
   expect(await invocations(page)).not.toContain('open_session');
   expect(await invocations(page)).not.toContain('start_query');
 });
@@ -560,7 +562,7 @@ test('E08 keeps nothing from a close that was declined and disconnects a removed
   page.on('dialog', prompt => { void (accept ? prompt.accept() : prompt.dismiss()); });
   await page.getByRole('button', { name: 'Close Console 1' }).click();
   await reopen(page);
-  await expect(page.getByRole('tab')).toHaveCount(1);
+  await expect(consoleTabs(page)).toHaveCount(1);
   accept = true;
   await page.getByRole('button', { name: 'Close Console 1' }).click();
   await expect(page.getByText('In transaction', { exact: true })).toHaveCount(0);

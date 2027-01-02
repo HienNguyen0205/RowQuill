@@ -331,6 +331,12 @@ impl MaskLease {
             .filters
             .iter()
             .map(|filter| filter.column.as_str())
+            .chain(
+                request
+                    .column_rules
+                    .iter()
+                    .map(|group| group.column.as_str()),
+            )
             .chain(request.sort.iter().map(|sort| sort.column.as_str()))
             .any(|column| self.masks(&origin(column)))
         {

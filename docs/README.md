@@ -15,6 +15,7 @@
 | [Connections and storage](guides/connections.md) | Configure TLS and SSH, protect production, locate workspace data |
 | [SQL console](guides/sql.md) | Run statements and scripts, supply parameters, manage sessions, inspect SQL files |
 | [Tables and exports](guides/tables.md) | Follow keys, review edits, import data, choose between grid and full-table export |
+| [Data analysis](guides/analytics.md) | Filter columns, format cells, chart and pivot results, export Excel and refresh dashboards |
 | [Comparison tools](guides/compare.md) | Compare results, plans, tables and schemas, join two sources |
 | [Keyboard shortcuts](guides/shortcuts.md) | Navigate panels, open tools and change bindings |
 

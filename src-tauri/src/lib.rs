@@ -1,6 +1,11 @@
 pub mod audit;
+#[cfg(any(feature = "desktop", test))]
+mod background_refresh;
 pub mod catalog;
+pub mod column_filters;
 mod console_safety;
+#[cfg(any(feature = "desktop", test))]
+mod dashboards;
 pub mod data_tools;
 mod deadline;
 pub mod debugger;
@@ -42,8 +47,12 @@ pub mod targets;
 #[cfg(any(feature = "desktop", test))]
 mod templates;
 mod transaction_events;
+#[cfg(any(feature = "desktop", test))]
+mod view_rules;
 pub mod workspace;
 pub mod write_policy;
+#[cfg(any(feature = "desktop", test))]
+mod xlsx;
 
 #[cfg(feature = "desktop")]
 mod ipc;
@@ -90,6 +99,9 @@ pub fn run() {
                     sessions.close_owner(webview.label());
                 }
                 if let Some(jobs) = webview.try_state::<ipc_debugger::DebuggerJobs>() {
+                    jobs.close_owner(webview.label());
+                }
+                if let Some(jobs) = webview.try_state::<background_refresh::RefreshJobs>() {
                     jobs.close_owner(webview.label());
                 }
                 if let Some(safety) = webview.try_state::<write_policy::Safety>() {
@@ -151,9 +163,11 @@ pub fn run() {
             app.manage(workspace);
             app.manage(ipc::OpenedSqlFiles::default());
             app.manage(Arc::new(export::ResultCache::default()));
+            app.manage(ipc::WorkbookExports::default());
             app.manage(ipc_tools::ImportDraft::default());
             app.manage(ipc_tools::ExportJobs::default());
             app.manage(ipc_operations::GitSelection::default());
+            app.manage(background_refresh::RefreshJobs::default());
             app.manage(ipc_cross_source::CrossSourceJobs::default());
             app.manage(ipc_debugger::DebuggerJobs::default());
             app.manage(ipc_entra::EntraJobs::default());
@@ -192,6 +206,10 @@ pub fn run() {
             ipc_operations::git_workspace_diff,
             ipc_operations::open_git_sql,
             ipc_operations::inspect_server_activity,
+            ipc_operations::prepare_refresh,
+            ipc_operations::run_refresh,
+            ipc_operations::cancel_refresh,
+            ipc_operations::dashboards,
             ipc_cross_source::preview_cross_source,
             ipc_cross_source::run_cross_source,
             ipc_cross_source::cancel_cross_source,
@@ -236,12 +254,15 @@ pub fn run() {
             ipc::browse_table,
             ipc::apply_table_edits,
             ipc::export_result_csv,
+            ipc::export_result_xlsx,
+            ipc::cancel_result_xlsx,
             ipc::export_result_text,
             ipc::release_result,
             ipc::save_workspace,
             ipc::restore_workspace,
             ipc::productivity_settings,
             ipc::grid_preferences,
+            ipc::view_rules,
             ipc::change_favorite,
             ipc::save_grid_pins,
             ipc::save_productivity_settings,

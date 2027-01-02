@@ -51,6 +51,7 @@ fn relation(schema: &str, name: &str, columns: &[&str]) -> RelationShape {
 fn page_request(object: &ObjectRef) -> TableBrowseRequest {
     TableBrowseRequest {
         object: object.clone(),
+        column_rules: vec![],
         filters: vec![],
         sort: vec![],
         cursor: None,

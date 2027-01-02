@@ -97,6 +97,7 @@ async fn browse_stops_on_the_server() {
         },
         cursor: None,
         page_size: 1,
+        column_rules: vec![],
         filters: Vec::new(),
         sort: Vec::new(),
     };
@@ -165,6 +166,7 @@ async fn finished_reads_commit_before_they_disconnect() {
         object: object.clone(),
         cursor: None,
         page_size: 1,
+        column_rules: vec![],
         filters: Vec::new(),
         sort: Vec::new(),
     };

@@ -7,6 +7,9 @@ export interface ConsoleTab extends WorkspaceDraft {
   pinned?: ResultSnapshot;
   resultId?: string;
   resultSource?: string;
+  resultQuery?: { sql: string; profileId: string };
+  /** Names the grid view. A refresh with the same columns keeps its filters, sorting and charts. */
+  resultView?: string;
   issue?: { offset: number; message: string };
   preview?: boolean;
   restored?: boolean;

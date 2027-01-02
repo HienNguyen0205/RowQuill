@@ -171,6 +171,49 @@ test('large results stay virtualized and export exactly the visible rows and col
   expect(spec.columnIds).not.toContain(1);
 });
 
+test('A06 selects Excel sheets in statement order and cancels an unfinished workbook', async ({ page }) => {
+  await mountFixture(page, { multipleResults: true, slowExport: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ }).click();
+  const exportResults = page.getByRole('button', { name: 'Export results' });
+  await expect(exportResults).toBeEnabled();
+  const statement = page.getByRole('combobox', { name: 'Statement result' });
+  const filter = page.getByRole('textbox', { name: 'Filter loaded rows' });
+  await filter.fill('30');
+  await expect(page.getByText('1 shown · 30 loaded')).toBeVisible();
+  await page.getByRole('button', { name: 'Visible columns' }).click();
+  await page.getByRole('checkbox', { name: 'customer 2', exact: true }).uncheck();
+  await statement.selectOption('1');
+  await filter.fill('20');
+  await expect(page.getByText('1 shown · 30 loaded')).toBeVisible();
+  await statement.selectOption('0');
+  await expect(filter).toHaveValue('30');
+  await statement.selectOption('1');
+  await expect(filter).toHaveValue('20');
+
+  await exportResults.click();
+  const dialog = page.getByRole('dialog', { name: 'Export results' });
+  await dialog.getByRole('combobox', { name: 'Format' }).selectOption('xlsx');
+  await expect(dialog.getByRole('checkbox', { name: /^Result 2/ })).toBeChecked();
+  await dialog.getByRole('checkbox', { name: /^Result 1/ }).check();
+  await expect(dialog).toContainText('SQL NULL values are written as blank cells.');
+  await dialog.getByRole('button', { name: 'Choose file…' }).click();
+  await expect(dialog.getByLabel('Export progress')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel export' }).click();
+  await expect(dialog.getByLabel('Export progress')).toHaveCount(0);
+  await expect(page.getByText('2 rows exported')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Choose file…' }).click();
+  await expect(page.getByText('2 rows exported')).toBeVisible();
+  const specs = await page.evaluate(() => (window as unknown as { __rowquillFixture: { workbookExports: unknown[] } }).__rowquillFixture.workbookExports);
+  expect(specs).toHaveLength(2);
+  for (const spec of specs) {
+    expect(spec).toMatchObject({ sheets: [
+      { resultIndex: 0, name: 'Result 1', rowIds: [29], columnIds: [0] },
+      { resultIndex: 1, name: 'Result 2', rowIds: [19], columnIds: [0, 1] },
+    ] });
+  }
+});
+
 test('the grid stays in place when the query finishes', async ({ page }) => {
   await mountFixture(page, { holdQuery: true });
   await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
@@ -258,6 +301,9 @@ test('keeps rows interactive and only animates the first 12 rows of each result 
     };
   });
   await mountFixture(page, { multipleResults: true });
+  // Twelve rows have to be rendered, including the ones just outside the view.
+  const splitter = page.getByRole('separator', { name: 'Results height' });
+  for (let step = 0; step < 6; step++) await splitter.press('ArrowUp');
   await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
   await page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ }).click();
   const grid = page.getByRole('grid', { name: 'Query result grid' });
@@ -295,4 +341,105 @@ test('keeps rows interactive and only animates the first 12 rows of each result 
   await expect(grid.getByRole('columnheader', { name: 'n', exact: true })).toBeVisible();
   await grid.getByRole('columnheader', { name: 'n', exact: true }).click();
   expect(await readAnimations()).toHaveLength(24);
+});
+
+test('A03 charts share filtered rows, render four chart types, and never rerun the query', async ({ page }) => {
+  const label = '<img src=x onerror=alert(1)>';
+  await mountFixture(page, { analysisRows: {
+    columns: ['city', 'orders', 'revenue', 'zero'], truncated: true,
+    rows: [['Cần Thơ', '2', '20.20', '0'], ['Cần Thơ', '3', '13.45', '0'], ['Hà Nội', '4', '39.60', '0'], [label, '1', '5.00', '0']],
+  } });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ }).click();
+  await page.getByRole('tab', { name: 'Grid', exact: true }).press('ArrowRight');
+  await expect(page.getByRole('tab', { name: 'Chart', exact: true })).toBeFocused();
+  const chart = page.getByRole('region', { name: 'Chart', exact: true });
+  const kind = chart.getByRole('combobox', { name: 'Chart type' });
+  const x = chart.getByRole('combobox', { name: 'X axis' });
+  const y = chart.getByRole('combobox', { name: 'Y axis' });
+  await y.selectOption({ label: 'revenue' });
+  await expect(chart.getByText('4 filtered rows · 4 loaded rows · Truncated')).toBeVisible();
+  await chart.getByText('Chart data', { exact: true }).press('Enter');
+  const data = chart.getByRole('table', { name: 'Chart data' });
+  await expect(data.getByRole('row', { name: /Cần Thơ/ })).toContainText('33.65');
+  await expect(data.getByText(label, { exact: true })).toBeVisible();
+  await expect(chart.locator('img')).toHaveCount(0);
+  await expect(chart.getByRole('img', { name: 'Bar chart' })).toBeVisible();
+  const plot = chart.locator('svg');
+  const initialWidth = (await plot.boundingBox())!.width;
+  await page.setViewportSize({ width: 940, height: 840 });
+  await expect.poll(async () => (await plot.boundingBox())?.width ?? initialWidth).toBeLessThan(initialWidth);
+  await kind.selectOption('line');
+  await expect(chart.getByRole('img', { name: 'Line chart' })).toBeVisible();
+  await kind.selectOption('pie');
+  await expect(chart.getByRole('img', { name: 'Pie chart' })).toBeVisible();
+  await y.selectOption({ label: 'zero' });
+  await expect(chart.getByRole('status')).toContainText('Pie requires a positive total.');
+  await kind.selectOption('scatter');
+  await expect(chart.getByRole('status')).toContainText('Scatter requires a numeric X axis.');
+  await x.selectOption({ label: 'orders' });
+  await y.selectOption({ label: 'revenue' });
+  await expect(chart.getByRole('img', { name: 'Scatter chart' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Filter loaded rows' }).fill('Cần Thơ');
+  await expect(chart.getByText('2 filtered rows · 4 loaded rows · Truncated')).toBeVisible();
+  expect(await page.evaluate(() => Reflect.get(window, '__rowquillFixture').queryRequests.length)).toBe(1);
+});
+
+test('A04 pivot supports keyboard setup, drag and drop, exact totals and drilldown', async ({ page }) => {
+  await mountFixture(page, { analysisRows: {
+    columns: ['city', 'revenue', 'area'], rows: [[null, '2', 'North'], ['NULL', '4', 'North'], ['NULL', '6', 'South'], ['NULL', '8', 'South']],
+  } });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ }).click();
+  await page.getByRole('tab', { name: 'Pivot', exact: true }).click();
+  const pivot = page.getByRole('region', { name: 'Pivot', exact: true });
+  const area = pivot.getByRole('button', { name: 'area', exact: true });
+  await area.press('Enter');
+  await pivot.getByRole('button', { name: 'Add to columns' }).press('Enter');
+  const table = pivot.getByRole('table', { name: 'Pivot table' });
+  await expect(table.getByRole('columnheader', { name: 'North', exact: true })).toBeVisible();
+  await pivot.getByRole('button', { name: 'Reset pivot' }).click();
+  await area.dragTo(pivot.getByRole('group', { name: 'Column fields' }));
+  await expect(table.getByRole('columnheader', { name: 'South', exact: true })).toBeVisible();
+  await pivot.getByRole('combobox', { name: 'Aggregation for revenue' }).selectOption('avg');
+  await expect(table.getByRole('rowheader', { name: 'NULL', exact: true })).toBeVisible();
+  await expect(table.getByRole('rowheader', { name: '"NULL"', exact: true })).toBeVisible();
+  await expect(table.getByRole('row', { name: /Grand total/ }).getByRole('cell', { name: '5', exact: true })).toBeVisible();
+  await table.getByRole('button', { name: /^Open matching rows · NULL · North/ }).click();
+  await expect(page.getByRole('tab', { name: 'Grid', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('1 shown · 4 loaded')).toBeVisible();
+  await page.getByRole('textbox', { name: 'Filter loaded rows' }).fill('nothing matches');
+  await page.getByRole('tab', { name: 'Pivot', exact: true }).click();
+  await expect(pivot.getByRole('status')).toContainText('No rows to pivot.');
+});
+
+test('A05 profile cancellation, column changes and drilldown stay on loaded rows', async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route(/analysis\.worker\.ts/, async route => {
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await mountFixture(page, { analysisRows: {
+    columns: ['value', 'label', 'empty'], rows: [['1', '😺', null], ['1', '😺', null], ['2', 'text', null], ['100', '👩🏽‍💻', null], [null, null, null]],
+  } });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ }).click();
+  await page.getByRole('tab', { name: 'Profile', exact: true }).click();
+  const profile = page.getByRole('region', { name: 'Profile', exact: true });
+  await profile.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(profile.getByRole('status')).toContainText('Analysis cancelled.');
+  release();
+  await profile.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(profile.getByRole('region', { name: 'Potential outliers' })).toContainText('100');
+  const column = profile.getByRole('combobox', { name: 'Profile column' });
+  await column.selectOption({ label: 'empty' });
+  await expect(profile.getByText('No distinct values.')).toBeVisible();
+  await column.selectOption({ label: 'value' });
+  await column.selectOption({ label: 'label' });
+  await expect(profile.getByRole('button', { name: 'Open matching rows · 👩🏽‍💻' })).toBeVisible();
+  await expect(profile.getByRole('region', { name: 'Potential outliers' })).toHaveCount(0);
+  await profile.getByRole('button', { name: 'Open matching rows · 😺' }).click();
+  await expect(page.getByText('2 shown · 5 loaded')).toBeVisible();
+  expect(await page.evaluate(() => Reflect.get(window, '__rowquillFixture').queryRequests.length)).toBe(1);
 });

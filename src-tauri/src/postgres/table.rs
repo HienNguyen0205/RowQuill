@@ -14,6 +14,8 @@ use tokio_postgres::{GenericClient, error::SqlState, types::ToSql};
 pub struct TableBrowseRequest {
     pub object: ObjectRef,
     pub filters: Vec<Filter>,
+    #[serde(default)]
+    pub column_rules: Vec<crate::column_filters::ColumnRuleGroup>,
     pub sort: Vec<Sort>,
     pub cursor: Option<u32>,
     pub page_size: u32,
@@ -419,6 +421,22 @@ pub async fn browse(
             predicates.push(filter_term(&field, typed));
         }
     }
+    let mut advanced_values = Vec::new();
+    let parameter_offset = params.len();
+    predicates.extend(crate::column_filters::predicates(
+        crate::profiles::Engine::Postgres,
+        columns,
+        &request.column_rules,
+        &mut |value| {
+            advanced_values.push(value);
+            format!("${}", parameter_offset + advanced_values.len())
+        },
+    )?);
+    params.extend(
+        advanced_values
+            .iter()
+            .map(|value| value as &(dyn ToSql + Sync)),
+    );
     let mut visited = HashSet::new();
     let mut order = Vec::new();
     for sort in &request.sort {

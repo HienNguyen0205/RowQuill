@@ -152,13 +152,7 @@ impl ResultCache {
                 None
             }
         });
-        let (data, masking) = snapshot.ok_or_else(|| {
-            AppError::new(
-                "result_unavailable",
-                "This result is no longer available to export. Run the statement again.",
-                true,
-            )
-        })?;
+        let (data, masking) = snapshot.ok_or_else(result_unavailable)?;
         drop(captures);
         if let Some(masking) = masking {
             masking.check()?;
@@ -175,36 +169,93 @@ impl ResultCache {
                     .then(|| capture.masking.clone())
                     .flatten()
             })
-            .ok_or_else(|| {
-                AppError::new(
-                    "result_unavailable",
-                    "This result is no longer available to export. Run the statement again.",
-                    true,
-                )
+            .ok_or_else(result_unavailable)
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn snapshot_workbook(
+        &self,
+        owner: &str,
+        spec: crate::xlsx::WorkbookSpec,
+    ) -> Result<(Vec<crate::xlsx::SelectedSheet>, MaskLease), AppError> {
+        use crate::xlsx::SelectedSheet;
+
+        if spec.sheets.is_empty() {
+            return Err(invalid_selection());
+        }
+        let captures = self.captures();
+        let capture = captures
+            .iter()
+            .find_map(|((window, _), capture)| {
+                (window == owner && capture.run_id == spec.run_id && capture.finished)
+                    .then_some(capture)
             })
+            .ok_or_else(result_unavailable)?;
+        let masking = capture.masking.clone().ok_or_else(result_unavailable)?;
+        let mut seen = HashSet::new();
+        let sheets = spec
+            .sheets
+            .into_iter()
+            .map(|sheet| {
+                if !seen.insert(sheet.result_index) {
+                    return Err(invalid_selection());
+                }
+                let data = capture
+                    .results
+                    .get(&sheet.result_index)
+                    .ok_or_else(result_unavailable)?;
+                Ok(SelectedSheet {
+                    data: Arc::clone(data),
+                    spec: sheet,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(captures);
+        masking.check()?;
+        for sheet in &sheets {
+            sheet.validate()?;
+        }
+        Ok((sheets, masking))
     }
 }
 
+fn result_unavailable() -> AppError {
+    AppError::new(
+        "result_unavailable",
+        "This result is no longer available to export. Run the statement again.",
+        true,
+    )
+}
+
 fn validate(data: &ResultData, spec: &ExportSpec) -> Result<(), AppError> {
-    let valid = spec.null_marker.len() <= 256
-        && !spec.column_ids.is_empty()
-        && spec.row_ids.len() <= data.rows.len()
-        && spec.column_ids.len() <= data.columns.len()
-        && spec.row_ids.iter().all(|&row| row < data.rows.len())
-        && spec
-            .column_ids
-            .iter()
-            .all(|&column| column < data.columns.len())
-        && spec.row_ids.iter().collect::<HashSet<_>>().len() == spec.row_ids.len()
-        && spec.column_ids.iter().collect::<HashSet<_>>().len() == spec.column_ids.len();
-    if !valid {
-        return Err(AppError::new(
-            "export_selection",
-            "The rows or columns selected for export are no longer valid.",
-            false,
-        ));
+    if spec.null_marker.len() > 256 {
+        return Err(invalid_selection());
+    }
+    validate_selection(data, &spec.row_ids, &spec.column_ids)
+}
+
+pub(crate) fn validate_selection(
+    data: &ResultData,
+    rows: &[usize],
+    columns: &[usize],
+) -> Result<(), AppError> {
+    let valid = |ids: &[usize], count| {
+        ids.len() <= count
+            && ids.iter().all(|&id| id < count)
+            && ids.iter().collect::<HashSet<_>>().len() == ids.len()
+    };
+    if columns.is_empty() || !valid(rows, data.rows.len()) || !valid(columns, data.columns.len()) {
+        return Err(invalid_selection());
     }
     Ok(())
+}
+
+fn invalid_selection() -> AppError {
+    AppError::new(
+        "export_selection",
+        "The rows or columns selected for export are no longer valid.",
+        false,
+    )
 }
 
 pub fn export_csv(

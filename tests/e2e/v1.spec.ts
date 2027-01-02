@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { mountFixture } from './mvpFixture';
+import { installClock, mountFixture } from './mvpFixture';
 import type { SessionStatus, TxEvent } from '../../src/ipc/contracts';
 
 type FixtureEvent = Omit<TxEvent, 'sessionId' | 'elapsedMs'>;
@@ -46,22 +46,8 @@ test('S07 shows transaction events in order and resets the timeline on reconnect
 });
 
 test('S08 warns once on a hidden tab, snoozes, and clears after rollback', async ({ page }) => {
-  await page.clock.install();
+  await installClock(page);
   await mountFixture(page, { holdQuery: true });
-  await page.evaluate(() => {
-    // Monaco retrieves the measures it just recorded. Playwright's clock drops those entries.
-    const measure = performance.measure.bind(performance);
-    const entries = new Map<string, PerformanceMeasure>();
-    performance.measure = (name, start, end) => {
-      const entry = measure(name, start, end);
-      entries.set(name, entry);
-      return entry;
-    };
-    performance.getEntriesByName = name => {
-      const entry = entries.get(name);
-      return entry ? [entry] : [];
-    };
-  });
   await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
   const editor = page.getByRole('textbox', { name: 'SQL editor input' });
   await editor.press('ControlOrMeta+a');

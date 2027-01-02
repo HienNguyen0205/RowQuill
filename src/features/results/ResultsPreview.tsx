@@ -1,23 +1,26 @@
 import { Braces, CircleAlert, CircleCheck, Grid2X2, LoaderCircle, MessageSquareText, Terminal, Workflow } from 'lucide-react';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ResultSnapshot } from './compareResults';
 import { ResultComparisonView } from './ResultComparisonView';
 import './comparison.css';
-import { errorMessage, type Engine, type ExplainPlan, type NewPlan } from '../../ipc/contracts';
+import { errorMessage, type Engine, type ExplainPlan, type NewPlan, type ViewRuleScope, type WorkbookSheet } from '../../ipc/contracts';
 import { useMessage } from '../../app/strings';
 import { ExplainPanel } from '../explain/ExplainPanel';
 import type { ResultState } from './results';
 
 import { ResultGrid } from './ResultGrid';
 import type { Density } from './gridModel';
+import { queryRowIds, type QueryGridView } from './columnFilters';
+import type { WidgetView } from '../operations/dashboard';
 
 type View = 'rows' | 'messages' | 'plan' | 'pinned' | 'compare';
 
-export function ResultsPreview({ result, source, pinned, onPin, comparing, onComparing, runId, plan, planSource, runShortcut, entrances, welcome, engine, density = 'normal', onDensity = () => {} }: {
+export function ResultsPreview({ result, source, pinned, onPin, onPinDashboard, comparing, onComparing, runId, plan, planSource, runShortcut, entrances, welcome, engine, density = 'normal', onDensity = () => {}, formatScope }: {
   result: ResultState;
   source?: string;
   pinned?: ResultSnapshot;
   onPin?: (snapshot?: ResultSnapshot) => void;
+  onPinDashboard?: (view: WidgetView) => void;
   /** Whether the previous run of this console was being compared. Each run mounts a new preview. */
   comparing?: boolean;
   onComparing?: (comparing: boolean) => void;
@@ -30,10 +33,12 @@ export function ResultsPreview({ result, source, pinned, onPin, comparing, onCom
   engine?: Engine;
   density?: Density;
   onDensity?: (density: Density) => void;
+  formatScope?: Omit<ViewRuleScope, 'columns'>;
 }) {
   const t = useMessage();
   const [chosen, setView] = useState<View>(plan ? 'plan' : comparing && pinned ? 'compare' : 'rows');
   const [index, setIndex] = useState(0);
+  const gridViews = useRef(new Map<number, QueryGridView>());
   useEffect(() => { if (plan) setView('plan'); }, [plan]);
   useEffect(() => {
     if (!pinned && (chosen === 'pinned' || chosen === 'compare')) setView('rows');
@@ -55,6 +60,22 @@ export function ResultsPreview({ result, source, pinned, onPin, comparing, onCom
   const showingPin = view === 'pinned' && pinned;
   const displayedSource = showingPin ? showingPin.source : source;
   const messagesAvailable = result.messages.length > 0 || !!result.error;
+  function otherWorkbookSheets(): WorkbookSheet[] {
+    return Object.entries(result.sets ?? {}).flatMap(([key, set]) => {
+      const resultIndex = Number(key);
+      if (resultIndex === index || !set.columns.length) return [];
+      const view = gridViews.current.get(resultIndex);
+      const columnIds = set.columns.flatMap((_, column) => view?.hidden.includes(column) ? [] : [column]);
+      const maskedColumns = new Set(set.masked?.map(([, column]) => column));
+      const maskedCells = new Set(set.masked?.map(([row, column]) => `${row}:${column}`));
+      const binaryCells = new Set(set.binary?.map(([row, column]) => `${row}:${column}`));
+      const rowIds = queryRowIds(set.rows, view?.filter ?? '', view?.sort, columnIds, maskedColumns, (row, column) => {
+        const coordinate = `${row}:${column}`;
+        return maskedCells.has(coordinate) ? { kind: 'masked' } : binaryCells.has(coordinate) ? { kind: 'binary' } : set.rows[row]?.[column] ?? null;
+      }, view?.columnRules ?? {});
+      return [{ resultIndex, name: t('Result {number}').replace('{number}', String(resultIndex + 1)), rowIds, columnIds }];
+    });
+  }
   return <div className="results-view">
     <div className="results-bar">
       <div className="result-switch" role="group" aria-label={t('Result view')}>
@@ -89,7 +110,10 @@ export function ResultsPreview({ result, source, pinned, onPin, comparing, onCom
       {result.error && <p className="notice-error">{errorMessage(result.error)}</p>}
       {result.messages.map((message, index) => <p key={index}>{message}</p>)}
       {!messagesAvailable && <p>{t('No database messages.')}</p>}
-    </div> : current.columns.length > 0 ? <ResultGrid key={index} entrances={entrances} rows={current.rows} binary={current.binary} masked={current.masked} columns={current.columns} runId={runId} resultIndex={index} firstBatchSentAt={current.firstBatchSentAt} truncated={!!result.truncated} running={working} density={density} onDensity={onDensity} insertDefaults={{ engine }} /> : result.status === 'idle' && welcome ? welcome : <div className="results-empty" role="status">
+    </div> : current.columns.length > 0 ? <ResultGrid key={index} entrances={entrances} rows={current.rows} binary={current.binary} masked={current.masked} columns={current.columns} runId={runId} resultIndex={index} firstBatchSentAt={current.firstBatchSentAt} truncated={partial} running={working} density={density} onDensity={onDensity} insertDefaults={{ engine }}
+      initialView={gridViews.current.get(index)} onViewChange={view => gridViews.current.set(index, view)} otherWorkbookSheets={otherWorkbookSheets}
+      formatScope={formatScope && { ...formatScope, source: `${formatScope.source}:${index}` }}
+      onPinDashboard={index === 0 && result.status === 'succeeded' ? onPinDashboard : undefined} /> : result.status === 'idle' && welcome ? welcome : <div className="results-empty" role="status">
       {working ? <><span className="section-icon"><LoaderCircle size={22} className="spin" /></span><strong>{t(result.status === 'cancelling' ? 'Cancelling query' : 'Running query')}</strong><span>{t('Waiting for the database')}</span></> :
         result.status === 'succeeded' ? <><span className="section-icon"><CircleCheck size={22} /></span><strong>{t('Statement completed')}</strong><span>{current.affectedRows ?? '0'} {t('affected rows')}</span></> :
           result.status === 'failed' || result.status === 'disconnected' || result.status === 'cancelled' ? <><span className="section-icon"><Terminal size={21} /></span><strong>{t(result.status === 'cancelled' && !result.error ? 'Query cancelled' : result.status === 'disconnected' ? 'Session disconnected' : 'Query failed')}</strong><span>{t('SQL is still available in the editor.')}</span></> :

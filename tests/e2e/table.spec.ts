@@ -1,5 +1,33 @@
 import { expect, test } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
+import type { TableBrowseRequest } from '../../src/ipc/contracts';
+
+test('A01 applies server column rules, preserves exact values and blocks filtering with pending edits', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'orders' }).press('Enter');
+  const grid = page.getByRole('grid', { name: 'Table data grid' });
+  const matches = grid.getByRole('gridcell', { name: 'Sài Gòn' });
+  const menu = page.getByRole('dialog', { name: 'Column filter' });
+  const trigger = grid.getByRole('button', { name: 'Filter customer', exact: true });
+  await trigger.click();
+  await menu.getByRole('combobox', { name: 'Condition' }).selectOption('contains');
+  await menu.getByRole('textbox', { name: 'Value', exact: true }).fill("O'Reilly%_");
+  await menu.getByRole('button', { name: 'Add condition' }).click();
+  await menu.getByRole('button', { name: 'Apply column filter' }).click();
+  await expect(matches).toHaveCount(0);
+  await expect(page.getByText('Filtered on server')).toBeVisible();
+  const requests = await page.evaluate(() => (window as unknown as { __rowquillTableRequests: TableBrowseRequest[] }).__rowquillTableRequests);
+  expect(requests.at(-1)).toMatchObject({ cursor: null, filters: [], columnRules: [{ column: 'customer', rules: [{ op: 'contains', value: "O'Reilly%_" }] }] });
+  await page.getByRole('button', { name: 'Clear filter for customer' }).click();
+  await expect(matches).toBeVisible();
+  await matches.dblclick();
+  await page.getByRole('textbox', { name: 'Value', exact: true }).fill('Hà Nội');
+  await page.getByRole('button', { name: 'Stage change' }).click();
+  await expect(trigger).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Review 1 change' })).toBeEnabled();
+});
 
 test('follows the customer key into a filtered tab and keeps pending edits in orders', async ({ page }) => {
   await mountFixture(page);

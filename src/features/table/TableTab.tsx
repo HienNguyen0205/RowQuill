@@ -9,6 +9,7 @@ import { parseJsonDocument } from '../results/jsonDocument';
 import { jsonIssue } from '../results/JsonViewer';
 import { EditDiff, TableDialog, type PendingEdit } from './EditDiff';
 import { filtersForKey, indexForeignKeys, referencesForCell } from './foreignKeys';
+import type { ColumnRuleMap } from '../results/columnFilters';
 import { maxTableEdits, planMatrix, planPaste, type PastePlan } from './gridPaste';
 import './table.css';
 
@@ -303,6 +304,18 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
   const masked = useMemo(() => page?.rows.flatMap((row, index) => (row.masked ?? []).map((column): BinaryCell => [index, column])), [page]);
   const selectedSort = request.sort[0];
   const allowNavigate = !loading && !changes.length;
+  const columnRules: ColumnRuleMap = Object.fromEntries((request.columnRules ?? []).flatMap(group => {
+    const index = columns.findIndex(column => column.name === group.column);
+    return index < 0 ? [] : [[index, group.rules]];
+  }));
+  function applyColumnRules(next: ColumnRuleMap) {
+    if (!allowNavigate) return;
+    const groups = Object.entries(next).flatMap(([id, rules]) => {
+      const column = columns[Number(id)];
+      return column?.inputType && rules.length ? [{ column: column.name, rules }] : [];
+    });
+    setRequest(current => ({ ...current, columnRules: groups, cursor: null }));
+  }
   const updateSort = (sort: SortOrder) => {
     if (allowNavigate) setRequest(current => ({ ...current, cursor: null, sort: [{ column: columns[sort.column].name, descending: !sort.ascending }] }));
   };
@@ -319,6 +332,8 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
       <button className="quiet-button" disabled={!allowNavigate || !filterColumn}>{t('Filter')}</button>
       {request.reference && request.filters.map(({ column, value }) => <code className="reference-filter" key={column} title={`${column} = ${value}`}>{column} = {value === '' ? "''" : value}</code>)}
       {request.filters.length > 0 && <button className="quiet-button" type="button" disabled={!allowNavigate} onClick={() => applyFilters([])}>{t('Clear filter')}</button>}
+      {!page && !!request.columnRules?.length && <button className="quiet-button" type="button" disabled={!allowNavigate}
+        onClick={() => applyColumnRules({})}>{t('Clear column filters')}</button>}
     </form>
     {error && <p className="table-banner notice-error" role="alert">{error}</p>}
     {(locked || page?.readOnlyReason) && <p className="table-banner"><Shield size={14} />{t(locked ? 'Grid edits are disabled for this connection.' : page?.readOnlyReason ?? '')}</p>}
@@ -326,8 +341,11 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
     {loading && <p className="table-banner" role="status">{t('Loading table page…')}</p>}
     {page && <ResultGrid binary={binary} masked={masked} maskedColumns={page.maskedColumns} key={`${revision}:${request.cursor}:${selectedSort?.column}:${selectedSort?.descending}:${JSON.stringify(request.filters)}`} rows={display.rows} columns={columns.map(column => column.name)} truncated={false} running={loading} density={density} onDensity={onDensity}
       insertDefaults={{ engine, schema: object.schema ?? undefined, table: object.name }}
+      formatScope={{ profileId: object.connectionId, source: JSON.stringify([object.database, object.schema, object.kind, object.name]) }}
       table={{ id, marks: display.marks, onSort: updateSort, onEdit: editCell, onEditJson: (row, column) => editCell(row, column, true), canEdit: canEditCell, onDelete: stageDelete, referenceAt, reference: request.reference,
         columnTypes: columns.map(column => column.dataType),
+        columnRules, onColumnRules: allowNavigate ? applyColumnRules : undefined,
+        filterableColumns: columns.flatMap((column, index) => column.inputType ? [index] : []),
         original: (row, column) => page.rows[display.displayIds[row]]?.cells[column],
         onGenerate: onGenerate && object.kind === 'table' ? row => {
           const source = page.rows[display.displayIds[row]];

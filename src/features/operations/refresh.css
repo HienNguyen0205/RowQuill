@@ -1,0 +1,20 @@
+.refresh-results { position: relative; display: flex; flex-flow: column; height: 100%; min-height: 0; }
+/* The menu shares the results bar so that the grid keeps its height. */
+.refresh-results .results-bar { padding-inline-end: 190px; }
+.refresh-results > .refresh-menu { position: absolute; inset: 3px 6px auto auto; z-index: 7; }
+.refresh-menu summary { max-width: 178px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.refresh-menu .sql-tools-popover { inset-inline: auto 0; min-width: 260px; }
+.refresh-results > .refresh-error { order: 1; padding: 4px 10px; font-size: 12px; }
+.refresh-results > .results-view { flex: 1; min-height: 0; }
+.refresh-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .35rem .6rem;
+  padding: .35rem .65rem;
+  font-size: .8rem;
+}
+.refresh-controls label, .refresh-timing { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .35rem; }
+.refresh-controls input, .refresh-controls select { min-height: 28px; padding: 2px 8px; border: 1px solid var(--line); background: var(--editor); color: var(--text); }
+.refresh-controls input { width: 5.4rem; }
+.refresh-timing { color: var(--muted); gap: .65rem; }

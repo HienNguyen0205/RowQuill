@@ -27,6 +27,7 @@ export const strings = {
   gitWorkspace: 'Git workspace',
   serverActivity: 'Sessions and locks',
   crossSource: 'Cross-source query',
+  dashboards: 'Dashboards',
   help: 'RowQuill help', changeLanguage: 'Change interface language',
 } as const;
 

@@ -1,5 +1,27 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
+
+test('A02 persists a gradient and retains the cell marker across themes', async ({ page }) => {
+  await mountFixture(page);
+  await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'public' }).press('ArrowRight');
+  await page.getByRole('treeitem', { name: 'orders' }).press('Enter');
+  const grid = page.getByRole('grid', { name: 'Table data grid' });
+  await page.getByRole('button', { name: 'Conditional formatting' }).click();
+  const panel = page.getByRole('dialog', { name: 'Conditional formatting' });
+  await panel.getByRole('combobox', { name: 'Formatting column' }).selectOption({ label: 'n' });
+  await panel.getByRole('combobox', { name: 'Style type' }).selectOption('gradient');
+  await panel.getByRole('button', { name: 'Add gradient' }).click();
+  await panel.getByRole('button', { name: 'Save formatting rules' }).click();
+  const amount = grid.getByRole('gridcell').filter({ hasText: '9223372036854775807' });
+  await expect(amount).toHaveAttribute('data-format-tone', 'gradient-2');
+  await expect(amount.locator('.grid-format-mark')).toHaveCount(1);
+  await page.getByText('Settings', { exact: true }).click();
+  await page.getByRole('button', { name: 'Toggle light / dark theme' }).click();
+  await expect(amount).toHaveAttribute('data-format-tone', 'gradient-2');
+  await page.reload();
+  await expect(amount).toHaveAttribute('data-format-tone', 'gradient-2');
+});
 import type { AppError, SessionStatus } from '../../src/ipc/contracts';
 
 const runButton = (page: Page) => page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ });

@@ -25,6 +25,8 @@ import { useGridPreferences } from '../features/explorer/useGridPreferences';
 import { HistoryPanel } from '../features/history/HistoryPanel';
 import { AuditPanel } from '../features/history/AuditPanel';
 import { CrossSource } from '../features/operations/CrossSource';
+import { ConsoleRefresh } from '../features/operations/RefreshControls';
+import type { PinRequest } from '../features/operations/dashboard';
 import { GitWorkspace } from '../features/operations/GitWorkspace';
 import { ServerActivity } from '../features/operations/ServerActivity';
 import { ResultsPreview } from '../features/results/ResultsPreview';
@@ -52,6 +54,7 @@ import { useStableHandlers } from './useStableHandlers';
 import { useWorkspacePersistence } from './useWorkspacePersistence';
 
 const SqlEditor = lazy(() => import('../features/editor/SqlEditor'));
+const Dashboard = lazy(() => import('../features/operations/DashboardView'));
 const example = 'SELECT 1 AS ready;';
 const origin: TextSelection = { anchorUtf16: 0, focusUtf16: 0 };
 
@@ -92,7 +95,9 @@ export function App() {
   const debuggerWorkspace = useRef<string | undefined>(undefined);
   const [schemaTools, setSchemaTools] = useState<{ mode: SchemaMode; initial?: ObjectRef }>();
   const [dataTools, setDataTools] = useState<{ mode: DataMode; object: ObjectRef }>();
-  const [operations, setOperations] = useState<'git' | 'activity' | 'cross-source'>();
+  const [operations, setOperations] = useState<'git' | 'activity' | 'cross-source' | 'dashboard'>();
+  const [pinRequest, setPinRequest] = useState<PinRequest>();
+  const [refreshVersions, setRefreshVersions] = useState<Record<string, number>>({});
   const [gitSelection, setGitSelection] = useState<GitSelection>();
   const [credentialStorage, setCredentialStorage] = useState<CredentialStorage>('session');
   const [ide, setIde] = useState<IdeRequest>();
@@ -232,8 +237,9 @@ export function App() {
     const invalidate = (connectionId: string, masking: boolean) => {
       const affected = openTabs.current.filter(item => item.connectionId === connectionId);
       consoles.invalidateData(connectionId, affected);
+      setRefreshVersions(current => ({ ...current, [connectionId]: (current[connectionId] ?? 0) + 1 }));
       setTabs(items => items.map(item => item.connectionId === connectionId ? {
-        ...item, result: emptyResult, resultId: undefined, resultSource: undefined, pinned: undefined, comparing: false,
+        ...item, result: emptyResult, resultId: undefined, resultSource: undefined, resultQuery: undefined, pinned: undefined, comparing: false,
         plan: undefined, planSource: undefined, issue: undefined, generatedBindings: undefined, referenceFilters: undefined, queryDeadline: undefined,
       } : item));
       setTableRevisions(current => ({ ...current, [connectionId]: (current[connectionId] ?? 0) + 1 }));
@@ -631,6 +637,7 @@ export function App() {
   actions.register({ id: 'git-workspace', group: 'tools', labelKey: 'gitWorkspace', shortcut: 'Mod+Alt+G', isEnabled: () => ipc.desktopAvailable, run: () => setOperations('git') });
   actions.register({ id: 'server-activity', group: 'tools', labelKey: 'serverActivity', shortcut: 'Mod+Alt+A', isEnabled: () => canInspectActivity, disabledReason: () => t('Choose PostgreSQL or MySQL to inspect server sessions.'), run: () => setOperations('activity') });
   actions.register({ id: 'cross-source', group: 'tools', labelKey: 'crossSource', shortcut: 'Mod+Alt+J', isEnabled: () => ipc.desktopAvailable && profiles.length >= 2, disabledReason: () => t('Add two connections to join data across sources.'), run: () => setOperations('cross-source') });
+  actions.register({ id: 'dashboards', group: 'tools', labelKey: 'dashboards', isEnabled: () => ipc.desktopAvailable, run: () => { setPinRequest(undefined); setOperations('dashboard'); } });
   actions.register({ id: 'history', group: 'history', labelKey: 'history', shortcut: isMac() ? 'Mod+Shift+H' : 'Mod+Alt+H', isEnabled: () => ipc.desktopAvailable, run: () => setHistoryOpen(true) });
   actions.register({ id: 'local-audit', group: 'history', labelKey: 'auditLog', isEnabled: () => ipc.desktopAvailable, run: () => setAuditOpen(true) });
   actions.register({ id: 'connection-safety', group: 'settings', labelKey: 'connectionSafety', isEnabled: () => ipc.desktopAvailable && !!profile,
@@ -711,7 +718,7 @@ export function App() {
         {ipc.desktopAvailable && profile?.environment === 'production' && <ProductionLock key={profile.id} connectionId={profile.id} onOpen={() => setSafetyConnection(profile.id)} />}
       </span>}
       controls={<>
-        <Menu label={t('Tools')} title={t('Tools')}>{menuActions(['git-workspace', 'server-activity', 'cross-source', 'schema-tools', 'compare-schemas', 'local-audit'])}</Menu>
+        <Menu label={t('Tools')} title={t('Tools')}>{menuActions(['git-workspace', 'server-activity', 'cross-source', 'schema-tools', 'compare-schemas', 'local-audit', 'dashboards'])}</Menu>
         <button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (${shortcut('history')})`}><Clock3 size={16} /></button>
         <button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (${shortcut('explorer')})`}><PanelLeft size={16} /></button>
         <Menu label={t('Settings')} title={t('Settings')}>
@@ -765,11 +772,24 @@ export function App() {
           close: () => updateSettings(current => ({ ...current, splitTabId: null })),
           editor: <SqlEditor tabId={split.id} tabIds={[split.id]} text={split.text} theme={theme} language={engineOf(profiles.find(item => item.id === split.connectionId)) === 'mysql' ? 'mysql' : 'sql'} selection={split.selection} readOnly onEdit={() => {}} onSelection={() => {}} />,
         } : undefined} /></Suspense>}
-      results={<ResultsPreview key={`${tab.id}:${tab.resultId ?? ''}`} result={tab.result} entrances={rowEntrances.current}
+      results={<div className="refresh-results">
+        {ipc.desktopAvailable && profile && !tab.table && <ConsoleRefresh
+          scope={JSON.stringify([tab.id, profile, tab.text, tab.selection, refreshVersions[profile.id]])}
+          enabled={!operations && !busy && !!tab.text.trim()} production={profile.environment === 'production'}
+          hasResult={tab.result.status === 'succeeded' && tab.result.columns.length > 0}
+          resolve={() => consoles.resolveRefresh(tab)} publish={(source, runId, result) => consoles.publishRefresh(tab, source, runId, result)} />}
+        <ResultsPreview key={`${tab.id}:${tab.resultId ? tab.resultView : ''}`} result={tab.result} entrances={rowEntrances.current}
         welcome={profilesLoaded && !profiles.length ? <Welcome onPick={engine => setForm({ profile: null, engine })} /> : undefined}
         pinned={tab.pinned} onPin={pinned => changeTab(tab.id, item => ({ ...item, pinned, comparing: false }))}
+        formatScope={profile ? { profileId: profile.id, source: 'console:' + tab.id } : undefined}
+        onPinDashboard={ipc.desktopAvailable && tab.resultQuery?.profileId === profile?.id ? view => {
+          if (!tab.resultQuery || !profile) return;
+          setPinRequest({ name: tab.title, ...tab.resultQuery, view });
+          setOperations('dashboard');
+        } : undefined}
         comparing={tab.comparing} onComparing={comparing => changeTab(tab.id, item => ({ ...item, comparing }))}
-        runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} planSource={tab.planSource} engine={engine} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />}
+        runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} planSource={tab.planSource} engine={engine} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />
+      </div>}
       dataActive={!!tab.table} dataTabs={tabs.filter(item => item.table).map(item => <div key={`${item.id}:${tableRevisions[item.connectionId] ?? 0}`} className="data-tab-panel" tabIndex={-1} hidden={item.id !== tab.id} onFocus={event => {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
       }}><TableTab object={item.table!} referenceFilters={item.referenceFilters} onFollow={openTable} onReferenceEnd={() => changeTab(item.id, current => ({ ...current, referenceFilters: undefined }))} engine={engineOf(profiles.find(value => value.id === item.connectionId))} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} locked={profiles.find(value => value.id === item.connectionId)?.gridReadOnly}
@@ -788,6 +808,7 @@ export function App() {
     {safetyProfile && <SafetySettingsDialog key={safetyProfile.id} profile={safetyProfile} onClose={() => setSafetyConnection(undefined)} onReleased={data => showReleased(safetyProfile.id, data)} onSaved={settings => {
       consoles.setIdleMinutes(safetyProfile.id, settings.idleMinutes);
       consoles.invalidateReview(safetyProfile.id);
+      setRefreshVersions(current => ({ ...current, [safetyProfile.id]: (current[safetyProfile.id] ?? 0) + 1 }));
       setSafetyConnection(undefined);
     }} />}
     {auditOpen && <AuditPanel profiles={profiles} onClose={() => setAuditOpen(false)} />}
@@ -815,6 +836,9 @@ export function App() {
     {operations === 'git' && <GitWorkspace selection={gitSelection} onSelect={setGitSelection} onOpen={openGitFile} onClose={() => setOperations(undefined)} />}
     {operations === 'activity' && <ServerActivity profiles={profiles} activeId={profile?.id} onClose={() => setOperations(undefined)} />}
     {operations === 'cross-source' && <CrossSource profiles={profiles} activeId={profile?.id} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} onClose={() => setOperations(undefined)} />}
+    {operations === 'dashboard' && <Suspense fallback={<p role="status">{t('Loading dashboards…')}</p>}>
+      <Dashboard profiles={profiles} policyVersions={refreshVersions} pin={pinRequest} onClose={() => { setPinRequest(undefined); setOperations(undefined); }} />
+    </Suspense>}
     {ide && <SqlIdeDialog request={ide} onClose={() => setIde(undefined)}
       onInspect={report => setInspected({ request: ide, issues: report.issues })}
       onApply={edits => applyIdeEdits(ide, edits)}

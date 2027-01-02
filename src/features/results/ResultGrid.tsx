@@ -1,22 +1,36 @@
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, Columns3, Copy, Download, PanelRight, Search } from 'lucide-react';
-import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, Columns3, Copy, Download, Filter, Paintbrush, PanelRight, Search } from 'lucide-react';
+import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useMessage } from '../../app/strings';
 import { primaryShortcut, shortcutLabel } from '../../app/actions';
 import * as ipc from '../../ipc/client';
-import { errorMessage, type BinaryCell, type Engine, type Row } from '../../ipc/contracts';
+import { errorMessage, type BinaryCell, type ColumnRule, type Engine, type Row, type ViewRuleScope, type ViewRules, type WorkbookProgress, type WorkbookSheet } from '../../ipc/contracts';
 import { Menu } from '../../app/Menu';
 import { CellInspector } from './CellInspector';
 import { TableDialog } from '../table/EditDiff';
 import { RecordView } from '../table/RecordView';
-import { bounds, numberText, orderedRows, rowHeights, toTsv, type Density, type GridPoint, type GridSelection, type SortOrder, type VisibleSlice } from './gridModel';
+import { bounds, numberText, rowHeights, toTsv, type Density, type GridPoint, type GridSelection, type Scalar, type SortOrder, type VisibleSlice } from './gridModel';
+import { columnGroupLimit, numericColumn, queryRowIds, type ColumnRuleMap, type QueryGridView } from './columnFilters';
+import { ColumnFilterChips, ColumnFilterMenu } from './ColumnFilterMenu';
+import { FormatRulesPanel } from './FormatRulesPanel';
+import { resolveStyle, type Domain } from './formatRules';
 import { summarize } from './statistics';
-import { formatCells, resultFormatLabels, type InsertTarget, type TextResultFormat } from './resultFormats';
+import { formatCells, resultFormatLabels, type InsertTarget, type ResultExportFormat, type TextResultFormat } from './resultFormats';
+import { ChartView } from './ChartView';
+import { PivotView } from './PivotView';
+import { ProfilePanel } from './ProfilePanel';
+import { defaultChartSpec, type ChartSpec } from './chartData';
+import { defaultPivotSpec, type PivotSpec } from './pivot';
+import type { Drilldown } from './analysisData';
+import type { WidgetView } from '../operations/dashboard';
 import './grid.css';
 
 const rowNumberWidth = 48;
 const headerHeight = 32;
 const home: GridSelection = { anchor: { row: 0, column: 0 }, active: { row: 0, column: 0 } };
+const analysisTabs = ['Grid', 'Chart', 'Pivot', 'Profile'] as const;
+const emptyColumnRules: ColumnRuleMap = {};
+const defaultFormats: ViewRules = { version: 1, enabled: true, rules: [] };
 
 interface Props {
   rows: Row[]; columns: string[]; runId?: string; firstBatchSentAt?: number; truncated: boolean; running: boolean;
@@ -27,11 +41,19 @@ interface Props {
   binary?: BinaryCell[];
   masked?: BinaryCell[];
   maskedColumns?: readonly number[];
+  formatScope?: Omit<ViewRuleScope, 'columns'>;
+  initialView?: QueryGridView;
+  onViewChange?: (view: QueryGridView) => void;
+  otherWorkbookSheets?: () => WorkbookSheet[];
+  onPinDashboard?: (view: WidgetView) => void;
   table?: { id: string; sort?: SortOrder; onSort: (sort: SortOrder) => void; onEdit: (row: number, column: number) => void;
     onEditJson?: (row: number, column: number) => void;
     canEdit?: (row: number, column: number) => boolean;
     original?: (row: number, column: number) => string | null | undefined;
     columnTypes?: readonly string[];
+    filterableColumns?: readonly number[];
+    columnRules?: ColumnRuleMap;
+    onColumnRules?: (rules: ColumnRuleMap) => void;
     onPaste?: (text: string | (string | null)[][], rows: number[], columns: number[], mode: 'update' | 'insert') => void;
     canInsert?: boolean; onUndo?: () => void;
     onGenerate?: (row: number) => void;
@@ -43,7 +65,8 @@ interface Props {
 interface GridSelectionIds { rowIds: number[]; columnIds: number[] }
 interface TransferDraft extends GridSelectionIds {
   action: 'copy' | 'save';
-  format: TextResultFormat | 'csv';
+  format: ResultExportFormat;
+  workbook?: { sheets: WorkbookSheet[]; selected: number[] };
   target: InsertTarget;
   neutralizeFormulas: boolean;
   utf8Bom: boolean;
@@ -52,16 +75,22 @@ interface TransferDraft extends GridSelectionIds {
 
 function displayCell(value: string | null) { return value == null ? 'NULL' : value === '' ? "''" : value.length > 1000 ? `${value.slice(0, 1000)}…` : value; }
 
-export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, running, density, onDensity, resultIndex = 0, table, entrances, insertDefaults, binary, masked, maskedColumns }: Props) {
+export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, running, density, onDensity, resultIndex = 0, table, entrances, insertDefaults, binary, masked, maskedColumns, onPinDashboard, formatScope, initialView, onViewChange, otherWorkbookSheets }: Props) {
   const t = useMessage();
+  const analysisId = useId();
+  const [analysisView, setAnalysisView] = useState<typeof analysisTabs[number]>('Grid');
+  const [chart, setChart] = useState<ChartSpec>();
+  const [pivot, setPivot] = useState<PivotSpec>();
   const scroll = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (table?.reference && document.activeElement === document.body) scroll.current?.focus({ preventScroll: true });
   }, [table?.reference]);
-  const [filter, setFilter] = useState('');
+  const [filter, setFilter] = useState(initialView?.filter ?? '');
   const deferred = useDeferredValue(filter);
-  const [sort, setSort] = useState<SortOrder>();
-  const [hidden, setHidden] = useState<number[]>([]);
+  const [sort, setSort] = useState<SortOrder | undefined>(initialView?.sort);
+  const [hidden, setHidden] = useState<number[]>(initialView?.hidden ?? []);
+  const [columnRules, setColumnRules] = useState<ColumnRuleMap>(initialView?.columnRules ?? emptyColumnRules);
+  useLayoutEffect(() => { onViewChange?.({ filter, sort, hidden, columnRules }); }, [onViewChange, filter, sort, hidden, columnRules]);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [inspect, setInspect] = useState(false);
   const [record, setRecord] = useState(false);
@@ -72,15 +101,42 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
   const [selection, setSelection] = useState<GridSelection>(home);
   const [transfer, setTransfer] = useState<TransferDraft>();
   const [transferring, setTransferring] = useState(false);
+  const [workbookProgress, setWorkbookProgress] = useState<WorkbookProgress>();
+  const [cancellingWorkbook, setCancellingWorkbook] = useState(false);
+  const activeWorkbook = useRef<string>(undefined);
+  useEffect(() => () => {
+    if (activeWorkbook.current) void ipc.cancelWorkbook(activeWorkbook.current).catch(() => {});
+  }, []);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [filterColumn, openColumnFilter] = useState<number>();
+  const [formatOpen, setFormatOpen] = useState(false);
+  const [formats, setFormats] = useState<{ key: string; value: ViewRules }>();
   const pinned = useMemo(() => (table?.pinnedColumns ?? []).map(name => columns.indexOf(name)).filter(id => id >= 0 && !hidden.includes(id)), [columns, hidden, table?.pinnedColumns]);
   const visibleColumns = useMemo(() => [...pinned, ...columns.map((_, index) => index).filter(index => !hidden.includes(index) && !pinned.includes(index))], [columns, hidden, pinned]);
   const serverMode = !!table;
   const maskedCells = useMemo(() => new Set(masked?.map(([row, column]) => `${row}:${column}`)), [masked]);
   const maskedColumnIds = useMemo(() => new Set([...maskedColumns ?? [], ...masked?.map(([, column]) => column) ?? []]), [masked, maskedColumns]);
+  const binaryCells = useMemo(() => new Set(binary?.map(([row, column]) => `${row}:${column}`)), [binary]);
+  const scalarAt = useCallback<VisibleSlice['cell']>((row, column) => maskedCells.has(`${row}:${column}`)
+    ? { kind: 'masked', display: rows[row]?.[column] ?? '••••' }
+    : binaryCells.has(`${row}:${column}`) ? { kind: 'binary' } : rows[row]?.[column] ?? null, [rows, maskedCells, binaryCells]);
+  const effectiveRules = table ? table.columnRules ?? emptyColumnRules : columnRules;
+  const hasColumnFilters = Object.values(effectiveRules).some(rules => rules.length);
+  const filtersDisabled = running || (!!table && !table.onColumnRules);
   const displaySort = table?.sort ?? sort;
-  const rowIds = useMemo(() => serverMode ? rows.map((_, index) => index) : orderedRows(rows, deferred, sort && !maskedColumnIds.has(sort.column) ? sort : undefined, visibleColumns, (row, column) => maskedCells.has(`${row}:${column}`)), [rows, deferred, sort, visibleColumns, serverMode, maskedCells, maskedColumnIds]);
+  const rowIds = useMemo(() => serverMode ? rows.map((_, index) => index) : queryRowIds(rows, deferred, sort, visibleColumns, maskedColumnIds, scalarAt, columnRules),
+    [rows, deferred, sort, visibleColumns, serverMode, maskedColumnIds, scalarAt, columnRules]);
+  const formatKey = formatScope ? JSON.stringify([formatScope.profileId, formatScope.source, columns]) : '';
+  const settings = formats?.key === formatKey ? formats.value : defaultFormats;
+  useEffect(() => {
+    if (!formatScope || !formatKey || !ipc.desktopAvailable) return;
+    let current = true;
+    void ipc.viewRules({ ...formatScope, columns }).then(value => {
+      if (current && value) setFormats({ key: formatKey, value });
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [formatKey]);
   const width = (index: number) => index < pinned.length ? 140 :
     Math.max(140, Math.min(260, (columns[visibleColumns[index]]?.length ?? 0) * 8 + 45));
   const columnSize = visibleColumns.reduce((sum, _, index) => sum + width(index), rowNumberWidth);
@@ -191,14 +247,69 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
   const activeReference = rowId !== undefined && table?.referenceAt(rowId, columnId);
   const cellId = (row: number, column: number) => `cell-${table?.id ?? runId ?? 'preview'}-${row}-${column}`;
   const visibleActive = rowItems.some(item => item.index === active.row) && columnItems.some(item => item.index === active.column);
-  const binaryCells = useMemo(() => new Set(binary?.map(([row, column]) => row + ':' + column)), [binary]);
   const slice = useMemo<VisibleSlice>(() => ({
     rowIds, columnIds: visibleColumns,
     columns: columns.map((label, id) => ({ id, label, typeHint: table?.columnTypes?.[id] })),
-    cell: (row, column) => maskedCells.has(`${row}:${column}`) ? { kind: 'masked', display: rows[row]?.[column] ?? '••••' }
-      : binaryCells.has(row + ':' + column) ? { kind: 'binary' } : rows[row]?.[column] ?? null,
+    cell: scalarAt,
     scope: table ? 'page' : 'loaded', truncated,
-  }), [rowIds, visibleColumns, columns, table?.columnTypes, !!table, binaryCells, maskedCells, rows, truncated]);
+  }), [rowIds, visibleColumns, columns, table?.columnTypes, !!table, scalarAt, truncated]);
+  const formatGroups = useMemo(() => {
+    const groups = new Map<number, ViewRules['rules']>();
+    if (settings.enabled) for (const rule of settings.rules) groups.set(rule.column, [...groups.get(rule.column) ?? [], rule]);
+    return groups;
+  }, [settings]);
+  const formatDomains = useMemo(() => {
+    const domains = new Map<number, Domain>();
+    for (const [column, rules] of formatGroups) {
+      if (!rules.some(rule => rule.kind === 'gradient')) continue;
+      const summary = summarize(slice.rowIds.map(row => slice.cell(row, column)));
+      domains.set(column, { min: summary.min, max: summary.max });
+    }
+    return domains;
+  }, [formatGroups, slice]);
+
+  function changeColumnRules(next: ColumnRuleMap) {
+    if (filtersDisabled) return;
+    if (Object.keys(next).length > columnGroupLimit) { setError(t('A grid can filter up to 16 columns.')); return; }
+    if (table) table.onColumnRules?.(next); else setColumnRules(next);
+    setSelection(home); vertical.scrollToOffset(0); setError(''); openColumnFilter(undefined);
+  }
+
+  function filterDrilldown(filters: readonly { column: number; value: Scalar }[]) {
+    const next = { ...effectiveRules };
+    for (const { column, value } of filters) {
+      if (maskedColumnIds.has(column) || (table?.filterableColumns && !table.filterableColumns.includes(column))) return;
+      if (value === null) next[column] = [{ op: 'isNull' }];
+      else if (typeof value === 'string') next[column] = [{ op: 'eq', value }];
+      else return;
+    }
+    changeColumnRules(next);
+  }
+
+  function setRulesForColumn(column: number, rules: readonly ColumnRule[]) {
+    const next = { ...effectiveRules };
+    if (rules.length) next[column] = rules;
+    else delete next[column];
+    changeColumnRules(next);
+  }
+
+  const candidateValues = useMemo(() => {
+    if (filterColumn === undefined) return [];
+    const values = new Set<string>();
+    for (let row = 0; row < rows.length; row++) {
+      const value = scalarAt(row, filterColumn);
+      if (typeof value === 'string' && value.length <= 1024) values.add(value);
+    }
+    return [...values];
+  }, [rows.length, scalarAt, filterColumn]);
+  const analyzing = analysisView !== 'Grid';
+  const dashboardFiltered = !!filter.trim() || !!deferred.trim() || hasColumnFilters;
+  const dashboardFilterReason = t('Dashboard widgets use the saved SELECT. Move the filter into the query before pinning.');
+  const showMatchingRows: Drilldown = filters => {
+    filterDrilldown(filters);
+    setAnalysisView('Grid');
+    requestAnimationFrame(() => scroll.current?.focus({ preventScroll: true }));
+  };
   const rangeKey = [selected.top, selected.bottom, selected.left, selected.right].join(':');
   const [statsResult, setStats] = useState<{ slice: VisibleSlice; range: string; values: ReturnType<typeof summarize> }>();
   const stats = statsResult?.slice === slice && statsResult.range === rangeKey ? statsResult.values : undefined;
@@ -346,28 +457,70 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
     else copyText(formatSelection(format, ids));
   }
 
+  function changeTransferFormat(format: ResultExportFormat) {
+    if (!transfer) return;
+    setError('');
+    if (format !== 'xlsx' || transfer.workbook) {
+      setTransfer({ ...transfer, format });
+      return;
+    }
+    const name = t('Result {number}').replace('{number}', String(resultIndex + 1));
+    const current = { resultIndex, name, rowIds: transfer.rowIds, columnIds: transfer.columnIds };
+    const sheets = [current, ...otherWorkbookSheets?.() ?? []].sort((a, b) => a.resultIndex - b.resultIndex);
+    setTransfer({ ...transfer, format, workbook: { sheets, selected: [resultIndex] } });
+  }
+
+  function toggleWorkbookSheet(resultIndex: number, checked: boolean) {
+    if (!transfer?.workbook) return;
+    const { sheets, selected } = transfer.workbook;
+    setTransfer({ ...transfer, workbook: { sheets, selected: checked ? [...selected, resultIndex] : selected.filter(index => index !== resultIndex) } });
+  }
+
+  async function cancelWorkbook() {
+    if (!activeWorkbook.current || cancellingWorkbook) return;
+    setCancellingWorkbook(true);
+    try { await ipc.cancelWorkbook(activeWorkbook.current); }
+    catch (problem) { setError(t(errorMessage(problem))); setCancellingWorkbook(false); }
+  }
+
   async function completeTransfer() {
     if (!transfer || transferring) return;
     setTransferring(true);
     setError('');
     try {
-      const { format, action, target, rowIds, columnIds, neutralizeFormulas, utf8Bom, nullMarker } = transfer;
+      const { format, action, target, rowIds, columnIds, neutralizeFormulas, utf8Bom, nullMarker, workbook } = transfer;
+      let exportedRows = rowIds.length;
       if (format === 'csv') {
         if (!runId || !await ipc.exportResult({ runId, resultIndex, rowIds, columnIds, neutralizeFormulas, utf8Bom, nullMarker })) return;
+      } else if (format === 'xlsx') {
+        if (!runId || !workbook?.selected.length) return;
+        const sheets = workbook.sheets.filter(sheet => workbook.selected.includes(sheet.resultIndex));
+        const exportId = crypto.randomUUID();
+        activeWorkbook.current = exportId;
+        const report = await ipc.exportWorkbook(exportId, { runId, sheets }, progress => {
+          if (activeWorkbook.current === exportId) setWorkbookProgress(progress);
+        });
+        if (!report) return;
+        exportedRows = report.rows;
       } else {
         const text = formatSelection(format, transfer, target);
         if (action === 'copy') await navigator.clipboard.writeText(text);
         else if (!await ipc.exportResultText(format, text, runId)) return;
       }
-      const count = rowIds.length.toLocaleString();
+      const count = exportedRows.toLocaleString();
       setNotice(action === 'copy' ? t('Copied to clipboard') :
-        t(rowIds.length === 1 ? '{count} row exported' : '{count} rows exported').replace('{count}', count));
+        t(exportedRows === 1 ? '{count} row exported' : '{count} rows exported').replace('{count}', count));
       setTransfer(undefined);
-    } catch (problem) { setError(errorMessage(problem)); }
-    finally { setTransferring(false); }
+    } catch (problem) { setError(t(errorMessage(problem))); }
+    finally {
+      activeWorkbook.current = undefined;
+      setWorkbookProgress(undefined);
+      setCancellingWorkbook(false);
+      setTransferring(false);
+    }
   }
 
-  return <div className="result-grid">
+  return <div className="result-grid" data-analysis={analyzing || undefined}>
     <div className="grid-tools">
       {!table && <label className="grid-filter"><Search size={14} /><input aria-label={t('Filter loaded rows')} placeholder={t('Filter loaded rows')} value={filter} onChange={event => { setFilter(event.target.value); setSelection(home); }} /></label>}
       <select aria-label={t('Row density')} value={density} onChange={event => onDensity(event.target.value as Density)}><option value="compact">{t('Compact')}</option><option value="normal">{t('Normal')}</option><option value="comfortable">{t('Comfortable')}</option></select>
@@ -378,6 +531,8 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
         </div>}
       </div>
       <div className="grid-actions">
+        <button type="button" className="icon-button" aria-label={t('Conditional formatting')} title={t('Conditional formatting')}
+          onClick={() => setFormatOpen(true)} disabled={running || !columns.length}><Paintbrush size={15} /></button>
         <button type="button" className="quiet-button" aria-pressed={record} disabled={!record && !rowIds.length} onClick={() => {
           if (!record) setRecordRow(rowId);
           else if (recordPosition >= 0) choose({ ...active, row: recordPosition }, false, false);
@@ -397,12 +552,42 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
         </Menu>}
         <button className="icon-button" aria-label={t('Inspect cell')} title={`${t('Inspect cell')} (Enter)`} aria-pressed={inspect} disabled={!rowIds.length} onClick={() => setInspect(value => !value)}><PanelRight size={16} /></button>
         <button className="quiet-button" disabled={running || !ipc.desktopAvailable || (!runId && !table)}
-          onClick={() => openTransfer('save', runId ? 'csv' : 'json', { rowIds, columnIds: visibleColumns })}>
+          onClick={() => openTransfer('save', runId ? 'csv' : 'json', { rowIds: [...slice.rowIds], columnIds: [...slice.columnIds] })}>
           <Download size={14} /> {t('Export results')}
         </button>
       </div>
     </div>
-    <div className="grid-body">
+    <div className="analysis-navigation">
+      <div className="analysis-tabs" role="tablist" aria-label={t('Result analysis')} onKeyDown={event => {
+        const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+        if (!keys.includes(event.key)) return;
+        event.preventDefault();
+        const activeIndex = analysisTabs.indexOf(analysisView);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? analysisTabs.length - 1 :
+          (activeIndex + (event.key === 'ArrowRight' ? 1 : -1) + analysisTabs.length) % analysisTabs.length;
+        setAnalysisView(analysisTabs[next]);
+        event.currentTarget.querySelectorAll('button')[next]?.focus();
+      }}>
+        {analysisTabs.map(tab => <button key={tab} type="button" role="tab" id={`${analysisId}-${tab}`}
+          aria-controls={`${analysisId}-panel-${tab}`} aria-selected={analysisView === tab} tabIndex={analysisView === tab ? 0 : -1}
+          onClick={() => setAnalysisView(tab)}>{t(tab)}</button>)}
+      </div>
+      {onPinDashboard && analysisView !== 'Profile' && <>
+        {dashboardFiltered && <span id={`${analysisId}-dashboard-filter`} className="analysis-pin-reason">{dashboardFilterReason}</span>}
+        <button type="button" className="quiet-button analysis-pin" disabled={dashboardFiltered}
+          aria-describedby={dashboardFiltered ? `${analysisId}-dashboard-filter` : undefined} title={dashboardFiltered ? dashboardFilterReason : undefined}
+          onClick={() => onPinDashboard(analysisView === 'Chart' ? { kind: 'chart', spec: chart ?? defaultChartSpec(slice) }
+            : analysisView === 'Pivot' ? { kind: 'pivot', spec: pivot ?? defaultPivotSpec(slice) } : { kind: 'table' })}>{t('Pin to dashboard')}</button>
+      </>}
+    </div>
+    {analysisTabs.slice(1).map(tab => <div key={tab} id={`${analysisId}-panel-${tab}`} className="analysis-panel" role="tabpanel" aria-labelledby={`${analysisId}-${tab}`} hidden={analysisView !== tab}>
+      {analysisView === tab && (tab === 'Chart' ? <ChartView slice={slice} loadedRows={rows.length} spec={chart} onSpecChange={setChart} />
+        : tab === 'Pivot' ? <PivotView slice={slice} loadedRows={rows.length} spec={pivot} onSpecChange={setPivot} onDrilldown={showMatchingRows} />
+          : <ProfilePanel slice={slice} loadedRows={rows.length} onDrilldown={showMatchingRows} />)}
+    </div>)}
+    {!analyzing && <ColumnFilterChips columns={columns} rules={effectiveRules} scope={slice.scope} disabled={filtersDisabled}
+      onChange={changeColumnRules} onOpen={openColumnFilter} />}
+    <div className="grid-body" id={`${analysisId}-panel-Grid`} role="tabpanel" aria-labelledby={`${analysisId}-Grid`} hidden={analyzing}>
       <div className="grid-viewport" hidden={record} ref={scroll} role="grid" aria-label={t(table ? 'Table data grid' : 'Query result grid')} aria-rowcount={rowIds.length + 1} aria-colcount={visibleColumns.length + 1} aria-activedescendant={visibleActive ? cellId(active.row, active.column) : undefined} tabIndex={0} onKeyDown={keyDown}
         onPointerUp={finishFill} onPointerCancel={() => { fillStart.current = undefined; }} onPointerLeave={() => { fillStart.current = undefined; }}
         onPaste={event => { if (table?.onPaste && event.clipboardData.types.includes('text/plain')) {
@@ -411,14 +596,22 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
         <div className="grid-canvas" style={{ width: Math.max(columnSize, horizontal.getTotalSize()), height: Math.max(headerHeight, vertical.getTotalSize()) }}>
           <div className="grid-header" role="row" aria-rowindex={1}>
             <div className="grid-number" role="columnheader" style={{ width: rowNumberWidth }}>#</div>
-            {columnItems.map(item => { const id = visibleColumns[item.index]; return <button type="button" className="grid-column" role="columnheader" key={id} aria-colindex={item.index + 2} aria-sort={displaySort?.column === id ? (displaySort.ascending ? 'ascending' : 'descending') : 'none'}
-              data-frozen={item.index < pinned.length || undefined} style={{ left: pinLeft(item.start, item.index), width: item.size }} disabled={maskedColumnIds.has(id)} title={maskedColumnIds.has(id) ? t('Masked value') : `${columns[id]} · ${t(table ? 'sort on server' : 'sort loaded rows')}`} onClick={() => {
+            {columnItems.map(item => { const id = visibleColumns[item.index];
+              const frozen = item.index < pinned.length || undefined;
+              const left = pinLeft(item.start, item.index);
+              const filterable = !maskedColumnIds.has(id) && (!table?.filterableColumns || table.filterableColumns.includes(id));
+              const filterLabel = t('Filter {column}').replace('{column}', () => columns[id] || t('Column'));
+              const activeFilter = !!effectiveRules[id]?.length;
+              return [<button type="button" className="grid-column" role="columnheader" key={id} aria-colindex={item.index + 2} aria-sort={displaySort?.column === id ? (displaySort.ascending ? 'ascending' : 'descending') : 'none'}
+              data-filterable={filterable || undefined} data-frozen={frozen} style={{ left, width: item.size }} disabled={maskedColumnIds.has(id)} title={maskedColumnIds.has(id) ? t('Masked value') : `${columns[id]} · ${t(table ? 'sort on server' : 'sort loaded rows')}`} onClick={() => {
                 const next = { column: id, ascending: displaySort?.column !== id || !displaySort.ascending };
                 if (table) table.onSort(next); else setSort(next);
                 setSelection(home); vertical.scrollToOffset(0);
               }}>
               <span>{columns[id] || t('(unnamed)')}</span>{displaySort?.column === id && (displaySort.ascending ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
-            </button>; })}
+            </button>, filterable && <button type="button" className="grid-filter-trigger" key={`filter-${id}`} style={{ left: left + item.size - 29 }}
+              data-frozen={frozen} data-filtered={activeFilter || undefined} aria-label={filterLabel} aria-pressed={activeFilter}
+              title={filterLabel} disabled={filtersDisabled} onClick={() => openColumnFilter(id)}><Filter size={13} /></button>]; })}
           </div>
           {rowItems.map(item => <div className="grid-row" role="row" key={rowIds[item.index]} aria-rowindex={item.index + 2} data-source-row={rowIds[item.index]} style={{ transform: `translateY(${item.start}px)`, height: item.size }}>
             <div className="grid-number" role="rowheader" style={{ width: rowNumberWidth }}>{item.index + 1}{table?.marks.get(rowIds[item.index]) && table.marks.get(rowIds[item.index])?.kind !== 'saved' && <span className="table-mark" title={table.marks.get(rowIds[item.index])!.kind}>●</span>}</div>
@@ -429,9 +622,12 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
               const mark = table?.marks.get(rowIds[item.index]);
               const reference = table?.referenceAt(rowIds[item.index], visibleColumns[column.index]);
               const pending = mark && (!['update', 'saved'].includes(mark.kind) || mark.columns.includes(columns[visibleColumns[column.index]])) ? mark.kind : undefined;
-              return <div className={`grid-cell${chosen ? ' grid-selected' : ''}${item.index === active.row && column.index === active.column ? ' grid-active' : ''}${value == null || value === '' ? ' null-cell' : numberText.test(value) ? ' numeric-cell' : ''}`} key={column.key} role="gridcell" aria-label={isMasked ? `${t('Masked value')} ${value ?? '••••'}` : undefined} aria-readonly={isMasked || undefined} data-edit={pending} data-frozen={column.index < pinned.length || undefined} id={cellId(item.index, column.index)} aria-colindex={column.index + 2} aria-selected={chosen} style={{ left: pinLeft(column.start, column.index), width: column.size }} onClick={event => { scroll.current?.focus({ preventScroll: true }); choose({ row: item.index, column: column.index }, event.shiftKey, false); }} onDoubleClick={() => table && !isMasked ? table.onEdit(rowIds[item.index], visibleColumns[column.index]) : setInspect(true)}
+              const id = visibleColumns[column.index];
+              const styling = !pending && formatGroups.has(id) ? resolveStyle(slice.cell(rowIds[item.index], id), formatGroups.get(id)!, formatDomains.get(id) ?? {}) : null;
+              return <div className={`grid-cell${chosen ? ' grid-selected' : ''}${item.index === active.row && column.index === active.column ? ' grid-active' : ''}${value == null || value === '' ? ' null-cell' : numberText.test(value) ? ' numeric-cell' : ''}`} key={column.key} role="gridcell" aria-label={isMasked ? `${t('Masked value')} ${value ?? '••••'}` : undefined} aria-readonly={isMasked || undefined} data-edit={pending} data-frozen={column.index < pinned.length || undefined} data-format-tone={styling?.tone} data-format-target={styling?.target} id={cellId(item.index, column.index)} aria-colindex={column.index + 2} aria-selected={chosen} style={{ left: pinLeft(column.start, column.index), width: column.size }} onClick={event => { scroll.current?.focus({ preventScroll: true }); choose({ row: item.index, column: column.index }, event.shiftKey, false); }} onDoubleClick={() => table && !isMasked ? table.onEdit(rowIds[item.index], visibleColumns[column.index]) : setInspect(true)}
                 onPointerEnter={event => { if (fillStart.current && event.buttons === 1) fillStart.current.end = { row: item.index, column: column.index }; }}>
                 {displayCell(value)}
+                {styling && <span className="grid-format-mark" title={t('Conditional format applied')}><span className="sr-only">{t('Conditional format applied')}</span></span>}
                 {reference && <button type="button" className="grid-reference" tabIndex={-1} aria-label={reference.label} aria-keyshortcuts="F4"
                   title={`${reference.label} (F4)`} onDoubleClick={event => event.stopPropagation()}
                   onClick={event => { event.stopPropagation(); reference.open(); }}><ArrowUpRight size={15} /></button>}
@@ -446,7 +642,7 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
             {entrances && rowIds[item.index] < 12 && <span className="row-ink" aria-hidden="true" />}
           </div>)}
         </div>
-        {!rowIds.length && <p className="table-no-rows">{t(running ? 'Waiting for rows…' : table?.reference ? 'No matching row is visible for this foreign key.' : filter ? 'No loaded rows match this filter.' : 'No rows returned.')}</p>}
+        {!rowIds.length && <p className="table-no-rows">{t(running ? 'Waiting for rows…' : table?.reference ? 'No matching row is visible for this foreign key.' : filter ? 'No loaded rows match this filter.' : hasColumnFilters ? 'No rows match these filters.' : 'No rows returned.')}</p>}
       </div>
       {record && rowId === undefined && <p className="table-no-rows">{t('The selected record is outside the current filter.')}</p>}
       {record && rowId !== undefined && <RecordView slice={slice} row={rowId} move={offset => setRecordRow(rowIds[recordPosition + offset])} original={table?.original} canEdit={table?.canEdit} edit={table?.onEdit}
@@ -458,7 +654,7 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
       }} copy={() => copyText(inspectionValue ?? 'NULL')} copyText={copyText}
         edit={table?.onEditJson && table.canEdit?.(rowId, inspectionColumn) ? () => table.onEditJson?.(rowId, inspectionColumn) : undefined} />}
     </div>
-    {!record && !!rowIds.length && <div className="selection-stats" aria-label={t('Selection statistics')}>
+    {!analyzing && !record && !!rowIds.length && <div className="selection-stats" aria-label={t('Selection statistics')}>
       <span>{t('Cells')} {stats?.cells ?? '—'} · COUNT {stats?.count ?? '—'} · NULL {stats?.nulls ?? '—'} · {t('Numeric')} {stats?.numbers ?? '—'}</span>
       <span>SUM {stats?.sum ?? '—'} · AVG {stats?.avg ?? '—'} · MIN {stats?.min ?? '—'} · MAX {stats?.max ?? '—'}</span>
       {table && [...table.marks.values()].some(mark => mark.kind !== 'saved') && <span>{t('Includes pending edits')}</span>}
@@ -466,8 +662,17 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
         if (stats) copyText(`${t('Cells')} ${stats.cells}\tCOUNT ${stats.count}\tNULL ${stats.nulls}\t${t('Numeric')} ${stats.numbers}\tSUM ${stats.sum ?? '—'}\tAVG ${stats.avg ?? '—'}\tMIN ${stats.min ?? '—'}\tMAX ${stats.max ?? '—'}`);
       }}>{t('Copy statistics')}</button>
     </div>}
-    <div className="grid-footer"><span>{rowIds.length.toLocaleString()} {t('shown')} · {rows.length.toLocaleString()} {t('loaded')} {truncated && `· ${t('Truncated')}`}</span><span aria-live="polite">{notice || (activeReference ? `F4 · ${activeReference.label}` : t(table ? 'Arrows to move · F2 to edit · Delete to stage removal' : 'Arrows to move · Shift to extend · Enter to inspect'))}</span></div>
+    {!analyzing && <div className="grid-footer"><span>{rowIds.length.toLocaleString()} {t('shown')} · {rows.length.toLocaleString()} {t('loaded')} {truncated && `· ${t('Truncated')}`}</span><span aria-live="polite">{notice || (activeReference ? `F4 · ${activeReference.label}` : t(table ? 'Arrows to move · F2 to edit · Delete to stage removal' : 'Arrows to move · Shift to extend · Enter to inspect'))}</span></div>}
     {error && !transfer && <p className="grid-error notice-error" role="alert">{error}</p>}
+    {filterColumn !== undefined && !maskedColumnIds.has(filterColumn) && <ColumnFilterMenu
+      key={filterColumn} label={columns[filterColumn] || t('Column')} server={serverMode}
+      numeric={numericColumn(table?.columnTypes?.[filterColumn])} values={candidateValues} rules={effectiveRules[filterColumn] ?? []}
+      onApply={rules => setRulesForColumn(filterColumn, rules)} onClose={() => openColumnFilter(undefined)} />}
+    {formatOpen && <FormatRulesPanel slice={slice} maskedColumns={maskedColumnIds} value={settings} domain={formatDomains}
+      onClose={() => setFormatOpen(false)} onSave={async value => {
+        const saved = formatScope && formatKey && ipc.desktopAvailable ? await ipc.viewRules({ ...formatScope, columns }, value) : value;
+        setFormats({ key: formatKey, value: saved ?? value });
+      }} />}
     {insertText !== undefined && <TableDialog title="Paste new rows" onClose={() => setInsertText(undefined)}>
       <div className="table-dialog-content input-stack">
         <p>{t('Clipboard columns are mapped from the first visible column.')}</p>
@@ -484,17 +689,16 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
     </TableDialog>}
     {transfer && <TableDialog title={transfer.action === 'copy' ? 'Copy as SQL INSERT' : 'Export results'} className="export-dialog"
       icon={transfer.action === 'copy' ? <Copy size={19} /> : <Download size={19} />}
-      description={t(transfer.rowIds.length === 1 ? '{count} row shown · {columns} columns' : '{count} rows shown · {columns} columns')
+      description={transfer.format === 'xlsx' ? t('Choose the statement results to include.') : t(transfer.rowIds.length === 1 ? '{count} row shown · {columns} columns' : '{count} rows shown · {columns} columns')
         .replace('{count}', transfer.rowIds.length.toLocaleString()).replace('{columns}', String(transfer.columnIds.length))}
       busy={transferring} onClose={() => { setTransfer(undefined); setError(''); }}>
       <form onSubmit={event => { event.preventDefault(); void completeTransfer(); }}>
         <div className="export-fields">
           {truncated && <p className="notice-warning">{t('Only loaded preview rows are included.')}</p>}
           <fieldset disabled={transferring}>
-            {transfer.action === 'save' && <label>{t('Format')} <select data-autofocus value={transfer.format} onChange={event => {
-              setError(''); setTransfer({ ...transfer, format: event.target.value as TransferDraft['format'] });
-            }}>
+            {transfer.action === 'save' && <label>{t('Format')} <select data-autofocus value={transfer.format} onChange={event => changeTransferFormat(event.target.value as ResultExportFormat)}>
               {runId && <option value="csv">CSV</option>}
+              {runId && <option value="xlsx">{t('Excel workbook (.xlsx)')}</option>}
               <option value="json">JSON</option>
               <option value="markdown">Markdown</option>
               <option value="insert" disabled={!transfer.rowIds.length}>SQL INSERT</option>
@@ -506,6 +710,17 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
               <label>{t('NULL marker')} <input maxLength={64} value={transfer.nullMarker} onChange={event => setTransfer({ ...transfer, nullMarker: event.target.value })} /></label>
               <small>{t('Empty strings remain empty.')}</small>
             </>}
+            {transfer.format === 'xlsx' && transfer.workbook && <>
+              <div className="workbook-sheets" role="group" aria-label={t('Workbook sheets')}>
+                {transfer.workbook.sheets.map(sheet => <label key={sheet.resultIndex}>
+                  <input type="checkbox" checked={transfer.workbook!.selected.includes(sheet.resultIndex)}
+                    onChange={event => toggleWorkbookSheet(sheet.resultIndex, event.target.checked)} />
+                  <span>{sheet.name}</span><small>{t(sheet.rowIds.length === 1 ? '{count} row shown · {columns} columns' : '{count} rows shown · {columns} columns')
+                    .replace('{count}', sheet.rowIds.length.toLocaleString()).replace('{columns}', String(sheet.columnIds.length))}</small>
+                </label>)}
+              </div>
+              <small>{t('SQL NULL values are written as blank cells.')}</small>
+            </>}
             {transfer.format === 'insert' && <>
               <label>{t('SQL dialect')} <select value={transfer.target.engine} onChange={event => {
                 setTransfer({ ...transfer, target: { ...transfer.target, engine: event.target.value as Engine } });
@@ -514,10 +729,17 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
               <label>{t('Destination table')} <input required data-autofocus={transfer.action === 'copy' || undefined} value={transfer.target.table} onChange={event => setTransfer({ ...transfer, target: { ...transfer.target, table: event.target.value } })} /></label>
             </>}
           </fieldset>
+          {workbookProgress && <div className="workbook-progress" role="status">
+            <span>{cancellingWorkbook ? t('Cancelling export…') : workbookProgress.packing ? t('Writing workbook…') :
+              t('{written} of {total} rows prepared').replace('{written}', workbookProgress.rowsWritten.toLocaleString()).replace('{total}', workbookProgress.totalRows.toLocaleString())}</span>
+            <progress aria-label={t('Export progress')} max={Math.max(1, workbookProgress.totalRows)} value={workbookProgress.packing ? undefined : workbookProgress.rowsWritten} />
+          </div>}
           {error && <p role="alert" className="notice-error">{error}</p>}
         </div>
-        <footer className="dialog-footer"><button type="button" className="quiet-button" disabled={transferring} onClick={() => { setTransfer(undefined); setError(''); }}>{t('Cancel')}</button>
-          <button className="primary-button" disabled={transferring}>{t(transfer.action === 'copy' ? 'Copy SQL' : transferring ? 'Saving…' : 'Choose file…')}</button></footer>
+        <footer className="dialog-footer">
+          {workbookProgress ? <button type="button" className="quiet-button" disabled={cancellingWorkbook} onClick={() => void cancelWorkbook()}>{t('Cancel export')}</button> :
+            <button type="button" className="quiet-button" disabled={transferring} onClick={() => { setTransfer(undefined); setError(''); }}>{t('Cancel')}</button>}
+          <button className="primary-button" disabled={transferring || (transfer.format === 'xlsx' && !transfer.workbook?.selected.length)}>{t(transfer.action === 'copy' ? 'Copy SQL' : transferring ? 'Saving…' : 'Choose file…')}</button></footer>
       </form>
     </TableDialog>}
   </div>;

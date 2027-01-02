@@ -5,7 +5,7 @@ import type { TablePage } from '../../ipc/contracts';
 import { LocaleContext } from '../../app/strings';
 import { TableTab } from './TableTab';
 
-vi.mock('../../ipc/client', () => ({ desktopAvailable: true, browseTable: vi.fn(), applyTableEdits: vi.fn() }));
+vi.mock('../../ipc/client', () => ({ desktopAvailable: true, browseTable: vi.fn(), applyTableEdits: vi.fn(), viewRules: vi.fn(async () => undefined) }));
 afterEach(() => vi.restoreAllMocks());
 
 test('blocks binary SQLite cells even in editable columns and keeps adjacent text editable', async () => {

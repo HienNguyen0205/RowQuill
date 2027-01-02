@@ -1,9 +1,27 @@
-import type { AppError, AuditFilter, AuditItem, Environment, SafetySettings, SafetyStatus, SessionStatus, TargetAction, TxEvent } from '../../src/ipc/contracts';
+import type { AppError, AuditFilter, AuditItem, ColumnRule, Environment, SafetySettings, SafetyStatus, SessionStatus, TableBrowseRequest, TargetAction, TxEvent, ViewRuleScope, ViewRules } from '../../src/ipc/contracts';
 import type { HistoryFilter, HistoryItem, NewPlan, SqlDiagnostic } from '../../src/ipc/contracts';
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean; environment?: Environment; extraLocal?: boolean; holdProfiles?: boolean; multipleResults?: boolean; failRestore?: boolean; holdSettings?: boolean; debuggerFailure?: boolean; holdSession?: boolean; tableCount?: number; maskedResult?: boolean; safetyFixture?: boolean } = {}) {
-  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport, holdRemoval, holdQuery, ignoreCancel, environment, extraLocal, holdProfiles, multipleResults, failRestore, holdSettings, debuggerFailure, holdSession, tableCount, maskedResult, safetyFixture }) => {
+/** Fakes time. Monaco reads back the measures it just recorded, which Playwright's clock drops. */
+export async function installClock(page: Page) {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const measure = performance.measure.bind(performance);
+    const entries = new Map<string, PerformanceMeasure>();
+    performance.measure = (name, start, end) => {
+      const entry = measure(name, start, end);
+      entries.set(name, entry);
+      return entry;
+    };
+    performance.getEntriesByName = name => {
+      const entry = entries.get(name);
+      return entry ? [entry] : [];
+    };
+  });
+}
+
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean; environment?: Environment; extraLocal?: boolean; holdProfiles?: boolean; multipleResults?: boolean; failRestore?: boolean; holdSettings?: boolean; debuggerFailure?: boolean; holdSession?: boolean; tableCount?: number; maskedResult?: boolean; safetyFixture?: boolean; analysisRows?: { columns: string[]; rows: (string | null)[][]; truncated?: boolean } } = {}) {
+  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport, holdRemoval, holdQuery, ignoreCancel, environment, extraLocal, holdProfiles, multipleResults, failRestore, holdSettings, debuggerFailure, holdSession, tableCount, maskedResult, safetyFixture, analysisRows }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
     const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: environment ?? 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
@@ -18,6 +36,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     ];
     let customer = 'Sài Gòn';
     const tableEdits: unknown[] = [];
+    const tableRequests: TableBrowseRequest[] = [];
     let generation = 0;
     const loaded = new Set<string>();
     let callbackId = 0;
@@ -26,6 +45,8 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const events = new Map<string, number>();
     const pending = new Map<string, () => void>();
     const exports: unknown[] = [];
+    const workbookExports: unknown[] = [];
+    const cancelWorkbooks = new Map<string, () => void>();
     const textExports: unknown[] = [];
     const tableExports: unknown[] = [];
     let cancelExport: (() => void) | undefined;
@@ -37,6 +58,10 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const sessionEngines = new Map<string, string>();
     const sessionConnections = new Map<string, string>();
     const staleSessions = new Set<string>();
+    const refresh = { rows: [['1', 'Hanoi'], ['2', 'Hue']] as string[][], failing: [] as string[], hold: false };
+    const refreshing = new Map<string, { finish(): void; cancel(): void }>();
+    const refreshSources: unknown[] = [];
+    let mostRefreshes = 0;
     const sessionStatuses = new Map<string, SessionStatus>();
     const engineCalls: string[] = [];
     const invocations: string[] = [];
@@ -107,6 +132,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     } };
     let profiles = JSON.parse(localStorage.getItem('rowquill.fixture.profiles') ?? JSON.stringify(empty ? [] : crossSource ? [example, sqlite] : entraTransaction ? [azure] : extraLocal ? [example, secondLocal] : [example]));
     const host = window as unknown as Record<string, unknown>;
+    host.__rowquillTableRequests = tableRequests;
     host.isTauri = true;
     let gitFileText = 'SELECT 30;';
     let pendingJoin: (() => void) | undefined;
@@ -115,7 +141,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let holdInspect = false;
     const pendingInspect: (() => void)[] = [];
     let fileRevision = 'revision-1';
-    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, engineCalls, exports, textExports, tableExports, tableEdits, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
+    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, engineCalls, exports, workbookExports, textExports, tableExports, tableEdits, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
       replaceTarget: (limited = false) => { targetReplaced = true; physicalIdentity = !limited; leaseExpiry = 0; probeId = null; targetRevision++; },
       expireLease: () => { leaseExpiry = 0; }, exportedAudits,
       setReviewLifetime: (milliseconds: number) => { reviewLifetime = milliseconds; },
@@ -132,6 +158,10 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
     Object.assign(host.__rowquillFixture as object, {
       hideDraftsOnRestart: () => { localStorage.setItem('rowquill.fixture.hidden', 'next'); },
+      trustTarget: () => { trusted = true; },
+      setRefresh: (next: Partial<typeof refresh>) => { Object.assign(refresh, next); },
+      finishRefresh: () => { refreshing.forEach(job => job.finish()); },
+      refreshLog: () => ({ sources: refreshSources, most: mostRefreshes, active: refreshing.size }),
       replaceSessions: () => { for (const id of sessionConnections.keys()) staleSessions.add(id); },
       changeMasking: () => {
         const event = 'safety-masking-changed';
@@ -241,6 +271,53 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             ] };
           }
           case 'list_profiles': await profilesReady; return profiles;
+          case 'view_rules': {
+            const scope = args.scope as ViewRuleScope;
+            const key = 'rowquill.fixture.view-rules:' + JSON.stringify([scope.profileId, scope.source, scope.columns]);
+            if (args.change) localStorage.setItem(key, JSON.stringify(args.change));
+            return JSON.parse(localStorage.getItem(key) ?? '{"version":1,"enabled":true,"rules":[]}') as ViewRules;
+          }
+          case 'prepare_refresh': case 'run_refresh': {
+            const source = args.source as { kind: string; profileId?: string; sql?: string; widgetId?: string };
+            const widget = (JSON.parse(localStorage.getItem('rowquill.fixture.dashboards') ?? '[]') as { widgets: { id: string; profileId: string; name: string }[] }[])
+              .flatMap(item => item.widgets).find(item => item.id === source.widgetId);
+            const profileId = source.profileId ?? widget?.profileId;
+            if (!trusted) throw { code: 'refresh_target_unverified', message: 'Verify the connection target in Connection safety before refreshing.', retryable: false };
+            if (source.sql && !/^\s*SELECT\b/i.test(source.sql)) throw { code: 'refresh_select', message: 'Refresh requires one read-only SELECT with no parameters or unverified functions.', retryable: false };
+            if (command === 'prepare_refresh') return { profileId, revision: targetRevision };
+            refreshSources.push(widget?.name ?? source.sql);
+            const runId = String(args.runId);
+            await new Promise<void>((resolve, reject) => {
+              const end = (settle: () => void) => () => { refreshing.delete(runId); settle(); };
+              refreshing.set(runId, { finish: end(resolve), cancel: end(() => reject({ code: 'refresh_cancelled', message: 'Refresh cancelled.', retryable: true })) });
+              mostRefreshes = Math.max(mostRefreshes, refreshing.size);
+              if (!refresh.hold) refreshing.get(runId)!.finish();
+            });
+            if (refresh.failing.includes(widget?.name ?? 'console')) throw { code: 'refresh_failed', message: 'Refresh could not read the result.', retryable: true };
+            return { columns: ['n', 'customer'], rows: refresh.rows, binary: [], masked: [], truncated: false, elapsedMs: 5 };
+          }
+          case 'cancel_refresh': refreshing.get(String(args.runId))?.cancel(); return;
+          case 'dashboards': {
+            type Stored = { id: string; name: string; revision: number; widgets: Record<string, unknown>[] };
+            let items = JSON.parse(localStorage.getItem('rowquill.fixture.dashboards') ?? '[]') as Stored[];
+            const change = args.change as Record<string, unknown> & { kind: string } | undefined;
+            const item = items.find(item => item.id === change?.id);
+            const at = item?.widgets.findIndex(widget => widget.id === change?.widgetId) ?? -1;
+            if (change?.kind === 'create') items.push({ id: crypto.randomUUID(), name: String(change.name), revision: 1, widgets: [] });
+            else if (change && item) {
+              item.revision++;
+              if (change.kind === 'delete') items = items.filter(other => other !== item);
+              if (change.kind === 'rename') item.name = String(change.name);
+              if (change.kind === 'removeWidget') item.widgets.splice(at, 1);
+              if (change.kind === 'editWidget') Object.assign(item.widgets[at], { name: change.name, gridRect: change.gridRect });
+              if (change.kind === 'relinkWidget') item.widgets[at].profileId = change.profileId;
+              if (change.kind === 'moveWidget') item.widgets.splice(Number(change.position), 0, ...item.widgets.splice(at, 1));
+              if (change.kind === 'addWidget') item.widgets.push({ id: crypto.randomUUID(), name: change.name, profileId: change.profileId, engine: 'postgres', view: change.view, gridRect: { width: 1, height: 2 } });
+            }
+            localStorage.setItem('rowquill.fixture.dashboards', JSON.stringify(items));
+            return items.map(item => ({ ...item, widgets: item.widgets.map(widget => ({ ...widget,
+              needsRelink: !profiles.some((profile: typeof example) => profile.id === widget.profileId) })) }));
+          }
           case 'safety_settings': return policy(String(args.connectionId));
           case 'save_safety_settings': safetyPolicies.set(String(args.connectionId), args.settings as SafetySettings); return;
           case 'safety_status': return safetyView();
@@ -481,7 +558,21 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             .filter(object => `${object.schema} ${object.name}`.includes(String(args.query).toLowerCase()));
           case 'preview_object': return 'SELECT *\nFROM "public"."orders"\nLIMIT 200;';
           case 'browse_table': {
-            const { object, filters } = args.request as { object: typeof table; filters: { column: string; value: string }[] };
+            const request = args.request as TableBrowseRequest;
+            const { object, filters, columnRules } = request;
+            tableRequests.push(request);
+            const match = (value: string | null, rule: ColumnRule) => {
+              if (rule.op === 'isNull') return value === null;
+              if (value === null) return false;
+              if (rule.op === 'isEmpty') return value === '';
+              if (rule.op === 'oneOf') return rule.values.includes(value);
+              if (rule.op === 'eq') return value === rule.value;
+              if (rule.op === 'contains') return value.includes(rule.value);
+              if (rule.op === 'startsWith') return value.startsWith(rule.value);
+              return false;
+            };
+            const matches = (cells: string[], columns: string[]) => (columnRules ?? []).every(group =>
+              group.rules.some(rule => match(cells[columns.indexOf(group.column)] ?? null, rule)));
             const profile = profiles.find((item: typeof example) => item.id === object.connectionId) as (typeof example & { gridReadOnly?: boolean; sqliteReadOnly?: boolean }) | undefined;
             const readOnlyReason = profile?.gridReadOnly ? 'Grid edits are disabled for this connection.' : profile?.sqliteReadOnly ? 'The SQLite file is open read-only.' : null;
             const editable = !readOnlyReason;
@@ -489,14 +580,15 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             const endpoint = { host, port, user, ssh: null };
             if (object.name === 'customers') {
               const rows = [['1', 'An'], ['9007199254740993', 'Bình']]
-                .filter(([id]) => filters.every(filter => filter.column === 'n' && filter.value === id));
+                .filter(cells => filters.every(filter => filter.column === 'n' && filter.value === cells[0]) && matches(cells, ['n', 'customer']));
               return { table: { object, endpoint, oid: 31, primaryKey: ['n'], columns: tableColumns },
                 rows: rows.map(cells => ({ cells, identity: null })), nextCursor: null, editable: false, foreignKeys: [] };
             }
             const columns = [...tableColumns, { ...tableColumns[0], name: 'customer_id' }];
+            const cells = ['9223372036854775807', customer, '9007199254740993'];
             return { table: { object, endpoint, oid: 30, primaryKey: ['n'], columns },
               foreignKeys: [{ name: 'orders_customer_fk', columns: ['customer_id'], target: { ...object, name: 'customers' }, targetColumns: ['n'], rules: '' }],
-              rows: [{ cells: ['9223372036854775807', customer, '9007199254740993'], identity: editable ? { originalPk: ['9223372036854775807'], rowVersion: '12' } : null }],
+              rows: matches(cells, columns.map(column => column.name)) ? [{ cells, identity: editable ? { originalPk: ['9223372036854775807'], rowVersion: '12' } : null }] : [],
               nextCursor: null, editable, readOnlyReason, canInsert: editable, canUpdate: editable, canDelete: editable };
           }
           case 'apply_table_edits': {
@@ -642,6 +734,21 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
               deliver({ type: 'resultStarted', runId, resultIndex: 0, columns: ['n'] });
               return;
             }
+            if (analysisRows) {
+              const { columns, rows, truncated = false } = analysisRows;
+              const finish = () => {
+                pending.delete(runId);
+                deliver({ type: 'resultCompleted', runId, resultIndex: 0 });
+                deliver({ type: 'finished', runId, status: 'succeeded', elapsedMs: 12, displayedRows: rows.length,
+                  truncated, error: null, sessionClosed: false, sessionStatus: 'idle' });
+              };
+              deliver({ type: 'resultStarted', runId, resultIndex: 0, columns });
+              if (rows.length) {
+                pending.set(runId, finish);
+                deliver({ type: 'rows', runId, resultIndex: 0, batchSeq: 0, rows });
+              } else finish();
+              return;
+            }
             if (multipleResults) {
               let resultIndex = 0;
               let batchSeq = 0;
@@ -715,6 +822,23 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             return;
           }
           case 'export_result_csv': exports.push(args.spec); return { rows: (args.spec as { rowIds: number[] }).rowIds.length };
+          case 'export_result_xlsx': {
+            const spec = args.spec as { sheets: { rowIds: number[] }[] };
+            const totalRows = spec.sheets.reduce((sum, sheet) => sum + sheet.rowIds.length, 0);
+            workbookExports.push(spec);
+            const deliver = (args.channel as { onmessage: (message: unknown) => void }).onmessage;
+            deliver({ rowsWritten: 0, totalRows, packing: false });
+            if (slowExport && workbookExports.length === 1) {
+              return new Promise(resolve => cancelWorkbooks.set(String(args.exportId), () => resolve(null)));
+            }
+            return { rows: totalRows };
+          }
+          case 'cancel_result_xlsx': {
+            const id = String(args.exportId);
+            cancelWorkbooks.get(id)?.();
+            cancelWorkbooks.delete(id);
+            return;
+          }
           case 'export_result_text': textExports.push(args); return true;
           default: throw new Error(`Unexpected fixture command ${command}`);
         }

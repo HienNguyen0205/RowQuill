@@ -11,6 +11,7 @@ use crate::workspace::{
     HistoryCursor, HistoryFilter, HistoryPage, NewPlan, PlanSummary, ProductivitySettings,
     SavedPlan, Workspace, WorkspaceSnapshot,
 };
+use crate::xlsx::{self, WorkbookProgress, WorkbookSpec};
 use crate::{
     driver,
     error::AppError,
@@ -216,6 +217,19 @@ pub(crate) fn grid_preferences(
     workspace: State<'_, Workspace>,
 ) -> Result<crate::favorites::GridPreferences, AppError> {
     workspace.grid_preferences()
+}
+
+#[tauri::command]
+pub(crate) fn view_rules(
+    profiles: State<'_, Arc<Profiles>>,
+    workspace: State<'_, Workspace>,
+    scope: crate::view_rules::ViewRuleScope,
+    change: Option<crate::view_rules::ViewRules>,
+) -> Result<crate::view_rules::ViewRules, AppError> {
+    let profile = profiles.get(&scope.profile_id)?;
+    profiles.with_current_profile(&profile, &profile.id, &profile.database, |_| {
+        crate::view_rules::access(&workspace, scope, change)
+    })
 }
 
 #[tauri::command]
@@ -1633,6 +1647,69 @@ pub(crate) async fn export_result_csv(
     })
     .await
     .map_err(|_| file_error("Could not write the CSV."))?
+}
+
+#[derive(Default)]
+pub(crate) struct WorkbookExports(crate::ipc_tools::ExportJobs);
+
+#[tauri::command]
+pub(crate) async fn export_result_xlsx(
+    app: AppHandle,
+    window: WebviewWindow,
+    results: State<'_, Arc<ResultCache>>,
+    jobs: State<'_, WorkbookExports>,
+    export_id: uuid::Uuid,
+    spec: WorkbookSpec,
+    channel: Channel<WorkbookProgress>,
+) -> Result<Option<ExportReport>, AppError> {
+    let (sheets, masking) = results.snapshot_workbook(window.label(), spec)?;
+    let job_key = format!("{}:{export_id}", window.label());
+    let job = jobs.0.begin(&job_key)?;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Export Excel workbook")
+        .set_file_name("query-results.xlsx")
+        .add_filter("Excel workbook", &["xlsx"])
+        .save_file(move |selected| {
+            let _ = send.send(selected);
+        });
+    let Some(selected) = receive
+        .await
+        .map_err(|_| file_error("The Excel file picker closed unexpectedly."))?
+    else {
+        return Ok(None);
+    };
+    let path = selected
+        .into_path()
+        .map_err(|_| file_error("Choose a local Excel file."))?;
+    if !path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xlsx"))
+    {
+        return Err(file_error("Choose a destination with the .xlsx extension."));
+    }
+    let cancel = job.cancel.clone();
+    tokio::task::spawn_blocking(move || {
+        xlsx::write_workbook(&sheets, &path, &masking, &cancel, |progress| {
+            if channel.send(progress).is_err() {
+                cancel.cancel();
+            }
+        })
+    })
+    .await
+    .map_err(|_| file_error("Could not write the Excel workbook."))?
+}
+
+#[tauri::command]
+pub(crate) fn cancel_result_xlsx(
+    window: WebviewWindow,
+    jobs: State<'_, WorkbookExports>,
+    export_id: uuid::Uuid,
+) {
+    if let Some(cancel) = jobs.0.get(&format!("{}:{export_id}", window.label())) {
+        cancel.cancel();
+    }
 }
 
 #[tauri::command]

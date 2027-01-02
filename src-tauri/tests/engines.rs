@@ -875,6 +875,7 @@ async fn mysql_connection_metadata_browse_decode_and_cancel() {
         object,
         cursor: None,
         page_size: 1,
+        column_rules: vec![],
         filters: Vec::new(),
         sort: vec![Sort {
             column: "id".into(),
@@ -1000,6 +1001,7 @@ async fn mysql_browse_stops_on_the_server() {
         },
         cursor: None,
         page_size: 1,
+        column_rules: vec![],
         filters: Vec::new(),
         sort: Vec::new(),
     };
@@ -1136,6 +1138,7 @@ async fn grid_page(profile: &ConnectionProfile, password: Option<&str>, name: &s
             object: sqlite_or_mysql_object(profile, schema, name),
             cursor: None,
             page_size: 10,
+            column_rules: vec![],
             filters: vec![],
             sort: vec![],
         },
@@ -1516,6 +1519,7 @@ async fn mysql_filters_match_exactly_what_the_grid_shows() {
                 object: sqlite_or_mysql_object(&grid.profile, &grid.profile.database, "rq_filter"),
                 cursor: None,
                 page_size: 10,
+                column_rules: vec![],
                 filters: vec![Filter {
                     column: column.into(),
                     value: Some(value.into()),
@@ -1672,6 +1676,7 @@ async fn all_rows(
         object,
         cursor: None,
         page_size: 10,
+        column_rules: vec![],
         filters: Vec::new(),
         sort: vec![Sort {
             column: sort.into(),
@@ -1913,6 +1918,7 @@ async fn sqlite_uses_existing_files_and_supports_catalog_query_preview_and_inter
         object,
         cursor: None,
         page_size: 1,
+        column_rules: vec![],
         filters: Vec::new(),
         sort: vec![Sort {
             column: "id".into(),
@@ -2128,6 +2134,7 @@ async fn sqlite_marks_binary_cells_apart_from_text_that_looks_like_hex() {
             name: "files".into(),
             ..ObjectRef::database(&profile)
         },
+        column_rules: vec![],
         filters: vec![],
         sort: vec![],
         cursor: None,

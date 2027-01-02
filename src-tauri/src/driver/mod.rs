@@ -358,6 +358,15 @@ fn page_query(
             _ => return Err(invalid()),
         }
     }
+    predicates.extend(crate::column_filters::predicates(
+        engine,
+        columns,
+        &request.column_rules,
+        &mut |value| {
+            values.push(value.to_owned());
+            "?".into()
+        },
+    )?);
     if !predicates.is_empty() {
         write!(sql, " WHERE {}", predicates.join(" AND ")).unwrap();
     }
@@ -588,6 +597,7 @@ mod tests {
             },
             cursor: None,
             page_size: 10,
+            column_rules: vec![],
             filters: Vec::new(),
             sort: vec![Sort {
                 column: "grp".into(),
@@ -643,6 +653,7 @@ mod tests {
             },
             cursor: None,
             page_size: 10,
+            column_rules: vec![],
             filters: vec![crate::postgres::table::Filter {
                 column: column.name.clone(),
                 value: Some(value.into()),

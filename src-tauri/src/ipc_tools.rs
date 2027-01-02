@@ -307,14 +307,14 @@ pub(crate) async fn apply_table_import(
 #[derive(Default)]
 pub(crate) struct ExportJobs(Mutex<HashMap<String, Arc<JoinCancellation>>>);
 
-struct ExportJob<'a> {
+pub(crate) struct ExportJob<'a> {
     jobs: &'a ExportJobs,
     window: &'a str,
-    cancel: Arc<JoinCancellation>,
+    pub(crate) cancel: Arc<JoinCancellation>,
 }
 
 impl ExportJobs {
-    fn begin<'a>(&'a self, window: &'a str) -> Result<ExportJob<'a>, AppError> {
+    pub(crate) fn begin<'a>(&'a self, window: &'a str) -> Result<ExportJob<'a>, AppError> {
         let mut jobs = self.0.lock().unwrap_or_else(|error| error.into_inner());
         if jobs.contains_key(window) {
             return Err(AppError::new(
@@ -334,7 +334,7 @@ impl ExportJobs {
 }
 
 impl ExportJobs {
-    fn get(&self, window: &str) -> Option<Arc<JoinCancellation>> {
+    pub(crate) fn get(&self, window: &str) -> Option<Arc<JoinCancellation>> {
         let jobs = self.0.lock().unwrap_or_else(|error| error.into_inner());
         jobs.get(window).cloned()
     }

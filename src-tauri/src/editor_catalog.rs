@@ -646,6 +646,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a disposable MySQL server with TLS on loopback"]
     async fn mysql_metadata_drives_joins_and_hover() {
+        let _schema = crate::production_tests::MYSQL_SCHEMA.lock().await;
         let port: u16 = std::env::var("ROWQUILL_TEST_MYSQL_PORT")
             .expect("disposable MySQL")
             .parse()

@@ -1,6 +1,7 @@
 import type { Engine, Row } from '../../ipc/contracts';
 
 export type TextResultFormat = 'json' | 'markdown' | 'insert';
+export type ResultExportFormat = TextResultFormat | 'csv' | 'xlsx';
 export const resultFormatLabels = { csv: 'CSV', json: 'JSON', markdown: 'Markdown', insert: 'SQL INSERT' } as const;
 
 type BinaryTest = (row: number, column: number) => boolean;

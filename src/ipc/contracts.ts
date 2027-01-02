@@ -138,7 +138,20 @@ export interface TableColumn { name: string; dataType: string; typeOid: number; 
 export interface TableRef { object: ObjectRef; endpoint: { path?: string; host: string; port: number; user: string; ssh: { host: string; port: number; user: string } | null }; oid: number; primaryKey: string[]; columns: TableColumn[] }
 export interface RowIdentity { originalPk: string[]; rowVersion: string }
 export interface TableRow { cells: Row; binary?: number[]; masked?: number[]; identity: RowIdentity | null }
+export type ColumnRule =
+  | { op: 'isNull' } | { op: 'isEmpty' }
+  | { op: 'oneOf'; values: string[] }
+  | { op: 'eq' | 'ne' | 'contains' | 'startsWith'; value: string }
+  | { op: 'lt' | 'lte' | 'gt' | 'gte'; value: string; type: 'number' | 'text' }
+  | { op: 'between'; lower: string; upper: string; type: 'number' | 'text' };
+export interface ColumnRuleGroup { column: string; rules: readonly ColumnRule[] }
+export type FormatRule =
+  | { id: string; column: number; kind: 'condition'; target: 'background' | 'text'; tone: 'accent' | 'positive' | 'warning' | 'danger'; condition: ColumnRule }
+  | { id: string; column: number; kind: 'gradient'; target: 'background' | 'text' };
+export interface ViewRules { version: 1; enabled: boolean; rules: FormatRule[] }
+export interface ViewRuleScope { profileId: string; source: string; columns: string[] }
 export interface TableBrowseRequest {
+  columnRules?: readonly ColumnRuleGroup[];
   object: ObjectRef; filters: { column: string; value: string | null }[];
   sort: { column: string; descending: boolean }[]; cursor: number | null; pageSize: number;
   reference?: boolean;
@@ -260,6 +273,9 @@ export interface AuditItem {
 }
 export interface AuditPage { items: AuditItem[]; nextBefore: number | null }
 export interface ExportSpec { runId: RunId; resultIndex: number; rowIds: number[]; columnIds: number[]; neutralizeFormulas: boolean; nullMarker: string; utf8Bom: boolean }
+export interface WorkbookSheet { resultIndex: number; name: string; rowIds: readonly number[]; columnIds: readonly number[] }
+export interface WorkbookSpec { runId: RunId; sheets: WorkbookSheet[] }
+export interface WorkbookProgress { rowsWritten: number; totalRows: number; packing: boolean }
 export interface CsvOptions { neutralize: boolean; utf8Bom: boolean }
 export interface ExportReport { rows: number }
 /** Row and column of a value that the row shows as hex. */
