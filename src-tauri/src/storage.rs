@@ -19,7 +19,7 @@ pub fn open(path: &Path) -> Result<Connection, AppError> {
     let version: u32 = migration
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(sqlite_error)?;
-    if version > 8 {
+    if version > 9 {
         return Err(AppError::new(
             "storage_version",
             "This workspace was created by a newer version of RowQuill.",
@@ -64,6 +64,11 @@ pub fn open(path: &Path) -> Result<Connection, AppError> {
     if version < 8 {
         migration
             .execute_batch(include_str!("../migrations/008_views.sql"))
+            .map_err(sqlite_error)?;
+    }
+    if version < 9 {
+        migration
+            .execute_batch(include_str!("../migrations/009_designs.sql"))
             .map_err(sqlite_error)?;
     }
     migration.commit().map_err(sqlite_error)?;

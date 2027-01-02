@@ -263,7 +263,19 @@ impl Session {
                 .map_err(query_error)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(query_error)?;
-            plan::sqlite_tree(rows)
+            let mut root = plan::sqlite_tree(rows)?;
+            let can_resolve_main = conn.query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE type IN ('table', 'view')) AND NOT EXISTS (SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))",
+                [], |row| row.get::<_, bool>(0),
+            ).unwrap_or(false);
+            if !can_resolve_main {
+                fn clear_scan_sources(node: &mut PlanNode) {
+                    node.scan_relation = None;
+                    node.children.iter_mut().for_each(clear_scan_sources);
+                }
+                clear_scan_sources(&mut root);
+            }
+            Ok(root)
         });
         match task.await {
             Ok(result) => (result, false),

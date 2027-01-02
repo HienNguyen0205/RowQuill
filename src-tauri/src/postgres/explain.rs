@@ -16,6 +16,15 @@ pub struct PlanNode {
     pub node_type: String,
     #[serde(rename(deserialize = "Relation Name"))]
     pub relation_name: Option<String>,
+    #[serde(
+        rename(deserialize = "Schema"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub schema_name: Option<String>,
+    #[serde(rename(deserialize = "Alias"), skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub scan_relation: Option<String>,
     #[serde(rename(deserialize = "Index Name"))]
     pub index_name: Option<String>,
     #[serde(rename(deserialize = "Startup Cost"))]
@@ -102,7 +111,9 @@ pub(crate) fn explain_sql(sql: &str, mode: ExplainMode) -> Result<String, AppErr
     } else {
         ""
     };
-    Ok(format!("EXPLAIN (FORMAT JSON{analyze})\n{sql}"))
+    Ok(format!(
+        "EXPLAIN (FORMAT JSON, VERBOSE TRUE{analyze})\n{sql}"
+    ))
 }
 
 pub(crate) async fn query_plan(

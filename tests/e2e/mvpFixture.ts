@@ -49,6 +49,9 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const cancelWorkbooks = new Map<string, () => void>();
     const textExports: unknown[] = [];
     const tableExports: unknown[] = [];
+    const diagramExports: unknown[] = [];
+    const diagramLayouts = new Map<string, unknown>();
+    const queryDesigns = new Map<string, unknown>();
     let cancelExport: (() => void) | undefined;
     let stopExplain: (() => void) | undefined;
     const history: HistoryItem[] = [];
@@ -141,7 +144,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let holdInspect = false;
     const pendingInspect: (() => void)[] = [];
     let fileRevision = 'revision-1';
-    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, engineCalls, exports, workbookExports, textExports, tableExports, tableEdits, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
+    host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, engineCalls, exports, workbookExports, textExports, tableExports, diagramExports, tableEdits, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
       replaceTarget: (limited = false) => { targetReplaced = true; physicalIdentity = !limited; leaseExpiry = 0; probeId = null; targetRevision++; },
       expireLease: () => { leaseExpiry = 0; }, exportedAudits,
       setReviewLifetime: (milliseconds: number) => { reviewLifetime = milliseconds; },
@@ -526,11 +529,34 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           }
           case 'load_schema': {
             const scope = args.scope as typeof schema;
-            const foreignKey = { name: 'orders_customer_fk', columns: ['customer'], target: { ...customers, schema: scope.name }, targetColumns: ['n'], rules: 'ON DELETE RESTRICT' };
+            const context = { connectionId: scope.connectionId, database: scope.database, schema: scope.name };
+            const foreignKey = { name: 'orders_customer_fk', columns: ['customer'], target: { ...customers, ...context }, targetColumns: ['n'], rules: 'ON DELETE RESTRICT' };
             return { scope, engine: 'postgres', relations: [
-              { object: { ...table, schema: scope.name }, columns: tableColumns, primaryKey: ['n'], definitions: {}, plainTable: true, foreignKeys: [foreignKey] },
-              { object: { ...customers, schema: scope.name }, columns: tableColumns.slice(0, 1), primaryKey: ['n'], definitions: {}, plainTable: true, foreignKeys: [] },
+              { object: { ...table, ...context }, columns: tableColumns, primaryKey: ['n'], definitions: {}, plainTable: true, foreignKeys: [foreignKey] },
+              { object: { ...customers, ...context }, columns: tableColumns.slice(0, 1), primaryKey: ['n'], definitions: {}, plainTable: true, foreignKeys: [] },
             ] };
+          }
+          case 'access_diagram_layout':
+          case 'access_query_design': {
+            const scope = args.scope as typeof schema;
+            const target = JSON.stringify([scope.connectionId, scope.database, scope.name]);
+            const storage = command === 'access_diagram_layout' ? diagramLayouts : queryDesigns;
+            if (args.change) storage.set(target, args.change);
+            return storage.get(target) ?? (command === 'access_diagram_layout' ? {} : null);
+          }
+          case 'export_diagram': diagramExports.push(args.image); return true;
+          case 'build_query_draft': {
+            const scope = args.scope as typeof schema;
+            const model = args.model as import('../../src/features/schema/queryDesign').SelectModel;
+            const values = args.values as Record<number, string>;
+            if (model.sources.slice(1).some(source => !source.join?.pairs.length)) throw new Error('Each join must connect its new source to an earlier source with a column pair.');
+            const parameters = model.predicates.filter(item => item.operator === 'eq').map((_, index) => `rq_value_${index + 1}`);
+            const bindings = Object.fromEntries(model.predicates.filter(item => item.operator === 'eq').flatMap((item, index) => values[item.id] === undefined ? [] : [[parameters[index], { kind: item.valueKind, value: values[item.id] }]]));
+            const [source, join] = model.sources;
+            const sql = [`SELECT "${source.alias}"."n"`, `FROM "${scope.name}"."${source.object.name}" AS "${source.alias}"`,
+              ...(join ? [`INNER JOIN "${scope.name}"."${join.object.name}" AS "${join.alias}" ON "${source.alias}"."customer" = "${join.alias}"."n"`] : []),
+              ...(parameters.length ? [`WHERE "${source.alias}"."n" = :${parameters[0]}`] : [])].join('\n') + ';';
+            return { sql, parameters, bindings };
           }
           case 'compare_schemas': {
             const { target } = args.request as { target: typeof schema };

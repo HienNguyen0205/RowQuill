@@ -1,7 +1,12 @@
 pub mod cross_source;
+pub mod generate;
 mod import;
+pub mod search;
+pub mod transfer;
 
 use cross_source::{JoinCancellation, StopReads};
+#[cfg(any(feature = "desktop", test))]
+pub(crate) use import::apply_generated_import;
 pub(crate) use import::apply_import_guarded;
 
 pub use import::{

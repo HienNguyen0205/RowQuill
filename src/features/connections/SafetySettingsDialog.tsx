@@ -134,6 +134,9 @@ export function SafetySettingsDialog({ profile, onClose, onSaved, onReleased }: 
         <label className="check-field wide-field"><input type="checkbox" checked={settings.auditEnabled}
           onChange={event => setSettings({ ...settings, auditEnabled: event.target.checked })} />{t('Record local audit events')}</label>
         <div className="wide-field"><MaskRules policy={settings.masking} onChange={masking => setSettings({ ...settings, masking })} /></div>
+        <label className="check-field wide-field"><input type="checkbox"
+          checked={settings.allowOriginalBackup ?? (!isProduction && !settings.masking)}
+          onChange={event => setSettings({ ...settings, allowOriginalBackup: event.target.checked })} />{t('Allow backups with original data')}</label>
       </fieldset>}
       {problem && <p className="notice-error" role="alert">{problem}</p>}
     </div>

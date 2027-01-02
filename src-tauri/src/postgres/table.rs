@@ -298,6 +298,19 @@ pub(crate) fn parameter(position: usize, column: &Column) -> Result<String, AppE
     ))
 }
 
+/// Inserts also accept the exact types that the grid does not edit.
+pub(crate) fn insert_parameter(position: usize, column: &Column) -> Result<String, AppError> {
+    let data_type = match column.type_oid {
+        17 => "bytea",
+        700 => "float4",
+        701 => "float8",
+        _ => return parameter(position, column),
+    };
+    Ok(format!(
+        "${position}::pg_catalog.text::pg_catalog.{data_type}"
+    ))
+}
+
 // `=`, `IS NULL` and a bare ASC/DESC can use a btree index; `IS NOT DISTINCT FROM` cannot.
 fn filter_term(name: &str, parameter: Option<&str>) -> String {
     match parameter {

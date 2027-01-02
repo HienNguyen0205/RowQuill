@@ -7,3 +7,12 @@
 .plan-diff { list-style: none; padding: 0; margin: 8px 0; }
 .plan-diff li { border-bottom: 1px solid var(--line); padding-block: 5px; overflow-wrap: anywhere; }
 .node-metrics { color: var(--muted); font: 12px var(--mono); }
+
+.index-advice { display: grid; gap: 7px; padding: 10px 12px; }
+.index-advice .plan-tools { padding: 0; }
+.index-advice p, .index-advice ul, .index-candidate h4 { margin: 0; }
+.index-advice .notice-warning { padding: 7px; }
+.index-candidate { display: grid; gap: 7px; padding: 10px; border: 1px solid var(--line); border-radius: 7px; }
+.index-candidate button { justify-self: start; }
+.index-advice details summary { cursor: pointer; }
+.advice-hint { color: var(--muted); }

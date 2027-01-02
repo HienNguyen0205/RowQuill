@@ -54,6 +54,22 @@ pub struct ImportPreview {
 }
 
 impl ImportFile {
+    #[cfg(any(feature = "desktop", test))]
+    fn generated(columns: Vec<String>, rows: Vec<super::generate::GeneratedRow>) -> Self {
+        Self {
+            columns,
+            rows: rows
+                .into_iter()
+                .enumerate()
+                .map(|(index, row)| InputRow {
+                    line: index + 1,
+                    cells: row.0,
+                })
+                .collect(),
+            issues: Vec::new(),
+        }
+    }
+
     pub fn preview(&self) -> ImportPreview {
         let mut bytes = 0;
         let sample = self
@@ -415,6 +431,79 @@ pub(crate) async fn apply_import_guarded(
     mappings: Vec<ImportMapping>,
     permit: Option<&crate::write_policy::WritePermit>,
 ) -> Result<ImportReport, AppError> {
+    apply_import_transaction(profile, credentials, object, file, mappings, permit, None).await
+}
+
+#[cfg(any(feature = "desktop", test))]
+pub(crate) async fn apply_generated_import(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    table: super::generate::GeneratedTable,
+    permit: &crate::write_policy::WritePermit,
+    identity: &crate::targets::TargetIdentity,
+    masking: &crate::masking::MaskLease,
+) -> Result<ImportReport, AppError> {
+    if profile.environment == crate::profiles::Environment::Production {
+        return Err(issue(
+            "generator_production",
+            "Generated rows can only be imported into a test database.",
+        ));
+    }
+    let mappings = table
+        .columns
+        .iter()
+        .map(|column| ImportMapping {
+            source: column.clone(),
+            target: column.clone(),
+        })
+        .collect();
+    let file = ImportFile::generated(table.columns, table.rows);
+    apply_import_transaction(
+        profile,
+        credentials,
+        &table.object,
+        file,
+        mappings,
+        Some(permit),
+        Some((identity, masking)),
+    )
+    .await
+}
+
+fn verify_import_target(
+    permit: &crate::write_policy::WritePermit,
+    reviewed: Option<(&crate::targets::TargetIdentity, &crate::masking::MaskLease)>,
+    live: &crate::targets::TargetIdentity,
+) -> Result<(), AppError> {
+    if reviewed.is_some_and(|(expected, _)| expected != live) {
+        return Err(crate::write_policy::target_changed());
+    }
+    permit.verify_target(live)
+}
+
+fn check_import(
+    permit: Option<&crate::write_policy::WritePermit>,
+    masking: Option<&crate::masking::MaskLease>,
+) -> Result<(), AppError> {
+    if let Some(masking) = masking {
+        masking.check()?;
+    }
+    if let Some(permit) = permit {
+        permit.check()?;
+    }
+    Ok(())
+}
+
+async fn apply_import_transaction(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    object: &ObjectRef,
+    file: ImportFile,
+    mappings: Vec<ImportMapping>,
+    permit: Option<&crate::write_policy::WritePermit>,
+    reviewed: Option<(&crate::targets::TargetIdentity, &crate::masking::MaskLease)>,
+) -> Result<ImportReport, AppError> {
+    let masking = reviewed.map(|(_, masking)| masking);
     if profile.grid_read_only || (profile.engine == Engine::Sqlite && profile.sqlite_read_only) {
         return Err(issue(
             "import_read_only",
@@ -460,8 +549,11 @@ pub(crate) async fn apply_import_guarded(
         Engine::Postgres => {
             let mut connection = connect_with_credentials(profile, credentials).await?;
             if let Some(permit) = permit {
-                permit
-                    .verify_target(&crate::targets::postgres(&connection.client, profile).await)?;
+                verify_import_target(
+                    permit,
+                    reviewed,
+                    &crate::targets::postgres(&connection.client, profile).await,
+                )?;
             }
             let tx = connection.client.transaction().await.map_err(table_error)?;
             tx.batch_execute(&format!(
@@ -478,8 +570,8 @@ pub(crate) async fn apply_import_guarded(
             }
             let bind = mappings.iter().enumerate().map(|(index, mapping)| {
                 let column = metadata.column(&mapping.target)?;
-                if !column.editable { return Err(issue("import_mapping", "This PostgreSQL column type or generated column is unavailable for import.")); }
-                pg_table::parameter(index + 1, column)
+                if !column.editable && !matches!(column.type_oid, 700 | 701) { return Err(issue("import_mapping", "This PostgreSQL column type or generated column is unavailable for import.")); }
+                pg_table::insert_parameter(index + 1, column)
             }).collect::<Result<Vec<_>, _>>()?;
             let prepared = tx
                 .prepare(&format!("{statement} VALUES ({})", bind.join(", ")))
@@ -490,9 +582,7 @@ pub(crate) async fn apply_import_guarded(
                     .iter()
                     .map(|&position| &row.cells[position] as &(dyn ToSql + Sync))
                     .collect::<Vec<_>>();
-                if let Some(permit) = permit {
-                    permit.check()?;
-                }
+                check_import(permit, masking)?;
                 check_inserted(
                     tx.execute(&prepared, &values)
                         .await
@@ -500,9 +590,7 @@ pub(crate) async fn apply_import_guarded(
                     row.line,
                 )?;
             }
-            if let Some(permit) = permit {
-                permit.check()?;
-            }
+            check_import(permit, masking)?;
             if let Err(error) = tx.commit().await {
                 return Err(if commit_was_rejected(&error) {
                     table_error(error)
@@ -514,7 +602,11 @@ pub(crate) async fn apply_import_guarded(
         Engine::Mysql => {
             let mut conn = mysql::connect_profile(profile, credentials.database).await?;
             if let Some(permit) = permit {
-                permit.verify_target(&crate::targets::mysql(&mut conn, profile).await)?;
+                verify_import_target(
+                    permit,
+                    reviewed,
+                    &crate::targets::mysql(&mut conn, profile).await,
+                )?;
             }
             conn.query_drop(
                 "SET SESSION lock_wait_timeout = 5, SESSION innodb_lock_wait_timeout = 5",
@@ -536,6 +628,9 @@ pub(crate) async fn apply_import_guarded(
                     "import_table",
                     "MySQL import requires a transactional InnoDB table.",
                 ));
+            }
+            if reviewed.is_some() && tx.exec_first::<u64, _, _>("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE BINARY TRIGGER_SCHEMA=BINARY ? AND BINARY EVENT_OBJECT_TABLE=BINARY ? AND EVENT_MANIPULATION='INSERT'", (&profile.database, &object.name)).await.map_err(|error| mysql::query_error(&error))?.is_some_and(|count| count != 0) {
+                return Err(issue("generator_trigger", "The destination has triggers that can affect generated inserts."));
             }
             let prepared = tx
                 .prep(format!(
@@ -561,17 +656,13 @@ pub(crate) async fn apply_import_guarded(
                     )
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|error| import_row(row.line, error))?;
-                if let Some(permit) = permit {
-                    permit.check()?;
-                }
+                check_import(permit, masking)?;
                 tx.exec_drop(&prepared, Params::Positional(values))
                     .await
                     .map_err(|error| import_row(row.line, mysql::query_error(&error)))?;
                 check_inserted(tx.affected_rows(), row.line)?;
             }
-            if let Some(permit) = permit {
-                permit.check()?;
-            }
+            check_import(permit, masking)?;
             tx.commit().await.map_err(|error| {
                 if mysql::commit_was_rejected(&error) {
                     mysql::query_error(&error)
@@ -584,10 +675,14 @@ pub(crate) async fn apply_import_guarded(
             let profile = profile.clone();
             let name = object.name.clone();
             let permit = permit.cloned();
+            let reviewed = reviewed.map(|(identity, masking)| (identity.clone(), masking.clone()));
             tokio::task::spawn_blocking(move || {
                 let mut conn = sqlite::open_file(&profile, false)?;
+                let reviewed = reviewed
+                    .as_ref()
+                    .map(|(identity, masking)| (identity, masking));
                 if let Some(permit) = &permit {
-                    permit.verify_target(&crate::targets::sqlite(&profile))?;
+                    verify_import_target(permit, reviewed, &crate::targets::sqlite(&profile))?;
                 }
                 let tx = conn
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -630,18 +725,14 @@ pub(crate) async fn apply_import_guarded(
                                 })
                                 .collect::<Result<Vec<_>, _>>()
                                 .map_err(|error| import_row(row.line, error))?;
-                        if let Some(permit) = &permit {
-                            permit.check()?;
-                        }
+                        check_import(permit.as_ref(), reviewed.map(|(_, masking)| masking))?;
                         let count = prepared
                             .execute(rusqlite::params_from_iter(values))
                             .map_err(|error| import_row(row.line, sqlite::query_error(error)))?;
                         check_inserted(count as u64, row.line)?;
                     }
                 }
-                if let Some(permit) = &permit {
-                    permit.check()?;
-                }
+                check_import(permit.as_ref(), reviewed.map(|(_, masking)| masking))?;
                 tx.commit().map_err(sqlite::query_error)
             })
             .await

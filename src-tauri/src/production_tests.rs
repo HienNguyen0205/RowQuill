@@ -26,10 +26,14 @@ use crate::{
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use uuid::Uuid;
 
+#[path = "management_tests.rs"]
+mod management;
+
 const OWNER: &str = "main";
 
-/// The MySQL fixture has one schema, and any change to it ends every open review.
-pub(crate) static MYSQL_SCHEMA: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Any schema change on the MySQL server ends every open review. A test that reviews SQL takes
+/// this for writing, and a test that only changes a database of its own takes it for reading.
+pub(crate) static MYSQL_SCHEMA: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 struct Production {
     _directory: tempfile::TempDir,
@@ -318,6 +322,7 @@ async fn production_writes(profile: ConnectionProfile, password: Option<&str>) {
         affected_rows_limit: Some(100),
         idle_minutes: 5,
         audit_enabled: true,
+        allow_original_backup: None,
         masking: None,
     };
     prod.safety.save_settings(&prod.profile, &settings).unwrap();
@@ -667,7 +672,7 @@ fn mysql_profile() -> (ConnectionProfile, String) {
 #[tokio::test]
 #[ignore = "requires a disposable MySQL server with TLS on loopback"]
 async fn mysql_production_writes_follow_the_lease() {
-    let _schema = MYSQL_SCHEMA.lock().await;
+    let _schema = MYSQL_SCHEMA.write().await;
     let (profile, password) = mysql_profile();
     production_writes(profile, Some(&password)).await;
 }
@@ -767,6 +772,7 @@ fn s04_masking_holds_saved_sql_until_it_is_reviewed() {
             affected_rows_limit: None,
             idle_minutes: 5,
             audit_enabled: false,
+            allow_original_backup: None,
             masking,
         };
         safety.save_settings(&profile, &settings).unwrap()
@@ -1010,7 +1016,7 @@ async fn postgres_analysis_reads_match_the_grid() {
 #[tokio::test]
 #[ignore = "requires a disposable MySQL server with TLS on loopback"]
 async fn mysql_analysis_reads_match_the_grid() {
-    let _schema = MYSQL_SCHEMA.lock().await;
+    let _schema = MYSQL_SCHEMA.write().await;
     let (profile, password) = mysql_profile();
     let prod = Production::open(profile, Some(&password)).await;
     picked_values_find_their_rows(

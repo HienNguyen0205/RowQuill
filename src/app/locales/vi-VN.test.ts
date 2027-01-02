@@ -5,6 +5,7 @@ const files = import.meta.glob('../../**/*.{ts,tsx}', { query: '?raw', import: '
 const sources = Object.entries(files).filter(([name]) => !name.includes('.test.') && !name.includes('vi-VN'));
 // Names, keys and SQL words that read the same in every language.
 const same = new Set(['CSV', 'JSON', 'Markdown', 'SQL INSERT', 'PostgreSQL', 'MySQL', 'SQLite', 'SSH', 'UTF-8', 'English', 'Tiếng Việt', 'ID', 'NULL', 'Esc', 'Enter', 'Shift F5',
+  'INNER JOIN', 'LEFT JOIN', 'GROUP BY', 'ORDER BY', 'DESC',
   'RowQuill', 'Windows · macOS · Ubuntu', 'PostgreSQL 16–18 · MySQL 8.4 · SQLite 3']);
 const translated = (message: string) => message in viMessages || viPatterns.some(([pattern]) => pattern.test(message));
 

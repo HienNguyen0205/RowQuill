@@ -240,6 +240,7 @@ export interface TransactionReport { status: SessionStatus; error: AppError | nu
 export type ExplainMode = 'plan' | 'analyze';
 export interface PlanNode {
   nodeType: string; relationName?: string | null; indexName?: string | null; startupCost?: number | null; totalCost?: number | null;
+  schemaName?: string | null; alias?: string | null; scanRelation?: string | null;
   planRows?: number | null; actualRows?: number | null; actualTotalTime?: number | null; actualLoops?: number | null; children: PlanNode[];
 }
 export interface ExplainPlan { root: PlanNode; analyzed: boolean; planningTime?: number | null; executionTime?: number | null; sessionStatus: SessionStatus }
@@ -249,7 +250,7 @@ export interface SavedPlan extends PlanSummary { plan: Omit<ExplainPlan, 'sessio
 export type Row = (string | null)[];
 export interface MaskRule { schema?: string; table?: string; column: string; treatment: 'full' | 'suffix'; token?: boolean }
 export interface MaskPolicy { strict: boolean; rules: MaskRule[] }
-export interface SafetySettings { affectedRowsLimit: number | null; idleMinutes: number; auditEnabled: boolean; masking: MaskPolicy | null }
+export interface SafetySettings { affectedRowsLimit: number | null; idleMinutes: number; auditEnabled: boolean; masking: MaskPolicy | null; allowOriginalBackup?: boolean | null }
 export type TrustState = 'unverified' | 'limited' | 'verified' | 'changed';
 export interface SafetyStatus {
   trust: TrustState;
@@ -264,7 +265,7 @@ export interface SafetyStatus {
 }
 export interface ReleasedData { drafts: WorkspaceDraft[]; bookmarks: ProductivitySettings['bookmarks'] }
 export type TargetAction = { kind: 'test' | 'lock' } | { kind: 'trust'; probeId: string } | { kind: 'unlock'; targetName: string; minutes: number };
-export type AuditOperation = 'sql' | 'script' | 'grid' | 'import' | 'analyze' | 'debugger' | 'commit' | 'unlock';
+export type AuditOperation = 'sql' | 'script' | 'grid' | 'import' | 'analyze' | 'debugger' | 'commit' | 'unlock' | 'backup' | 'restore' | 'transfer' | 'generate';
 export type AuditOutcome = 'unknown' | 'approved' | 'blocked' | 'succeeded' | 'failed' | 'cancelled';
 export interface AuditFilter { profileId?: string; operation?: AuditOperation; outcome?: AuditOutcome; from?: number; until?: number; before?: number }
 export interface AuditItem {

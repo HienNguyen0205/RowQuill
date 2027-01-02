@@ -291,6 +291,8 @@ export const Explorer = memo(function Explorer(props: Props) {
                 <button onClick={() => openTool(row, () => props.onSchemaTools?.('diagram', row.object))}>{t('ER diagram')}</button>
                 <button onClick={() => openTool(row, () => props.onSchemaTools?.('compare', row.object))}>{t('Compare schemas')}</button>
               </>}
+              {(row.object.kind === 'table' || row.object.kind === 'schema') && props.onSchemaTools &&
+                <button onClick={() => openTool(row, () => props.onSchemaTools?.('designer', row.object))}>{t('Table designer')}</button>}
               {row.object.kind === 'table' && props.onDataTools && <>
                 <button onClick={() => openTool(row, () => props.onDataTools?.('compare', row.object))}>{t('Compare table data')}</button>
                 {!row.profile.gridReadOnly && !row.profile.sqliteReadOnly && <button onClick={() => openTool(row, () => props.onDataTools?.('import', row.object))}>{t('Import data')}</button>}

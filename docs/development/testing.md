@@ -31,6 +31,8 @@ Run against PostgreSQL 16, 17 and 18 separately. Set `ROWQUILL_TEST_PG_URL` to t
 cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib -- --ignored postgres_
 ```
 
+These tests include a backup and restore. Set `ROWQUILL_TEST_PG_BIN` to a folder with `pg_dump` and `pg_restore` of the same major version as the server.
+
 For TLS and SSH coverage, also set the following environment variables.
 
 | Variable | Value |
@@ -49,12 +51,18 @@ Verify breakpoints, stepping, variables, permissions, rollback and cleanup. The 
 
 ## MySQL and SQLite
 
-Use a disposable MySQL 8.4 server on loopback with the `rowquill` user and schema. Set `ROWQUILL_TEST_MYSQL_PORT`, `ROWQUILL_TEST_MYSQL_CA` and `ROWQUILL_TEST_MYSQL_PASSWORD`. See the [MySQL fixture](../../tests/fixtures/mysql/start-ci.sh) for TLS configuration.
+Use a disposable MySQL 8.4 server on loopback with the `rowquill` user and schema. Set `ROWQUILL_TEST_MYSQL_PORT`, `ROWQUILL_TEST_MYSQL_CA` and `ROWQUILL_TEST_MYSQL_PASSWORD`. Set `ROWQUILL_TEST_MYSQL_BIN` to a folder with `mysqldump` and `mysql` of the same version as the server. The account also needs all privileges on databases named `rq_*`, which the tests create and drop. See the [MySQL fixture](../../tests/fixtures/mysql/start-ci.sh) for TLS configuration.
 
 ```sh
 cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test engines -- --include-ignored
 cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test schema_tools -- --include-ignored --skip postgres_
 cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib -- --ignored mysql_
+```
+
+To test data transfer between every pair of engines, set the PostgreSQL and MySQL variables together.
+
+```sh
+cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib -- --ignored both_servers_
 ```
 
 The CI workflow has separate setup for InnoDB lock visibility and a restricted MySQL user for cross-source joins. Follow those jobs for full integration coverage.

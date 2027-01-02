@@ -32,6 +32,14 @@ pub enum TrustState {
 }
 
 impl TargetIdentity {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn backup_key(&self) -> String {
+        let database = (self.engine != Engine::Sqlite).then_some(&self.database);
+        crate::backup::hash(
+            &serde_json::to_vec(&(self.engine, database, &self.physical)).unwrap_or_default(),
+        )
+    }
+
     pub(crate) fn for_profile(profile: &ConnectionProfile, physical: Option<String>) -> Self {
         let file = profile
             .sqlite_path

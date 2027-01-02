@@ -639,7 +639,7 @@ impl Profiles {
         transaction
             .execute(
                 "UPDATE safety_policies SET masking_json = 'null', affected_rows_limit = NULL,
-            idle_minutes = 5, audit_enabled = 0 WHERE profile_id = ?1",
+            idle_minutes = 5, audit_enabled = 0, allow_original_backup = NULL WHERE profile_id = ?1",
                 [id],
             )
             .map_err(storage::sqlite_error)?;
@@ -832,7 +832,18 @@ mod entra_tests {
             .unwrap();
         assert!(store.get(id).unwrap().is_some());
         assert!(store.get(&format!("ssh/{id}")).unwrap().is_some());
+        let left = || -> u32 {
+            let db = profiles.connection.lock().unwrap();
+            let sql = "SELECT (SELECT COUNT(*) FROM diagram_layouts) + (SELECT COUNT(*) FROM query_designs)
+                + (SELECT COUNT(*) FROM safety_policies WHERE allow_original_backup IS NOT NULL)";
+            db.query_row(sql, [], |row| row.get(0)).unwrap()
+        };
+        profiles.connection.lock().unwrap().execute_batch(&format!("INSERT INTO diagram_layouts VALUES ('{id}', 't', 's', '{{}}');
+            INSERT INTO query_designs VALUES ('{id}', 't', 's', '{{}}');
+            INSERT INTO safety_policies(profile_id, allow_original_backup) VALUES ('{id}', 1) ON CONFLICT(profile_id) DO UPDATE SET allow_original_backup = 1;")).unwrap();
+        assert_eq!(left(), 3);
         profiles.remove_profile(id).unwrap();
+        assert_eq!(left(), 0);
         assert_eq!(profiles.get(id).unwrap_err().code, "profile_missing");
         assert!(store.get(id).unwrap().is_none());
         assert!(store.get(&format!("ssh/{id}")).unwrap().is_none());

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { errorMessage, type ExplainPlan, type NewPlan, type PlanNode, type PlanSummary, type SavedPlan } from '../../ipc/contracts';
 import * as ipc from '../../ipc/client';
 import { PlanComparison } from './PlanComparison';
+import { IndexAdvicePanel, type OpenIndexDraft } from './IndexAdvicePanel';
 import { TableDialog } from '../table/EditDiff';
 import { useMessage } from '../../app/strings';
 
@@ -19,13 +20,16 @@ function PlanBranch({ node, depth = 0 }: { node: PlanNode; depth?: number }) {
 
 type PlanSource = Omit<NewPlan, 'plan'>;
 
-function PlanHistory({ plan, source }: { plan: ExplainPlan; source: PlanSource }) {
+function PlanHistory({ plan, source, editorSql, onIndexDraft }: {
+  plan: ExplainPlan; source: PlanSource; editorSql?: string; onIndexDraft?: OpenIndexDraft;
+}) {
   const t = useMessage();
   const [plans, setPlans] = useState<PlanSummary[]>([]);
   const [selected, setSelected] = useState<SavedPlan>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [lastSave, setLastSave] = useState<{ id: number; plan: ExplainPlan }>();
+  const [advice, setAdvice] = useState(false);
   const { connectionId, engine } = source;
 
   useEffect(() => {
@@ -72,19 +76,24 @@ function PlanHistory({ plan, source }: { plan: ExplainPlan; source: PlanSource }
         </select>
       </label>
       {selected && <button className="quiet-button" disabled={busy} onClick={() => void perform(remove)}>{t('Delete')}</button>}
+      {onIndexDraft && <button className="quiet-button" aria-pressed={advice} onClick={() => setAdvice(value => !value)}>{t('Advice')}</button>}
       {lastSave?.plan === plan && !error && plans.some(item => item.id === lastSave.id) && <span role="status">{t('Plan saved.')}</span>}
     </div>
     {error && <p role="alert" className="notice-error">{error}</p>}
-    {selected ? <PlanComparison plan={plan} saved={selected} sql={source.sql} /> : <PlanBranch node={plan.root} />}
+    {advice && onIndexDraft
+      ? <IndexAdvicePanel request={{ connectionId, engine, sql: selected?.sql ?? source.sql, plan: selected?.plan ?? plan }} editorSql={editorSql} onDraft={onIndexDraft} />
+      : selected ? <PlanComparison plan={plan} saved={selected} sql={source.sql} /> : <PlanBranch node={plan.root} />}
   </>;
 }
 
-export function ExplainPanel({ plan, source }: { plan: ExplainPlan; source?: PlanSource }) {
+export function ExplainPanel({ plan, source, editorSql, onIndexDraft }: {
+  plan: ExplainPlan; source?: PlanSource; editorSql?: string; onIndexDraft?: OpenIndexDraft;
+}) {
   const t = useMessage();
   return <section className="plan-panel" aria-label={t('Execution plan')} tabIndex={0}>
     <header><Workflow size={16} /><strong>{t(plan.analyzed ? 'Execution plan with actuals' : 'Estimated execution plan')}</strong>
       {plan.planningTime != null && <span>{t('{time} ms planning').replace('{time}', String(plan.planningTime))}</span>}{plan.executionTime != null && <span>{t('{time} ms execution').replace('{time}', String(plan.executionTime))}</span>}</header>
-    {source ? <PlanHistory key={`${source.connectionId}:${source.engine}`} plan={plan} source={source} /> : <PlanBranch node={plan.root} />}
+    {source ? <PlanHistory key={`${source.connectionId}:${source.engine}`} plan={plan} source={source} editorSql={editorSql} onIndexDraft={onIndexDraft} /> : <PlanBranch node={plan.root} />}
   </section>;
 }
 

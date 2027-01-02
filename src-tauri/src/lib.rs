@@ -1,6 +1,7 @@
 pub mod audit;
 #[cfg(any(feature = "desktop", test))]
 mod background_refresh;
+pub mod backup;
 pub mod catalog;
 pub mod column_filters;
 mod console_safety;
@@ -18,6 +19,7 @@ mod favorites;
 pub mod git_workspace;
 pub mod hover;
 mod impact;
+mod index_advisor;
 pub mod join_completion;
 pub mod masking;
 pub mod monitor;
@@ -29,7 +31,9 @@ mod presets;
 mod production_tests;
 pub mod profiles;
 pub mod query;
+pub(crate) mod query_builder;
 mod review;
+pub mod roles;
 pub mod run_history;
 pub mod schema_tools;
 pub mod secrets;
@@ -43,6 +47,7 @@ mod sql_parameters;
 pub mod sql_span;
 pub mod ssh;
 mod storage;
+mod table_designer;
 pub mod targets;
 #[cfg(any(feature = "desktop", test))]
 mod templates;
@@ -57,11 +62,21 @@ mod xlsx;
 #[cfg(feature = "desktop")]
 mod ipc;
 #[cfg(feature = "desktop")]
+mod ipc_backup;
+#[cfg(feature = "desktop")]
 mod ipc_cross_source;
+#[cfg(feature = "desktop")]
+mod ipc_data_management;
 #[cfg(feature = "desktop")]
 mod ipc_debugger;
 #[cfg(feature = "desktop")]
+mod ipc_design_advice;
+#[cfg(feature = "desktop")]
+mod ipc_designs;
+#[cfg(feature = "desktop")]
 mod ipc_entra;
+#[cfg(feature = "desktop")]
+mod ipc_management;
 #[cfg(feature = "desktop")]
 mod ipc_operations;
 #[cfg(feature = "desktop")]
@@ -97,6 +112,15 @@ pub fn run() {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 if let Some(sessions) = webview.try_state::<Arc<session::Sessions>>() {
                     sessions.close_owner(webview.label());
+                }
+                if let Some(jobs) = webview.try_state::<ipc_management::SearchJobs>() {
+                    jobs.close_owner(webview.label());
+                }
+                if let Some(jobs) = webview.try_state::<ipc_backup::BackupJobs>() {
+                    jobs.close_owner(webview.label());
+                }
+                if let Some(jobs) = webview.try_state::<ipc_data_management::DataManagementJobs>() {
+                    jobs.close_owner(webview.label());
                 }
                 if let Some(jobs) = webview.try_state::<ipc_debugger::DebuggerJobs>() {
                     jobs.close_owner(webview.label());
@@ -165,6 +189,9 @@ pub fn run() {
             app.manage(Arc::new(export::ResultCache::default()));
             app.manage(ipc::WorkbookExports::default());
             app.manage(ipc_tools::ImportDraft::default());
+            app.manage(ipc_management::SearchJobs::default());
+            app.manage(ipc_backup::BackupJobs::default());
+            app.manage(ipc_data_management::DataManagementJobs::default());
             app.manage(ipc_tools::ExportJobs::default());
             app.manage(ipc_operations::GitSelection::default());
             app.manage(background_refresh::RefreshJobs::default());
@@ -175,6 +202,30 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             ipc::app_info,
+            ipc_management::prepare_database_search,
+            ipc_management::run_database_search,
+            ipc_management::cancel_database_search,
+            ipc_management::list_database_roles,
+            ipc_management::preview_database_grant,
+            ipc_backup::prepare_database_backup,
+            ipc_backup::run_database_backup,
+            ipc_backup::cancel_database_backup,
+            ipc_designs::access_diagram_layout,
+            ipc_designs::export_diagram,
+            ipc_designs::build_query_draft,
+            ipc_designs::access_query_design,
+            ipc_design_advice::preview_table_design,
+            ipc_design_advice::open_table_design_draft,
+            ipc_design_advice::advise_plan_indexes,
+            ipc_design_advice::open_index_advice_draft,
+            ipc_data_management::data_management_table,
+            ipc_data_management::preview_data_generator,
+            ipc_data_management::apply_data_generator,
+            ipc_data_management::save_data_generator_script,
+            ipc_data_management::preview_data_transfer,
+            ipc_data_management::apply_data_transfer,
+            ipc_data_management::cancel_data_transfer,
+            ipc_data_management::data_transfer_progress,
             ipc::list_profiles,
             ipc::save_profile,
             ipc::test_connection,

@@ -218,10 +218,10 @@ try {
 
   const verified = new DatabaseSync(join(root, 'workspace.sqlite'), { readOnly: true });
   try {
-    assert.equal(verified.prepare('PRAGMA user_version').get().user_version, 8);
+    assert.equal(verified.prepare('PRAGMA user_version').get().user_version, 9);
     assert.equal(verified.prepare('SELECT count(*) AS count FROM query_history').get().count, 1);
   } finally { verified.close(); }
-  passed('A5: migrated SQLite schema is version 8 and opt-out kept history at one row');
+  passed('A5: migrated SQLite schema is version 9 and opt-out kept history at one row');
 
   await page.locator('summary[aria-label="Cài đặt"]').click();
   await page.getByRole('combobox', { name: 'Ngôn ngữ giao diện' }).selectOption('en-US');

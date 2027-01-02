@@ -1,6 +1,55 @@
 import { expect, test } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
+test('M04 keeps advice tied to the selected plan SQL and opens only an index draft', async ({ page }) => {
+  await mountFixture(page);
+  await page.evaluate(() => {
+    const host = window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args: unknown): Promise<unknown> } };
+    const invoke = host.__TAURI_INTERNALS__.invoke;
+    const sql = 'CREATE INDEX "orders_customer_idx" ON "public"."orders" ("customer_id");';
+    const root = { nodeType: 'Seq Scan', relationName: 'orders', schemaName: 'public', alias: 'orders', totalCost: 42, children: [] };
+    host.__TAURI_INTERNALS__.invoke = (command, args) => {
+      if (command === 'explain_query') return Promise.resolve({ sessionStatus: 'idle', analyzed: false, root });
+      if (command === 'advise_plan_indexes' || command === 'open_index_advice_draft') {
+        const { request, candidateSql } = args as { request: { connectionId: string; sql: string }; candidateSql?: string };
+        if (!request.sql.includes('customer_id = 7')) throw new Error('Expected the baseline plan SQL.');
+        if (command === 'open_index_advice_draft') {
+          if (candidateSql !== sql) throw new Error('Expected the reviewed candidate.');
+          return Promise.resolve(sql);
+        }
+        return Promise.resolve({ limitations: [], candidates: [{
+          table: { kind: 'table', connectionId: request.connectionId, schema: 'public', database: 'postgres', name: 'orders' },
+          columns: ['customer_id'], predicateColumns: [{ kind: 'Equality', column: 'customer_id' }],
+          scan: root.nodeType, totalCost: root.totalCost, indexes: [], sql,
+          benefit: 'The index can support row lookup.', writeCost: 'The index uses storage and adds write maintenance.',
+        }] });
+      }
+      return invoke(command, args);
+    };
+  });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('SELECT * FROM orders WHERE customer_id = 7;');
+  await page.getByText('SQL tools', { exact: true }).click();
+  await page.getByRole('button', { name: 'Explain', exact: true }).click();
+  const plan = page.getByRole('region', { name: 'Execution plan' });
+  await expect(plan).toBeVisible();
+  await plan.getByRole('button', { name: 'Save plan' }).click();
+  await expect(plan.getByRole('status')).toHaveText('Plan saved.');
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('SELECT 1;');
+  await plan.getByRole('button', { name: 'Advice' }).click();
+  const advice = plan.getByRole('region', { name: 'Index advice' });
+  await expect(advice).toContainText('The selected plan uses different SQL from the editor');
+  await expect(advice).toContainText('Seq Scan');
+  await expect(advice).toContainText('Equality');
+  await expect(advice.getByLabel('Index SQL')).toContainText('CREATE INDEX');
+  await advice.getByRole('button', { name: 'Open index draft' }).click();
+  await expect(page.getByRole('tab', { name: /Index draft · orders/ })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'SQL editor' })).toContainText('CREATE INDEX');
+});
+
 test('S02 keeps a changed fingerprint untrusted until the new test is accepted', async ({ page }) => {
   await mountFixture(page, { environment: 'production', safetyFixture: true });
   await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });

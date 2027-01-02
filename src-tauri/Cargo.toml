@@ -23,8 +23,9 @@ git2 = { version = "0.22", default-features = false }
 mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
 open = { version = "5", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["form", "rustls-no-provider"] }
+ring = "0.17"
 rust_xlsxwriter = { version = "0.109", features = ["constant_memory"] }
-rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.44", features = ["bundled", "hooks", "backup"] }
 russh = { version = "0.67.1", default-features = false, features = ["ring", "key-rsa", "key-ecdsa", "key-encryption", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "hash-sha1"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"

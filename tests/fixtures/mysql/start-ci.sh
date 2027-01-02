@@ -20,8 +20,17 @@ published="$(docker port rowquill-mysql 3306/tcp)"
 mysql_port="${published##*:}"
 
 for _ in {1..60}; do
-  if docker exec -e MYSQL_PWD=rowquill-m2-fixture rowquill-mysql mysql --protocol=TCP --host=127.0.0.1 --user=rowquill --ssl-mode=REQUIRED --database=rowquill -e 'SELECT 1' >/dev/null 2>&1; then
+  # The backup and transfer tests create disposable databases named rq_*.
+  if docker exec -e MYSQL_PWD=rowquill-ci-root rowquill-mysql mysql --protocol=TCP --host=127.0.0.1 --user=root --ssl-mode=REQUIRED -e 'GRANT ALL ON `rq\_%`.* TO "rowquill"@"%"' >/dev/null 2>&1 &&
+    docker exec -e MYSQL_PWD=rowquill-m2-fixture rowquill-mysql mysql --protocol=TCP --host=127.0.0.1 --user=rowquill --ssl-mode=REQUIRED --database=rowquill -e 'SELECT 1' >/dev/null 2>&1; then
+    mkdir "$fixture/bin"
+    # Run the clients of the same image, because the runner does not have matching versions.
+    for tool in mysqldump mysql; do
+      printf '#!/bin/sh\nexec docker run --rm -i --network host -v /tmp:/tmp --entrypoint %s mysql:8.4 "$@"\n' "$tool" > "$fixture/bin/$tool"
+      chmod 755 "$fixture/bin/$tool"
+    done
     {
+      printf 'ROWQUILL_TEST_MYSQL_BIN=%s\n' "$fixture/bin"
       printf 'ROWQUILL_TEST_MYSQL_PORT=%s\n' "$mysql_port"
       printf '%s\n' 'ROWQUILL_TEST_MYSQL_PASSWORD=rowquill-m2-fixture'
       printf 'ROWQUILL_TEST_MYSQL_CA=%s\n' "$fixture/certs/ca.pem"

@@ -178,6 +178,13 @@ jobs:
           node-version: 24
       - uses: dtolnay/rust-toolchain@stable
       - run: bash tests/fixtures/postgres/start-ci.sh '${{ matrix.postgres }}'
+      - name: Install matching PostgreSQL client tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y 'postgresql-client-${{ matrix.postgres }}'
+          echo 'ROWQUILL_TEST_PG_BIN=/usr/lib/postgresql/${{ matrix.postgres }}/bin' >> "$GITHUB_ENV"
       - name: Test PostgreSQL workflows
         shell: bash
         run: npm run test:pg 2>&1 | tee postgres-tests.log
@@ -197,6 +204,9 @@ jobs:
         run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test plpgsql_debugger -- --ignored 2>&1 | tee -a postgres-tests.log
       - name: Start MySQL for cross-source tests
         run: bash tests/fixtures/mysql/start-ci.sh
+      - name: Test data transfer between PostgreSQL, MySQL and SQLite
+        shell: bash
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib -- --ignored both_servers_ 2>&1 | tee -a postgres-tests.log
       - name: Test cross-source joins with PostgreSQL, MySQL and SQLite
         shell: bash
         env:

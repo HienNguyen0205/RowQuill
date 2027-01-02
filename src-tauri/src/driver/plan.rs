@@ -33,6 +33,12 @@ pub(crate) fn sqlite_tree(rows: Vec<(i64, i64, String)>) -> Result<PlanNode, App
         rows.into_iter()
             .map(|(id, node_type)| {
                 Ok(PlanNode {
+                    scan_relation: node_type
+                        .strip_prefix("SCAN ")
+                        .filter(|source| {
+                            !source.contains(" USING ") && !source.contains(" VIRTUAL TABLE ")
+                        })
+                        .map(str::to_owned),
                     node_type,
                     children: build(map, id, depth + 1)?,
                     ..Default::default()
@@ -97,6 +103,7 @@ fn mysql_node(mut label: &str) -> PlanNode {
         node.plan_rows = Some(rows);
         label = name.trim_end();
     }
+    node.scan_relation = label.strip_prefix("Table scan on ").map(str::to_owned);
     node.node_type = label.into();
     node
 }

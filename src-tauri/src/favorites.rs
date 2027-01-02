@@ -189,10 +189,10 @@ pub(crate) fn save_pins(
 }
 
 pub(crate) fn clear(db: &Connection, id: &str) -> Result<(), AppError> {
-    db.execute("DELETE FROM favorites WHERE profile_id = ?1", [id])
-        .map_err(sqlite_error)?;
-    db.execute("DELETE FROM grid_pins WHERE profile_id = ?1", [id])
-        .map_err(sqlite_error)?;
+    for table in ["favorites", "grid_pins", "diagram_layouts", "query_designs"] {
+        db.execute(&format!("DELETE FROM {table} WHERE profile_id = ?1"), [id])
+            .map_err(sqlite_error)?;
+    }
     Ok(())
 }
 

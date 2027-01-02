@@ -31,6 +31,12 @@ import { GitWorkspace } from '../features/operations/GitWorkspace';
 import { ServerActivity } from '../features/operations/ServerActivity';
 import { ResultsPreview } from '../features/results/ResultsPreview';
 import { DataTools, type DataMode } from '../features/schema/DataTools';
+import { DatabaseSearch } from '../features/schema/DatabaseSearch';
+import { BackupRestore } from '../features/operations/BackupRestore';
+import { Roles } from '../features/operations/Roles';
+import { Generator } from '../features/schema/Generator';
+import { Transfer } from '../features/schema/Transfer';
+import { cancelBackup, cancelSearch } from '../ipc/management';
 import { SchemaTools, type SchemaMode } from '../features/schema/SchemaTools';
 import { TableTab } from '../features/table/TableTab';
 import { TableDialog } from '../features/table/EditDiff';
@@ -95,7 +101,8 @@ export function App() {
   const debuggerWorkspace = useRef<string | undefined>(undefined);
   const [schemaTools, setSchemaTools] = useState<{ mode: SchemaMode; initial?: ObjectRef }>();
   const [dataTools, setDataTools] = useState<{ mode: DataMode; object: ObjectRef }>();
-  const [operations, setOperations] = useState<'git' | 'activity' | 'cross-source' | 'dashboard'>();
+  const [operations, setOperations] = useState<'git' | 'activity' | 'cross-source' | 'dashboard' | 'search' | 'backup' | 'roles'>();
+  const [managementTable, setManagementTable] = useState<{ kind: 'generate' | 'transfer'; object: ObjectRef }>();
   const [pinRequest, setPinRequest] = useState<PinRequest>();
   const [refreshVersions, setRefreshVersions] = useState<Record<string, number>>({});
   const [gitSelection, setGitSelection] = useState<GitSelection>();
@@ -244,7 +251,10 @@ export function App() {
       } : item));
       setTableRevisions(current => ({ ...current, [connectionId]: (current[connectionId] ?? 0) + 1 }));
       for (const item of affected) if (!tableWrites.current.has(item.id)) markTableDirty(item.id, false);
-      setOperations(current => current === 'activity' || current === 'cross-source' ? undefined : current);
+      void cancelSearch().catch(() => {});
+      void cancelBackup().catch(() => {});
+      setManagementTable(current => current?.object.connectionId === connectionId ? undefined : current);
+      setOperations(current => current === 'activity' || current === 'cross-source' || current === 'search' || current === 'backup' || current === 'roles' ? undefined : current);
       setSchemaTools(undefined);
       setDetails(current => current?.connectionId === connectionId ? undefined : current);
       setGenerate(current => current?.object.connectionId === connectionId ? undefined : current);
@@ -638,6 +648,13 @@ export function App() {
   actions.register({ id: 'server-activity', group: 'tools', labelKey: 'serverActivity', shortcut: 'Mod+Alt+A', isEnabled: () => canInspectActivity, disabledReason: () => t('Choose PostgreSQL or MySQL to inspect server sessions.'), run: () => setOperations('activity') });
   actions.register({ id: 'cross-source', group: 'tools', labelKey: 'crossSource', shortcut: 'Mod+Alt+J', isEnabled: () => ipc.desktopAvailable && profiles.length >= 2, disabledReason: () => t('Add two connections to join data across sources.'), run: () => setOperations('cross-source') });
   actions.register({ id: 'dashboards', group: 'tools', labelKey: 'dashboards', isEnabled: () => ipc.desktopAvailable, run: () => { setPinRequest(undefined); setOperations('dashboard'); } });
+  actions.register({ id: 'database-search', group: 'tools', labelKey: 'databaseSearch', isEnabled: () => ipc.desktopAvailable && profiles.length > 0, run: () => setOperations('search') });
+  actions.register({ id: 'backup-restore', group: 'tools', labelKey: 'backupRestore', isEnabled: () => ipc.desktopAvailable && profiles.length > 0, run: () => setOperations('backup') });
+  actions.register({ id: 'users-roles', group: 'tools', labelKey: 'usersRoles', isEnabled: () => ipc.desktopAvailable && profiles.length > 0, run: () => setOperations('roles') });
+  actions.register({ id: 'data-generator', group: 'tools', labelKey: 'dataGenerator', isEnabled: () => ipc.desktopAvailable && tab.table?.kind === 'table',
+    run: () => { if (tab.table) setManagementTable({ kind: 'generate', object: tab.table }); } });
+  actions.register({ id: 'data-transfer', group: 'tools', labelKey: 'dataTransfer', isEnabled: () => ipc.desktopAvailable && tab.table?.kind === 'table',
+    run: () => { if (tab.table) setManagementTable({ kind: 'transfer', object: tab.table }); } });
   actions.register({ id: 'history', group: 'history', labelKey: 'history', shortcut: isMac() ? 'Mod+Shift+H' : 'Mod+Alt+H', isEnabled: () => ipc.desktopAvailable, run: () => setHistoryOpen(true) });
   actions.register({ id: 'local-audit', group: 'history', labelKey: 'auditLog', isEnabled: () => ipc.desktopAvailable, run: () => setAuditOpen(true) });
   actions.register({ id: 'connection-safety', group: 'settings', labelKey: 'connectionSafety', isEnabled: () => ipc.desktopAvailable && !!profile,
@@ -718,7 +735,7 @@ export function App() {
         {ipc.desktopAvailable && profile?.environment === 'production' && <ProductionLock key={profile.id} connectionId={profile.id} onOpen={() => setSafetyConnection(profile.id)} />}
       </span>}
       controls={<>
-        <Menu label={t('Tools')} title={t('Tools')}>{menuActions(['git-workspace', 'server-activity', 'cross-source', 'schema-tools', 'compare-schemas', 'local-audit', 'dashboards'])}</Menu>
+        <Menu label={t('Tools')} title={t('Tools')}>{menuActions(['git-workspace', 'server-activity', 'cross-source', 'schema-tools', 'compare-schemas', 'local-audit', 'dashboards', 'database-search', 'data-generator', 'data-transfer', 'backup-restore', 'users-roles'])}</Menu>
         <button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (${shortcut('history')})`}><Clock3 size={16} /></button>
         <button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (${shortcut('explorer')})`}><PanelLeft size={16} /></button>
         <Menu label={t('Settings')} title={t('Settings')}>
@@ -788,7 +805,8 @@ export function App() {
           setOperations('dashboard');
         } : undefined}
         comparing={tab.comparing} onComparing={comparing => changeTab(tab.id, item => ({ ...item, comparing }))}
-        runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} planSource={tab.planSource} engine={engine} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />
+        runShortcut={shortcut('run')} source={tab.resultSource} runId={tab.resultId} plan={tab.plan} planSource={tab.planSource} editorSql={tab.text}
+        onIndexDraft={(connectionId, title, sql) => createConsole(connectionId, title, sql)} engine={engine} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} />
       </div>}
       dataActive={!!tab.table} dataTabs={tabs.filter(item => item.table).map(item => <div key={`${item.id}:${tableRevisions[item.connectionId] ?? 0}`} className="data-tab-panel" tabIndex={-1} hidden={item.id !== tab.id} onFocus={event => {
         if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLElement>('[role="grid"]')?.focus();
@@ -830,11 +848,19 @@ export function App() {
     {schemaTools && <SchemaTools initialMode={schemaTools.mode} initial={schemaTools.initial} activeProfile={profile?.id} profiles={profiles}
       onClose={() => setSchemaTools(undefined)} onOpen={object => { setSchemaTools(undefined); openTable(object); }}
       onDetails={object => { setSchemaTools(undefined); setDetails(object); }}
-      onDraft={(scope, sql) => { setSchemaTools(undefined); createConsole(scope.connectionId, `Migration · ${scope.name}`, sql); }} />}
+      onDraft={(scope, sql, options) => { setSchemaTools(undefined); createConsole(scope.connectionId, options?.title ?? `Migration · ${scope.name}`, sql, undefined, options?.bindings); }} />}
     {dataTools && <DataTools mode={dataTools.mode} object={dataTools.object} profiles={profiles}
       onClose={() => setDataTools(undefined)} onBusy={value => { dataToolBusy.current = value; }} />}
     {operations === 'git' && <GitWorkspace selection={gitSelection} onSelect={setGitSelection} onOpen={openGitFile} onClose={() => setOperations(undefined)} />}
     {operations === 'activity' && <ServerActivity profiles={profiles} activeId={profile?.id} onClose={() => setOperations(undefined)} />}
+    {operations === 'search' && <DatabaseSearch profiles={profiles} activeId={profile?.id} onClose={() => setOperations(undefined)}
+      onOpen={(object, filters) => { setOperations(undefined); openTable(object, filters); }} />}
+    {operations === 'backup' && <BackupRestore profiles={profiles} activeId={profile?.id} onClose={() => setOperations(undefined)} />}
+    {operations === 'roles' && <Roles profiles={profiles} activeId={profile?.id} onClose={() => setOperations(undefined)} onDraft={(id, sql) => {
+      setOperations(undefined); createConsole(id, t('Permission SQL draft'), sql);
+    }} />}
+    {managementTable?.kind === 'generate' && <Generator object={managementTable.object} profiles={profiles} onClose={() => setManagementTable(undefined)} />}
+    {managementTable?.kind === 'transfer' && <Transfer object={managementTable.object} profiles={profiles} onClose={() => setManagementTable(undefined)} />}
     {operations === 'cross-source' && <CrossSource profiles={profiles} activeId={profile?.id} density={layout.density} onDensity={density => setLayout(current => ({ ...current, density }))} onClose={() => setOperations(undefined)} />}
     {operations === 'dashboard' && <Suspense fallback={<p role="status">{t('Loading dashboards…')}</p>}>
       <Dashboard profiles={profiles} policyVersions={refreshVersions} pin={pinRequest} onClose={() => { setPinRequest(undefined); setOperations(undefined); }} />

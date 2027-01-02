@@ -4,6 +4,12 @@
   "description": "Local RowQuill workspace",
   "windows": ["main"],
   "permissions": [
+    "allow-data-transfer-progress",
+    "allow-prepare-database-search", "allow-run-database-search", "allow-cancel-database-search", "allow-list-database-roles", "allow-preview-database-grant",
+    "allow-prepare-database-backup", "allow-run-database-backup", "allow-cancel-database-backup",
+    "allow-access-diagram-layout", "allow-export-diagram", "allow-build-query-draft", "allow-access-query-design",
+    "allow-preview-table-design", "allow-open-table-design-draft", "allow-advise-plan-indexes", "allow-open-index-advice-draft",
+    "allow-data-management-table", "allow-preview-data-generator", "allow-apply-data-generator", "allow-save-data-generator-script", "allow-preview-data-transfer", "allow-apply-data-transfer", "allow-cancel-data-transfer",
     "core:default", "allow-app-info", "allow-list-profiles", "allow-save-profile",
     "allow-grid-preferences", "allow-view-rules", "allow-change-favorite", "allow-save-grid-pins", "allow-parameter-presets", "allow-query-templates",
     "allow-test-connection", "allow-resolve-statement", "allow-query-parameter-names", "allow-open-sql-file",

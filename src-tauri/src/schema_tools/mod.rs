@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use reader::load;
-pub(crate) use reader::{mysql_foreign_keys, read_catalog, sqlite_foreign_keys};
+pub(crate) use reader::{mysql_foreign_keys, read_catalog, read_indexes, sqlite_foreign_keys};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -436,7 +436,7 @@ fn mysql_collation(value: &str) -> Option<String> {
     Some(format!("CHARACTER SET {charset} COLLATE {value}"))
 }
 
-fn plain_type(data_type: &str, engine: Engine) -> bool {
+pub(crate) fn plain_type(data_type: &str, engine: Engine) -> bool {
     let (base, arguments) = if let Some((name, rest)) = data_type.split_once('(') {
         let Some(args) = rest.strip_suffix(')') else {
             return false;

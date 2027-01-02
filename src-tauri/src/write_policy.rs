@@ -21,6 +21,7 @@ pub struct SafetySettings {
     pub affected_rows_limit: Option<u64>,
     pub idle_minutes: u8,
     pub audit_enabled: bool,
+    pub allow_original_backup: Option<bool>,
     pub masking: Option<crate::masking::MaskPolicy>,
 }
 
@@ -30,6 +31,7 @@ impl SafetySettings {
             affected_rows_limit: (profile.environment == Environment::Production).then_some(100),
             idle_minutes: 5,
             audit_enabled: false,
+            allow_original_backup: None,
             masking: None,
         }
     }
@@ -296,7 +298,7 @@ impl Safety {
     pub fn settings(&self, profile: &ConnectionProfile) -> Result<SafetySettings, AppError> {
         let db = self.workspace.db()?;
         db.query_row(
-            "SELECT affected_rows_limit, idle_minutes, audit_enabled, masking_json
+            "SELECT affected_rows_limit, idle_minutes, audit_enabled, masking_json, allow_original_backup
                          FROM safety_policies WHERE profile_id = ?1",
             [&profile.id],
             |row| {
@@ -305,18 +307,20 @@ impl Safety {
                     row.get(1)?,
                     row.get(2)?,
                     row.get::<_, String>(3)?,
+                    row.get(4)?,
                 ))
             },
         )
         .optional()
         .map_err(sqlite_error)?
         .map(
-            |(affected_rows_limit, idle_minutes, audit_enabled, masking)| {
+            |(affected_rows_limit, idle_minutes, audit_enabled, masking, allow_original_backup)| {
                 Ok(SafetySettings {
                     affected_rows_limit: affected_rows_limit
                         .and_then(|value| u64::try_from(value).ok()),
                     idle_minutes,
                     audit_enabled,
+                    allow_original_backup,
                     masking: serde_json::from_str(&masking).map_err(|_| settings_error())?,
                 })
             },
@@ -343,14 +347,15 @@ impl Safety {
             serde_json::to_string(&current.masking).map_err(|_| settings_error())? != mask;
         let save = || {
             self.workspace.db()?.execute(
-                "INSERT INTO safety_policies(profile_id, affected_rows_limit, idle_minutes, audit_enabled, masking_json, masking_review_required, views_revision)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+                "INSERT INTO safety_policies(profile_id, affected_rows_limit, idle_minutes, audit_enabled, masking_json, masking_review_required, views_revision, allow_original_backup)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)
                    ON CONFLICT(profile_id) DO UPDATE SET affected_rows_limit=excluded.affected_rows_limit,
                    idle_minutes=excluded.idle_minutes, audit_enabled=excluded.audit_enabled, masking_json=excluded.masking_json,
                    masking_review_required=max(safety_policies.masking_review_required, excluded.masking_review_required),
+                   allow_original_backup=excluded.allow_original_backup,
                    views_revision = safety_policies.views_revision + excluded.views_revision",
                 params![profile.id, settings.affected_rows_limit.map(|limit| limit as i64), settings.idle_minutes,
-                    settings.audit_enabled, mask, changed && settings.masking.is_some()]
+                    settings.audit_enabled, mask, changed && settings.masking.is_some(), settings.allow_original_backup]
             ).map_err(sqlite_error)?;
             Ok(())
         };
@@ -362,10 +367,21 @@ impl Safety {
         if changed
             || current.affected_rows_limit != settings.affected_rows_limit
             || current.audit_enabled != settings.audit_enabled
+            || current.allow_original_backup != settings.allow_original_backup
         {
             self.invalidate(&profile.id);
         }
         Ok(changed)
+    }
+
+    pub(crate) fn allow_original_backup(
+        &self,
+        profile: &ConnectionProfile,
+    ) -> Result<bool, AppError> {
+        let settings = self.settings(profile)?;
+        Ok(settings.allow_original_backup.unwrap_or(
+            profile.environment != Environment::Production && settings.masking.is_none(),
+        ))
     }
 
     fn baseline(&self, profile: &str) -> Result<Option<TargetIdentity>, AppError> {

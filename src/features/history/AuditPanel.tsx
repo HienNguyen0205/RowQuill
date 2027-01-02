@@ -6,6 +6,7 @@ import { errorMessage, type AuditFilter, type AuditItem, type AuditOperation, ty
 import { localHistoryRange } from './HistoryPanel';
 
 const operations: Record<AuditOperation, string> = {
+  backup: 'Backup', restore: 'Restore', transfer: 'Data transfer', generate: 'Data generator',
   sql: 'SQL statement', script: 'SQL script', grid: 'Table edits', import: 'Import',
   analyze: 'Analyze', debugger: 'Debugger', commit: 'Commit', unlock: 'Unlock production',
 };

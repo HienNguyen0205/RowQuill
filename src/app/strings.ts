@@ -2,6 +2,8 @@ import { createContext, useContext } from 'react';
 import { viErrors, viMessages, viPatterns, viStrings } from './locales/vi-VN';
 
 export const strings = {
+  databaseSearch: 'Database search', backupRestore: 'Backup and restore', usersRoles: 'Users and roles',
+  dataGenerator: 'Data generator', dataTransfer: 'Data transfer',
   templates: 'Query templates',
   findObject: 'Find database object',
   history: 'Open query history',

@@ -364,17 +364,36 @@ async fn mysql_schema(
         String,
         Option<String>,
         Option<String>,
+        String,
     );
     let rows: Vec<ColumnRow> = conn.exec(r#"
-        SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA,GENERATION_EXPRESSION,COLLATION_NAME
+        SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA,GENERATION_EXPRESSION,COLLATION_NAME,COLUMN_COMMENT
         FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND (? IS NULL OR BINARY TABLE_NAME=BINARY ?)
         ORDER BY TABLE_NAME,ORDINAL_POSITION LIMIT 12001
     "#, (schema, table, table)).await.map_err(|error| mysql::query_error(&error))?;
     if rows.len() > 12_000 {
         return Err(too_large());
     }
-    for (table, name, data_type, nullable, default_value, extra, generated, collation) in rows {
+    for (
+        table,
+        name,
+        data_type,
+        nullable,
+        default_value,
+        mut extra,
+        generated,
+        collation,
+        comment,
+    ) in rows
+    {
         if let Some(relation) = snapshot.relations.get_mut(&table) {
+            if !comment.is_empty() {
+                if !extra.is_empty() {
+                    extra.push_str(" · ");
+                }
+                extra.push_str("comment=");
+                extra.push_str(&comment);
+            }
             let special = if let Some(generated) = generated.filter(|value| !value.is_empty()) {
                 Some(format!("{extra} · {generated}"))
             } else {
@@ -647,4 +666,111 @@ fn sqlite_schema(
         }
     }
     Ok(snapshot.finish())
+}
+
+pub(crate) async fn read_indexes(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    scope: &ObjectRef,
+    table: &str,
+) -> Result<Vec<crate::index_advisor::IndexShape>, AppError> {
+    use crate::index_advisor::IndexShape;
+    let error = || {
+        AppError::new(
+            "index_catalog",
+            "Index metadata is unavailable for this table.",
+            false,
+        )
+    };
+    if scope.connection_id != profile.id
+        || scope.database != profile.database
+        || scope.kind != ObjectKind::Schema
+        || scope.schema.as_deref() != Some(scope.name.as_str())
+        || (profile.engine == Engine::Mysql && scope.name != profile.database)
+        || (profile.engine == Engine::Sqlite && scope.name != "main")
+    {
+        return Err(error());
+    }
+
+    tokio::time::timeout(Duration::from_secs(u64::from(profile.connect_timeout_seconds) + 15), async {
+        match profile.engine {
+            Engine::Postgres => {
+                let connection = connect_with_credentials(profile, credentials).await?;
+                let client = &connection.client;
+                let relation = client.query_opt(
+                    "SELECT t.oid, has_table_privilege(t.oid, 'SELECT') FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2 AND t.relkind IN ('r','p')",
+                    &[&scope.name, &table],
+                ).await.map_err(table_error)?.ok_or_else(error)?;
+                if !relation.get::<_, bool>(1) { return Err(error()); }
+                let oid: u32 = relation.get(0);
+                let rows = client.query(r#"
+                    SELECT idx.relname, i.indisunique, i.indisprimary,
+                      EXISTS(SELECT 1 FROM pg_catalog.pg_constraint c WHERE c.conindid=i.indexrelid AND c.conrelid=i.indrelid AND c.contype IN ('p','u','x')),
+                      am.amname='btree' AND i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indexprs IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM unnest(i.indclass::oid[], i.indcollation::oid[], i.indkey::smallint[]) AS k(opclass, coll_oid, number)
+                            LEFT JOIN pg_catalog.pg_opclass op ON op.oid=k.opclass
+                            LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.number
+                            WHERE k.opclass IS NOT NULL AND (NOT op.opcdefault OR k.coll_oid<>a.attcollation)),
+                      ARRAY(SELECT coalesce(a.attname::text, '') FROM unnest(i.indkey::smallint[]) WITH ORDINALITY AS k(number, position)
+                            LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.number
+                            WHERE k.position<=i.indnkeyatts ORDER BY k.position)
+                    FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class idx ON idx.oid=i.indexrelid
+                    JOIN pg_catalog.pg_am am ON am.oid=idx.relam WHERE i.indrelid=$1 ORDER BY idx.relname LIMIT 257
+                "#, &[&oid]).await.map_err(table_error)?;
+                if rows.len() > 256 { return Err(error()); }
+                Ok(rows.into_iter().map(|row| IndexShape {
+                    name: row.get(0), unique: row.get(1), primary: row.get(2),
+                    constraint: row.get(3), simple: row.get(4), columns: row.get(5),
+                }).collect())
+            }
+            Engine::Mysql => {
+                let mut conn = mysql::connect_profile(profile, credentials.database).await?;
+                type Row = (String, u8, String, Option<String>, Option<u64>, String);
+                let rows: Vec<Row> = conn.exec(r#"
+                    SELECT INDEX_NAME,NON_UNIQUE,INDEX_TYPE,COLUMN_NAME,SUB_PART,IS_VISIBLE
+                    FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND BINARY TABLE_NAME=BINARY ?
+                    ORDER BY INDEX_NAME,SEQ_IN_INDEX LIMIT 4097
+                "#, (&scope.name, table)).await.map_err(|issue| mysql::query_error(&issue))?;
+                if rows.len() > 4096 { return Err(error()); }
+                let mut indexes = BTreeMap::new();
+                for (name, non_unique, method, column, prefix, visible) in rows {
+                    let index = indexes.entry(name.clone()).or_insert_with(|| IndexShape {
+                        primary: name == "PRIMARY", constraint: name == "PRIMARY", name,
+                        unique: non_unique == 0, simple: true, columns: vec![],
+                    });
+                    index.simple &= method == "BTREE" && column.is_some() && prefix.is_none() && visible == "YES";
+                    index.columns.push(column.unwrap_or_default());
+                }
+                Ok(indexes.into_values().collect())
+            }
+            Engine::Sqlite => {
+                let table = table.to_owned();
+                sqlite::read(profile, move |conn| {
+                    let tx = conn.unchecked_transaction().map_err(sqlite::query_error)?;
+                    let mut list = tx.prepare(r#"SELECT name,"unique",origin,partial FROM pragma_index_list(?, 'main') ORDER BY name LIMIT 257"#)
+                        .map_err(sqlite::query_error)?;
+                    let mut keys = tx.prepare(r#"SELECT name,coll FROM pragma_index_xinfo(?, 'main') WHERE "key" ORDER BY seqno"#)
+                        .map_err(sqlite::query_error)?;
+                    let mut indexes = Vec::new();
+                    let rows = list.query_map([table], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, String>(2)?, row.get::<_, bool>(3)?)))
+                        .map_err(sqlite::query_error)?;
+                    for row in rows {
+                        if indexes.len() == 256 { return Err(error()); }
+                        let (name, unique, origin, partial) = row.map_err(sqlite::query_error)?;
+                        let mut simple = !partial;
+                        let mut columns = Vec::new();
+                        let rows = keys.query_map([&name], |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)))
+                            .map_err(sqlite::query_error)?;
+                        for row in rows {
+                            let (column, collation) = row.map_err(sqlite::query_error)?;
+                            simple &= column.is_some() && collation.as_deref() == Some("BINARY");
+                            columns.push(column.unwrap_or_default());
+                        }
+                        indexes.push(IndexShape { name, unique, simple, columns, primary: origin == "pk", constraint: origin != "c" });
+                    }
+                    Ok(indexes)
+                }).await
+            }
+        }
+    }).await.map_err(|_| error())?
 }
