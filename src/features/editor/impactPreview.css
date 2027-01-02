@@ -1,0 +1,48 @@
+.impact-preview {
+  width: min(760px, calc(100vw - 40px));
+}
+
+.impact-preview-content > p {
+  margin: 8px 0;
+}
+
+.impact-target {
+  font-weight: 600;
+}
+
+.impact-preview-content p > code + code {
+  margin-inline-start: 8px;
+}
+
+.impact-reasons {
+  margin-block: 8px;
+  padding-inline-start: 22px;
+}
+
+.impact-sample {
+  overflow: auto;
+  max-height: min(300px, 36vh);
+  margin-block: 12px;
+  border: 1px solid var(--line);
+}
+
+.impact-sample table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.impact-sample caption,
+.impact-sample th,
+.impact-sample td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+}
+
+.impact-sample td {
+  max-width: 230px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-family: var(--mono);
+}

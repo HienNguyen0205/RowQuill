@@ -105,6 +105,7 @@ impl Job<'_> {
         request: &JoinRequest,
         left: &ConnectionProfile,
         right: &ConnectionProfile,
+        stamp: Option<&crate::masking::MaskLease>,
     ) -> Result<ConfirmedColumns, AppError> {
         let mut jobs = self
             .jobs
@@ -120,6 +121,12 @@ impl Job<'_> {
         if preview.request != *request
             || !same_target(&preview.left, left)
             || !same_target(&preview.right, right)
+            || stamp.is_some_and(|stamp| {
+                preview
+                    .masking
+                    .as_ref()
+                    .is_none_or(|previous| !previous.same_revision(stamp))
+            })
         {
             state.preview = None;
             return Err(stale_preview());
@@ -136,7 +143,12 @@ impl Job<'_> {
         jobs.get_mut(self.window).expect("active job").preview = None;
     }
 
-    fn publish(&self, results: &ResultCache, joined: &Joined) -> Result<(), AppError> {
+    fn publish(
+        &self,
+        results: &ResultCache,
+        joined: &Joined,
+        masking: crate::masking::MaskLease,
+    ) -> Result<(), AppError> {
         // Cancel and publishing use the same lock so a cancelled export slot cannot be recreated.
         let _jobs = self
             .jobs
@@ -146,7 +158,13 @@ impl Job<'_> {
         if self.cancel.is_cancelled() {
             return Err(cross_source::cancelled());
         }
-        results.store_finished(self.window, RESULT_SLOT, self.id, joined.data.clone());
+        results.store_finished(
+            self.window,
+            RESULT_SLOT,
+            self.id,
+            joined.data.clone(),
+            masking,
+        );
         Ok(())
     }
 }
@@ -178,6 +196,7 @@ struct PreviewReceipt {
     left: ConnectionProfile,
     right: ConnectionProfile,
     columns: ConfirmedColumns,
+    masking: Option<crate::masking::MaskLease>,
 }
 
 #[derive(Serialize)]
@@ -245,6 +264,7 @@ fn confirmed_sources(
     job: &Job<'_>,
     preview_id: &str,
     request: &JoinRequest,
+    stamp: Option<&crate::masking::MaskLease>,
 ) -> Result<(ConnectionProfile, ConnectionProfile, ConfirmedColumns), AppError> {
     let load = |input, side| {
         load_profile(profiles, input, side, true).inspect_err(|error| {
@@ -255,7 +275,7 @@ fn confirmed_sources(
     };
     let left = load(&request.left, "Left")?;
     let right = load(&request.right, "Right")?;
-    let columns = job.confirmed_columns(preview_id, request, &left, &right)?;
+    let columns = job.confirmed_columns(preview_id, request, &left, &right, stamp)?;
     Ok((left, right, columns))
 }
 
@@ -295,28 +315,62 @@ pub(crate) async fn preview_cross_source(
     profiles: State<'_, Arc<Profiles>>,
     jobs: State<'_, CrossSourceJobs>,
     results: State<'_, Arc<ResultCache>>,
+    workspace: State<'_, crate::workspace::Workspace>,
     job_id: String,
     request: JoinRequest,
 ) -> Result<ReviewedPreview, AppError> {
+    let masking = workspace.masking_stamp()?;
+    let sources = source_masks(&workspace, &request)?;
     let job = jobs.begin(window.label(), &job_id, &results, None)?;
-    review_sources(&job, &profiles, request).await
+    let preview = review_sources(&job, &profiles, request, Some((&masking, &sources))).await;
+    masking.check()?;
+    preview
+}
+
+fn source_masks(
+    workspace: &crate::workspace::Workspace,
+    request: &JoinRequest,
+) -> Result<[crate::masking::MaskLease; 2], AppError> {
+    Ok([
+        workspace.masking_lease(&request.left.object.connection_id)?,
+        workspace.masking_lease(&request.right.object.connection_id)?,
+    ])
+}
+
+fn sanitize_join(masking: Option<&[crate::masking::MaskLease; 2]>, error: AppError) -> AppError {
+    if let Some(lease) = masking.and_then(|sources| sources.iter().find(|source| source.active()))
+        && !matches!(
+            error.code,
+            "mask_operation"
+                | "mask_policy_changed"
+                | "join_schema_changed"
+                | "join_preview_stale"
+                | "join_cancelled"
+        )
+    {
+        return lease.sanitize_error(error);
+    }
+    error
 }
 
 async fn review_sources(
     job: &Job<'_>,
     profiles: &Profiles,
     request: JoinRequest,
+    masking: Option<(&crate::masking::MaskLease, &[crate::masking::MaskLease; 2])>,
 ) -> Result<ReviewedPreview, AppError> {
     let left = load_profile(profiles, &request.left, "Left", false)?;
     let right = load_profile(profiles, &request.right, "Right", false)?;
     let left_credentials = JoinCredentials::resolve(profiles, &left, "Left").await?;
     let right_credentials = JoinCredentials::resolve(profiles, &right, "Right").await?;
-    let preview = cross_source::preview(
+    let preview = cross_source::preview_masked(
         left_credentials.source(&left, &request.left),
         right_credentials.source(&right, &request.right),
         &job.cancel,
+        masking.map(|(_, sources)| sources),
     )
-    .await?;
+    .await
+    .map_err(|error| sanitize_join(masking.map(|(_, sources)| sources), error))?;
     let response = ReviewedPreview {
         preview_id: job.id.into(),
         left_target: target_label(&left),
@@ -328,6 +382,7 @@ async fn review_sources(
         request,
         left,
         right,
+        masking: masking.map(|(stamp, _)| stamp.clone()),
         columns: ConfirmedColumns {
             left: response.preview.left.columns.clone(),
             right: response.preview.right.columns.clone(),
@@ -337,18 +392,31 @@ async fn review_sources(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri maps each argument to a named IPC field.
 pub(crate) async fn run_cross_source(
     window: WebviewWindow,
     profiles: State<'_, Arc<Profiles>>,
     jobs: State<'_, CrossSourceJobs>,
     results: State<'_, Arc<ResultCache>>,
+    workspace: State<'_, crate::workspace::Workspace>,
     job_id: String,
     request: JoinRequest,
     preview_id: String,
 ) -> Result<Joined, AppError> {
+    let masking = workspace.masking_stamp()?;
+    let sources = source_masks(&workspace, &request)?;
     let job = jobs.begin(window.label(), &job_id, &results, Some(&preview_id))?;
-    let joined = execute_reviewed(&job, &profiles, &preview_id, &request).await?;
-    job.publish(&results, &joined)?;
+    let joined = execute_reviewed(
+        &job,
+        &profiles,
+        &preview_id,
+        &request,
+        Some((&masking, sources.clone())),
+    )
+    .await;
+    let _guard = masking.guard()?;
+    let joined = joined.map_err(|error| sanitize_join(Some(&sources), error))?;
+    job.publish(&results, &joined, masking.clone())?;
     Ok(joined)
 }
 
@@ -357,15 +425,23 @@ async fn execute_reviewed(
     profiles: &Profiles,
     preview_id: &str,
     request: &JoinRequest,
+    masking: Option<(&crate::masking::MaskLease, [crate::masking::MaskLease; 2])>,
 ) -> Result<Joined, AppError> {
-    let (left, right, columns) = confirmed_sources(profiles, job, preview_id, request)?;
+    let (left, right, columns) = confirmed_sources(
+        profiles,
+        job,
+        preview_id,
+        request,
+        masking.as_ref().map(|(stamp, _)| *stamp),
+    )?;
     let left_credentials = JoinCredentials::resolve(profiles, &left, "Left").await?;
     let right_credentials = JoinCredentials::resolve(profiles, &right, "Right").await?;
-    cross_source::execute(
+    cross_source::execute_masked(
         left_credentials.source(&left, &request.left),
         right_credentials.source(&right, &request.right),
         &job.cancel,
         Some(columns),
+        masking.map(|(_, sources)| sources),
     )
     .await
     .inspect_err(|error| {
@@ -476,7 +552,7 @@ mod tests {
         let preview_id = Uuid::new_v4().to_string();
         let run_id = Uuid::new_v4().to_string();
         let job = jobs.begin("main", &preview_id, &results, None).unwrap();
-        let preview = review_sources(&job, &profiles, request.clone())
+        let preview = review_sources(&job, &profiles, request.clone(), None)
             .await
             .unwrap();
         assert_eq!(preview.left_target, left.sqlite_path.as_deref().unwrap());
@@ -491,7 +567,7 @@ mod tests {
         let job = jobs
             .begin("main", &run_id, &results, Some(&preview_id))
             .unwrap();
-        let joined = execute_reviewed(&job, &profiles, &preview_id, &request)
+        let joined = execute_reviewed(&job, &profiles, &preview_id, &request, None)
             .await
             .unwrap();
         assert_eq!(joined.data.rows[0][1].as_deref(), Some("original"));
@@ -502,7 +578,7 @@ mod tests {
         let job = jobs
             .begin("main", &run_id, &results, Some(&preview_id))
             .unwrap();
-        let error = execute_reviewed(&job, &profiles, &preview_id, &request)
+        let error = execute_reviewed(&job, &profiles, &preview_id, &request, None)
             .await
             .err()
             .unwrap();
@@ -517,7 +593,7 @@ mod tests {
         let job = jobs
             .begin("main", &second_preview_id, &results, None)
             .unwrap();
-        let new_preview = review_sources(&job, &profiles, request.clone())
+        let new_preview = review_sources(&job, &profiles, request.clone(), None)
             .await
             .unwrap();
         assert_eq!(
@@ -532,7 +608,7 @@ mod tests {
         let job = jobs
             .begin("main", &run_id, &results, Some(&second_preview_id))
             .unwrap();
-        let joined = execute_reviewed(&job, &profiles, &second_preview_id, &request)
+        let joined = execute_reviewed(&job, &profiles, &second_preview_id, &request, None)
             .await
             .unwrap();
         assert_eq!(joined.data.rows[0][1].as_deref(), Some("replacement"));

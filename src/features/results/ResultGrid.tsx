@@ -25,6 +25,8 @@ interface Props {
   entrances?: Map<string, number>;
   insertDefaults?: Partial<InsertTarget>;
   binary?: BinaryCell[];
+  masked?: BinaryCell[];
+  maskedColumns?: readonly number[];
   table?: { id: string; sort?: SortOrder; onSort: (sort: SortOrder) => void; onEdit: (row: number, column: number) => void;
     onEditJson?: (row: number, column: number) => void;
     canEdit?: (row: number, column: number) => boolean;
@@ -50,7 +52,7 @@ interface TransferDraft extends GridSelectionIds {
 
 function displayCell(value: string | null) { return value == null ? 'NULL' : value === '' ? "''" : value.length > 1000 ? `${value.slice(0, 1000)}…` : value; }
 
-export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, running, density, onDensity, resultIndex = 0, table, entrances, insertDefaults, binary }: Props) {
+export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, running, density, onDensity, resultIndex = 0, table, entrances, insertDefaults, binary, masked, maskedColumns }: Props) {
   const t = useMessage();
   const scroll = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -75,8 +77,10 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
   const pinned = useMemo(() => (table?.pinnedColumns ?? []).map(name => columns.indexOf(name)).filter(id => id >= 0 && !hidden.includes(id)), [columns, hidden, table?.pinnedColumns]);
   const visibleColumns = useMemo(() => [...pinned, ...columns.map((_, index) => index).filter(index => !hidden.includes(index) && !pinned.includes(index))], [columns, hidden, pinned]);
   const serverMode = !!table;
+  const maskedCells = useMemo(() => new Set(masked?.map(([row, column]) => `${row}:${column}`)), [masked]);
+  const maskedColumnIds = useMemo(() => new Set([...maskedColumns ?? [], ...masked?.map(([, column]) => column) ?? []]), [masked, maskedColumns]);
   const displaySort = table?.sort ?? sort;
-  const rowIds = useMemo(() => serverMode ? rows.map((_, index) => index) : orderedRows(rows, deferred, sort, visibleColumns), [rows, deferred, sort, visibleColumns, serverMode]);
+  const rowIds = useMemo(() => serverMode ? rows.map((_, index) => index) : orderedRows(rows, deferred, sort && !maskedColumnIds.has(sort.column) ? sort : undefined, visibleColumns, (row, column) => maskedCells.has(`${row}:${column}`)), [rows, deferred, sort, visibleColumns, serverMode, maskedCells, maskedColumnIds]);
   const width = (index: number) => index < pinned.length ? 140 :
     Math.max(140, Math.min(260, (columns[visibleColumns[index]]?.length ?? 0) * 8 + 45));
   const columnSize = visibleColumns.reduce((sum, _, index) => sum + width(index), rowNumberWidth);
@@ -191,9 +195,10 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
   const slice = useMemo<VisibleSlice>(() => ({
     rowIds, columnIds: visibleColumns,
     columns: columns.map((label, id) => ({ id, label, typeHint: table?.columnTypes?.[id] })),
-    cell: (row, column) => binaryCells.has(row + ':' + column) ? { kind: 'binary' } : rows[row]?.[column] ?? null,
+    cell: (row, column) => maskedCells.has(`${row}:${column}`) ? { kind: 'masked', display: rows[row]?.[column] ?? '••••' }
+      : binaryCells.has(row + ':' + column) ? { kind: 'binary' } : rows[row]?.[column] ?? null,
     scope: table ? 'page' : 'loaded', truncated,
-  }), [rowIds, visibleColumns, columns, table?.columnTypes, !!table, binaryCells, rows, truncated]);
+  }), [rowIds, visibleColumns, columns, table?.columnTypes, !!table, binaryCells, maskedCells, rows, truncated]);
   const rangeKey = [selected.top, selected.bottom, selected.left, selected.right].join(':');
   const [statsResult, setStats] = useState<{ slice: VisibleSlice; range: string; values: ReturnType<typeof summarize> }>();
   const stats = statsResult?.slice === slice && statsResult.range === rangeKey ? statsResult.values : undefined;
@@ -323,7 +328,8 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
     const headers = ids.columnIds.map(column => columns[column]);
     const cells = ids.rowIds.map(row => ids.columnIds.map(column => rows[row]?.[column] ?? null));
     const marked = new Set(format === 'insert' ? binary?.map(([row, column]) => `${row}:${column}`) : undefined);
-    return formatCells(format, headers, cells, target, (row, column) => marked.has(`${ids.rowIds[row]}:${ids.columnIds[column]}`));
+    return formatCells(format, headers, cells, target, (row, column) => marked.has(`${ids.rowIds[row]}:${ids.columnIds[column]}`),
+      (row, column) => maskedCells.has(`${ids.rowIds[row]}:${ids.columnIds[column]}`));
   }
 
   function openTransfer(action: TransferDraft['action'], format: TransferDraft['format'], ids: GridSelectionIds) {
@@ -351,7 +357,7 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
       } else {
         const text = formatSelection(format, transfer, target);
         if (action === 'copy') await navigator.clipboard.writeText(text);
-        else if (!await ipc.exportResultText(format, text)) return;
+        else if (!await ipc.exportResultText(format, text, runId)) return;
       }
       const count = rowIds.length.toLocaleString();
       setNotice(action === 'copy' ? t('Copied to clipboard') :
@@ -406,7 +412,7 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
           <div className="grid-header" role="row" aria-rowindex={1}>
             <div className="grid-number" role="columnheader" style={{ width: rowNumberWidth }}>#</div>
             {columnItems.map(item => { const id = visibleColumns[item.index]; return <button type="button" className="grid-column" role="columnheader" key={id} aria-colindex={item.index + 2} aria-sort={displaySort?.column === id ? (displaySort.ascending ? 'ascending' : 'descending') : 'none'}
-              data-frozen={item.index < pinned.length || undefined} style={{ left: pinLeft(item.start, item.index), width: item.size }} title={`${columns[id]} · ${t(table ? 'sort on server' : 'sort loaded rows')}`} onClick={() => {
+              data-frozen={item.index < pinned.length || undefined} style={{ left: pinLeft(item.start, item.index), width: item.size }} disabled={maskedColumnIds.has(id)} title={maskedColumnIds.has(id) ? t('Masked value') : `${columns[id]} · ${t(table ? 'sort on server' : 'sort loaded rows')}`} onClick={() => {
                 const next = { column: id, ascending: displaySort?.column !== id || !displaySort.ascending };
                 if (table) table.onSort(next); else setSort(next);
                 setSelection(home); vertical.scrollToOffset(0);
@@ -418,11 +424,12 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
             <div className="grid-number" role="rowheader" style={{ width: rowNumberWidth }}>{item.index + 1}{table?.marks.get(rowIds[item.index]) && table.marks.get(rowIds[item.index])?.kind !== 'saved' && <span className="table-mark" title={table.marks.get(rowIds[item.index])!.kind}>●</span>}</div>
             {columnItems.map(column => {
               const value = rows[rowIds[item.index]]?.[visibleColumns[column.index]] ?? null;
+              const isMasked = maskedCells.has(`${rowIds[item.index]}:${visibleColumns[column.index]}`);
               const chosen = item.index >= selected.top && item.index <= selected.bottom && column.index >= selected.left && column.index <= selected.right;
               const mark = table?.marks.get(rowIds[item.index]);
               const reference = table?.referenceAt(rowIds[item.index], visibleColumns[column.index]);
               const pending = mark && (!['update', 'saved'].includes(mark.kind) || mark.columns.includes(columns[visibleColumns[column.index]])) ? mark.kind : undefined;
-              return <div className={`grid-cell${chosen ? ' grid-selected' : ''}${item.index === active.row && column.index === active.column ? ' grid-active' : ''}${value == null || value === '' ? ' null-cell' : numberText.test(value) ? ' numeric-cell' : ''}`} key={column.key} role="gridcell" data-edit={pending} data-frozen={column.index < pinned.length || undefined} id={cellId(item.index, column.index)} aria-colindex={column.index + 2} aria-selected={chosen} style={{ left: pinLeft(column.start, column.index), width: column.size }} onClick={event => { scroll.current?.focus({ preventScroll: true }); choose({ row: item.index, column: column.index }, event.shiftKey, false); }} onDoubleClick={() => table ? table.onEdit(rowIds[item.index], visibleColumns[column.index]) : setInspect(true)}
+              return <div className={`grid-cell${chosen ? ' grid-selected' : ''}${item.index === active.row && column.index === active.column ? ' grid-active' : ''}${value == null || value === '' ? ' null-cell' : numberText.test(value) ? ' numeric-cell' : ''}`} key={column.key} role="gridcell" aria-label={isMasked ? `${t('Masked value')} ${value ?? '••••'}` : undefined} aria-readonly={isMasked || undefined} data-edit={pending} data-frozen={column.index < pinned.length || undefined} id={cellId(item.index, column.index)} aria-colindex={column.index + 2} aria-selected={chosen} style={{ left: pinLeft(column.start, column.index), width: column.size }} onClick={event => { scroll.current?.focus({ preventScroll: true }); choose({ row: item.index, column: column.index }, event.shiftKey, false); }} onDoubleClick={() => table && !isMasked ? table.onEdit(rowIds[item.index], visibleColumns[column.index]) : setInspect(true)}
                 onPointerEnter={event => { if (fillStart.current && event.buttons === 1) fillStart.current.end = { row: item.index, column: column.index }; }}>
                 {displayCell(value)}
                 {reference && <button type="button" className="grid-reference" tabIndex={-1} aria-label={reference.label} aria-keyshortcuts="F4"
@@ -444,7 +451,7 @@ export function ResultGrid({ rows, columns, runId, firstBatchSentAt, truncated, 
       {record && rowId === undefined && <p className="table-no-rows">{t('The selected record is outside the current filter.')}</p>}
       {record && rowId !== undefined && <RecordView slice={slice} row={rowId} move={offset => setRecordRow(rowIds[recordPosition + offset])} original={table?.original} canEdit={table?.canEdit} edit={table?.onEdit}
         inspect={id => { setRecordColumn(id); setInspect(true); }} referenceAt={table?.referenceAt} />}
-      {inspect && rowId !== undefined && <CellInspector key={cellId(rowId, inspectionColumn)} value={inspectionValue} title={columns[inspectionColumn]} row={(record ? recordPosition : active.row) + 1} close={() => {
+      {inspect && rowId !== undefined && <CellInspector key={cellId(rowId, inspectionColumn)} value={inspectionValue} masked={maskedCells.has(`${rowId}:${inspectionColumn}`)} title={columns[inspectionColumn]} row={(record ? recordPosition : active.row) + 1} close={() => {
         setInspect(false);
         if (record) scroll.current?.parentElement?.querySelector<HTMLElement>('.record-view button:not([disabled])')?.focus();
         else scroll.current?.focus();

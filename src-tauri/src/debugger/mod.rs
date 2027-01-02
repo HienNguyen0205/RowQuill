@@ -189,11 +189,15 @@ impl Pair {
         profile: &ConnectionProfile,
         credentials: ConnectCredentials<'_>,
         prepared: &PreparedRoutine,
+        permit: Option<&crate::write_policy::WritePermit>,
     ) -> Result<Self, AppError> {
         let (target, proxy) = tokio::try_join!(
             connect_with_credentials(profile, credentials),
             connect_with_credentials(profile, credentials)
         )?;
+        if let Some(permit) = permit {
+            permit.verify_target(&crate::targets::postgres(&target.client, profile).await)?;
+        }
         let tag = format!("RowQuill debug target {}", uuid::Uuid::new_v4());
         let row = target.client.query_one(
             &format!("SELECT pg_catalog.pg_backend_pid(), {SERVER_ID} WHERE pg_catalog.set_config('application_name', $1, false) = $1"),
@@ -235,6 +239,9 @@ impl Pair {
                 "debug_changed",
                 "The routine changed. Reopen the debugger to review its current source.",
             ));
+        }
+        if let Some(permit) = permit {
+            permit.check()?;
         }
         target
             .client
@@ -677,8 +684,29 @@ pub async fn run(
     credentials: ConnectCredentials<'_>,
     prepared: &PreparedRoutine,
     request: RunRequest,
+    controls: Controls,
+    emit: impl FnMut(Event),
+) -> Result<DebugEnd, AppError> {
+    run_guarded(
+        profile,
+        credentials,
+        prepared,
+        request,
+        controls,
+        emit,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn run_guarded(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    prepared: &PreparedRoutine,
+    request: RunRequest,
     mut controls: Controls,
     mut emit: impl FnMut(Event),
+    permit: Option<&crate::write_policy::WritePermit>,
 ) -> Result<DebugEnd, AppError> {
     routine::validate_ref(profile, &prepared.object)?;
     if request.arguments.len() != prepared.preview.arguments.len()
@@ -714,7 +742,7 @@ pub async fn run(
     let pair = match bounded(
         SETUP_TIMEOUT,
         &mut controls.cancelled,
-        Pair::open(profile, credentials, prepared),
+        Pair::open(profile, credentials, prepared, permit),
     )
     .await
     {
@@ -722,6 +750,12 @@ pub async fn run(
         Err(error) if error.code == "debug_cancelled" => return Ok(DebugEnd::Stopped),
         Err(error) => return Err(error),
     };
+    if let Some(permit) = permit
+        && let Err(error) = permit.check()
+    {
+        let _ = rollback(&pair).await;
+        return Err(error);
+    }
     let mut notices = pair.target.debugger_notices.subscribe();
     let mut attach = Attach::default();
     let outcome = drive(

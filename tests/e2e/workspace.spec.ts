@@ -180,12 +180,15 @@ test('closes a tab while its transaction is still connecting', async ({ page }) 
   expect(await invocations(page)).not.toContain('transaction_action');
 });
 
+// The live linter keeps its own pace.
+const linterCalls = ['catalog_revision', 'inspect_sql'];
+
 test('stops a running query before the window closes', async ({ page }) => {
   await startQuery(page, { holdQuery: true });
   const messages = answerPrompts(page, true);
   await closeWindow(page);
   expect(messages).toEqual([closeQuestion]);
-  const calls = await invocations(page);
+  const calls = (await invocations(page)).filter(name => !linterCalls.includes(name));
   expect(calls.slice(-3)).toEqual(['cancel_query', 'query cancelled', 'plugin:window|destroy']);
   expect(calls.lastIndexOf('save_workspace')).toBeGreaterThanOrEqual(0);
   expect(calls.lastIndexOf('save_workspace')).toBeLessThan(calls.indexOf('cancel_query'));
@@ -195,7 +198,8 @@ test('closes the window when a running query does not stop', async ({ page }) =>
   await startQuery(page, { holdQuery: true, ignoreCancel: true });
   answerPrompts(page, true);
   await closeWindow(page);
-  expect((await invocations(page)).slice(-2)).toEqual(['cancel_query', 'plugin:window|destroy']);
+  const calls = (await invocations(page)).filter(name => !linterCalls.includes(name));
+  expect(calls.slice(-2)).toEqual(['cancel_query', 'plugin:window|destroy']);
 });
 
 test('keeps a query running when the workspace cannot be saved before closing', async ({ page }) => {
@@ -208,7 +212,7 @@ test('keeps a query running when the workspace cannot be saved before closing', 
   expect(await invocations(page)).not.toContain('plugin:window|destroy');
 });
 
-const removeQuestion = 'Remove this connection and its saved credentials? Query history is kept.';
+const removeQuestion = 'Remove this connection and its saved credentials? Query history and audit events are kept.';
 
 async function chooseRemove(page: Page) {
   await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('Shift+F10');

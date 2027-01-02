@@ -29,7 +29,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri::{WebviewWindow, ipc::Channel};
 use tauri_plugin_dialog::DialogExt;
 use zeroize::Zeroizing;
@@ -104,6 +104,7 @@ pub(crate) struct SaveProfileRequest {
     credential: CredentialInput,
     ssh_credential: Option<CredentialInput>,
     entra_receipt: Option<uuid::Uuid>,
+    target_confirmation: Option<String>,
 }
 
 #[tauri::command]
@@ -112,6 +113,8 @@ pub(crate) fn save_profile(
     entra: State<'_, crate::ipc_entra::EntraJobs>,
     profiles: State<'_, Arc<Profiles>>,
     catalog: State<'_, Catalog>,
+    safety: State<'_, crate::write_policy::Safety>,
+    results: State<'_, Arc<ResultCache>>,
     request: SaveProfileRequest,
 ) -> Result<ConnectionProfile, AppError> {
     let SaveProfileRequest {
@@ -119,7 +122,43 @@ pub(crate) fn save_profile(
         credential,
         ssh_credential,
         entra_receipt,
+        target_confirmation,
     } = request;
+    use crate::profiles::Environment::Production;
+    let previous = profiles
+        .list()?
+        .into_iter()
+        .find(|entry| entry.id == profile.id);
+    if previous.as_ref().map(|entry| entry.environment) != Some(profile.environment)
+        && (profile.environment == Production
+            || previous
+                .as_ref()
+                .is_some_and(|entry| entry.environment == Production))
+        && target_confirmation.as_deref()
+            != Some(
+                previous
+                    .as_ref()
+                    .map_or(profile.label.as_str(), |old| old.label.as_str()),
+            )
+    {
+        return Err(crate::write_policy::confirmation_required());
+    }
+    let changes_target = previous.as_ref().is_some_and(|old| {
+        old.environment != profile.environment
+            || old.engine != profile.engine
+            || old.database != profile.database
+            || old.host != profile.host
+            || old.port != profile.port
+            || old.user != profile.user
+            || old.ssh != profile.ssh
+            || old.tls != profile.tls
+            || old.sqlite_path != profile.sqlite_path
+            || old.sqlite_read_only != profile.sqlite_read_only
+            || old.entra != profile.entra
+    });
+    if changes_target {
+        safety.invalidate(&profile.id);
+    }
     let saved = entra.save(window.label(), entra_receipt, |login| {
         profiles.save_with_entra(
             profile,
@@ -129,6 +168,12 @@ pub(crate) fn save_profile(
         )
     })?;
     catalog.clear(&saved.id);
+    if changes_target {
+        // A lease or review taken while the profile was being written names the old target.
+        safety.invalidate(&saved.id);
+        results.invalidate_masking(&saved.id);
+        let _ = window.emit("safety-data-invalidated", &saved.id);
+    }
     Ok(saved)
 }
 
@@ -519,13 +564,15 @@ pub(crate) fn preview_object(
 #[tauri::command]
 pub(crate) async fn browse_table(
     profiles: State<'_, Arc<Profiles>>,
+    workspace: State<'_, Workspace>,
     request: TableBrowseRequest,
     reference: Option<bool>,
 ) -> Result<TablePage, AppError> {
     let profile = profiles.get(&request.object.connection_id)?;
+    let masking = workspace.masking_lease(&profile.id)?;
     let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
-    tokio::time::timeout(
+    let page = tokio::time::timeout(
         std::time::Duration::from_secs(u64::from(profile.connect_timeout_seconds) + 20),
         driver::browse_page(
             &profile,
@@ -534,19 +581,59 @@ pub(crate) async fn browse_table(
             reference.unwrap_or_default(),
         ),
     )
-    .await
-    .map_err(|_| AppError::new("table_timeout", "Browsing this table timed out.", true))?
+    .await;
+    let _guard = masking.guard()?;
+    let mut page = page
+        .map_err(|_| AppError::new("table_timeout", "Browsing this table timed out.", true))?
+        .map_err(|error| masking.sanitize_error(error))?;
+    masking.project_table(&mut page, &request)?;
+    Ok(page)
 }
 
 #[tauri::command]
 pub(crate) async fn apply_table_edits(
+    window: WebviewWindow,
     profiles: State<'_, Arc<Profiles>>,
+    workspace: State<'_, Workspace>,
+    safety: State<'_, crate::write_policy::Safety>,
     request: EditBatch,
 ) -> Result<EditReport, AppError> {
     let profile = profiles.get(&request.table.object.connection_id)?;
+    let masking = workspace.masking_lease(&profile.id)?;
+    masking.ensure_unmasked("Grid editing is unavailable while data masking is enabled.")?;
     let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
-    driver::apply_edits(&profile, credentials(&password, &ssh, true), &request).await
+    use crate::audit::{Operation, Outcome};
+    let permit = match crate::ipc_safety::permit(
+        &safety,
+        profiles.inner().clone(),
+        window.label(),
+        &profile,
+        None,
+        Operation::Grid,
+    )
+    .and_then(|permit| permit.begin(Operation::Grid))
+    {
+        Ok(permit) => permit,
+        Err(error) => return Ok(EditReport::failed(None, error)),
+    };
+    let report = driver::apply_edits_guarded(
+        &profile,
+        credentials(&password, &ssh, true),
+        &request,
+        Some(&permit),
+    )
+    .await;
+    let (outcome, rows) = match report.as_ref().map(|report| &report.status) {
+        Ok(crate::postgres::edits::EditStatus::Committed) => {
+            (Outcome::Succeeded, Some(request.operations.len() as u64))
+        }
+        Ok(crate::postgres::edits::EditStatus::Unknown) => (Outcome::Unknown, None),
+        _ => (Outcome::Failed, None),
+    };
+    crate::ipc_safety::finish(&window, &permit, outcome, rows);
+    masking.check()?;
+    report
 }
 
 #[tauri::command]
@@ -817,7 +904,7 @@ pub(crate) async fn save_sql_file(
         return Err(file_error("SQL files must be at most 8 MiB."));
     }
     let name = filename(std::path::Path::new(&name));
-    let saved = save_text_file(app, "Save SQL file", &name, "SQL files", "sql", text).await?;
+    let saved = save_text_file(app, "Save SQL file", &name, "SQL files", "sql", text, None).await?;
     if let Some(file) = &saved {
         files.approve(Path::new(&file.path)).await;
     }
@@ -835,8 +922,12 @@ pub(crate) enum ResultTextFormat {
 #[tauri::command]
 pub(crate) async fn export_result_text(
     app: AppHandle,
+    window: WebviewWindow,
+    workspace: State<'_, Workspace>,
+    results: State<'_, Arc<ResultCache>>,
     format: ResultTextFormat,
     text: String,
+    run_id: Option<String>,
 ) -> Result<bool, AppError> {
     if text.len() > 128 * 1024 * 1024 {
         return Err(file_error(
@@ -848,18 +939,32 @@ pub(crate) async fn export_result_text(
         ResultTextFormat::Json => ("query-results.json", "JSON files", "json"),
         ResultTextFormat::Markdown => ("query-results.md", "Markdown files", "md"),
     };
-    save_text_file(app, "Export results", name, label, extension, text)
-        .await
-        .map(|saved| saved.is_some())
+    let masking = match run_id {
+        Some(run_id) => results.lease(window.label(), &run_id)?,
+        None => workspace.masking_stamp()?,
+    };
+    masking.check()?;
+    save_text_file(
+        app,
+        "Export results",
+        name,
+        label,
+        extension,
+        text,
+        Some(masking),
+    )
+    .await
+    .map(|saved| saved.is_some())
 }
 
-async fn save_text_file(
+pub(crate) async fn save_text_file(
     app: AppHandle,
     title: &str,
     name: &str,
     label: &str,
     extension: &str,
     text: String,
+    masking: Option<crate::masking::MaskLease>,
 ) -> Result<Option<SavedSqlFile>, AppError> {
     let (send, receive) = tokio::sync::oneshot::channel();
     app.dialog()
@@ -882,10 +987,9 @@ async fn save_text_file(
     let name = filename(&path);
     let display_path = path.to_string_lossy().into_owned();
     let revision = sql_file_revision(&text);
-    tokio::task::spawn_blocking(move || write_text_file(&path, &text))
+    tokio::task::spawn_blocking(move || write_text_file(&path, &text, masking.as_ref()))
         .await
-        .map_err(|_| file_error("RowQuill could not save the selected file."))?
-        .map_err(|_| file_error("RowQuill could not save the selected file."))?;
+        .map_err(|_| file_error("RowQuill could not save the selected file."))??;
     Ok(Some(SavedSqlFile {
         name,
         path: display_path,
@@ -893,21 +997,36 @@ async fn save_text_file(
     }))
 }
 
-fn write_text_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+fn write_text_file(
+    path: &std::path::Path,
+    text: &str,
+    masking: Option<&crate::masking::MaskLease>,
+) -> Result<(), AppError> {
     use std::io::Write;
+    let failed = |_| file_error("RowQuill could not save the selected file.");
+    if let Some(masking) = masking {
+        masking.check()?;
+    }
     let directory = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    temporary.write_all(text.as_bytes())?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(path).map_err(|error| error.error)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(failed)?;
+    temporary.write_all(text.as_bytes()).map_err(failed)?;
+    temporary.as_file().sync_all().map_err(failed)?;
+    let _guard = masking.map(crate::masking::MaskLease::guard).transpose()?;
+    temporary
+        .persist(path)
+        .map_err(|error| failed(error.error))?;
     Ok(())
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri maps each argument to a named IPC field.
 pub(crate) async fn open_session(
     window: WebviewWindow,
     sessions: State<'_, Arc<Sessions>>,
     profiles: State<'_, Arc<Profiles>>,
+    safety: State<'_, crate::write_policy::Safety>,
+    results: State<'_, Arc<ResultCache>>,
+    catalog: State<'_, Catalog>,
     connection_id: String,
     preview: Option<bool>,
     read_only: Option<bool>,
@@ -917,15 +1036,22 @@ pub(crate) async fn open_session(
     let profile = profiles.get(&connection_id)?;
     let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
-    sessions
+    let result = sessions
         .open_for_generation(
             owner,
             generation,
             &profile,
             credentials(&password, &ssh, true),
             preview.unwrap_or_default() || read_only.unwrap_or_default(),
+            Some(&safety),
         )
-        .await
+        .await;
+    if matches!(&result, Err(error) if error.code == "target_changed") {
+        catalog.clear(&profile.id);
+        results.invalidate_masking(&profile.id);
+        let _ = window.emit("safety-data-invalidated", &profile.id);
+    }
+    result
 }
 
 #[tauri::command]
@@ -938,12 +1064,12 @@ pub(crate) fn close_session(
 }
 
 #[tauri::command]
-pub(crate) fn session_alive(
+pub(crate) async fn session_alive(
     window: WebviewWindow,
     sessions: State<'_, Arc<Sessions>>,
     session_id: String,
-) -> bool {
-    sessions.alive(window.label(), &session_id)
+) -> Result<bool, AppError> {
+    Ok(sessions.probe_alive(window.label(), &session_id).await)
 }
 
 #[tauri::command]
@@ -958,12 +1084,14 @@ pub(crate) async fn transaction_status(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri maps each argument to a named IPC field.
 pub(crate) async fn start_query(
     window: WebviewWindow,
     sessions: State<'_, Arc<Sessions>>,
     results: State<'_, Arc<ResultCache>>,
     profiles: State<'_, Arc<Profiles>>,
     workspace: State<'_, Workspace>,
+    safety: State<'_, crate::write_policy::Safety>,
     request: QueryStart,
     channel: Channel<QueryEvent>,
 ) -> Result<(), AppError> {
@@ -973,7 +1101,8 @@ pub(crate) async fn start_query(
         tab_id,
         sql,
         mode,
-        danger_confirmed,
+        review_id,
+        selection,
         parameters,
     } = request;
     if uuid::Uuid::parse_str(&tab_id).is_err()
@@ -988,19 +1117,43 @@ pub(crate) async fn start_query(
     }
     let owner = window.label().to_owned();
     let profile = profiles.get(&sessions.profile_id(&owner, &session_id)?)?;
-    let history = crate::run_history::HistoryStart::for_profile(&workspace, &profile, &sql);
-    let (sql, parameter_offsets) = sql_parameters::bind(profile.engine, sql, parameters)?;
-    crate::console_safety::require_production_confirmation(
-        profile.engine,
-        profile.environment,
-        &sql,
-        danger_confirmed || sessions.read_only(&owner, &session_id)?,
-    )?;
+    let masking = workspace.masking_lease(&profile.id)?;
+    let history = (!masking.active())
+        .then(|| crate::run_history::HistoryStart::for_profile(&workspace, &profile, &sql))
+        .flatten();
+    let raw_sql = sql;
+    let (sql, parameter_offsets) =
+        sql_parameters::bind(profile.engine, raw_sql.clone(), parameters.clone())?;
+    let operation = query_operation(mode);
+    let write = !crate::console_safety::safe_read_or_rollback(profile.engine, &sql);
+    let admission = crate::review::admit(
+        &sessions,
+        profiles.inner(),
+        &safety,
+        &profile,
+        &crate::review::QueryRequest {
+            owner: &owner,
+            session_id: &session_id,
+            tab_id: &tab_id,
+            sql: &raw_sql,
+            bound: &sql,
+            parameters: &parameters,
+            mode,
+            selection: selection.map(|selection| (selection.start_utf16, selection.end_utf16)),
+        },
+        review_id.is_some(),
+    )
+    .inspect_err(|_| {
+        if write {
+            safety.blocked(&profile, operation);
+        }
+    })?;
     let cache = results.inner().clone();
-    cache.begin(&owner, &tab_id, &run_id);
+    cache.begin_captured(&owner, &tab_id, &run_id, Some(masking.clone()));
+    let projection = Mutex::new(crate::masking::QueryProjection::default());
     let (event_owner, event_tab, event_run, event_cache) =
         (owner.clone(), tab_id.clone(), run_id.clone(), cache.clone());
-    let started = sessions.inner().start_mode_with_history(
+    let started = sessions.inner().start_mode_guarded(
         window.label(),
         &session_id,
         run_id.clone(),
@@ -1008,6 +1161,22 @@ pub(crate) async fn start_query(
         mode,
         (
             Box::new(move |mut event| {
+                let Ok(_guard) = masking.guard() else {
+                    event_cache.forget(&event_owner, &event_tab, Some(&event_run));
+                    if let QueryEvent::Finished { error, .. } = &mut event {
+                        *error = Some(AppError::new(
+                            "mask_policy_changed",
+                            "Data masking changed. Run this operation again.",
+                            true,
+                        ));
+                        return channel.send(event).is_ok();
+                    }
+                    return false;
+                };
+                projection
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .project(&mut event, &masking);
                 if let QueryEvent::Finished {
                     error: Some(error), ..
                 } = &mut event
@@ -1026,9 +1195,15 @@ pub(crate) async fn start_query(
             }),
             history,
         ),
+        admission.permit,
+        admission.protected_read,
+        review_id.as_deref().zip(admission.approval.as_ref()),
     );
     if started.is_err() {
         cache.forget(&owner, &tab_id, Some(&run_id));
+        if write {
+            safety.blocked(&profile, operation);
+        }
     }
     started
 }
@@ -1042,47 +1217,200 @@ pub(crate) struct QueryStart {
     sql: String,
     #[serde(default)]
     mode: QueryMode,
-    #[serde(default)]
-    danger_confirmed: bool,
+    review_id: Option<String>,
+    selection: Option<ReviewSelection>,
     parameters: Option<ParameterValues>,
 }
 
-#[tauri::command]
-pub(crate) async fn production_query_risks(
-    profiles: State<'_, Arc<Profiles>>,
-    connection_id: String,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewSelection {
+    start_utf16: u32,
+    end_utf16: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PrepareWrite {
+    session_id: String,
+    tab_id: String,
     sql: String,
+    #[serde(default)]
+    mode: QueryMode,
+    selection: Option<ReviewSelection>,
     parameters: Option<ParameterValues>,
-) -> Result<Vec<crate::console_safety::Risk>, AppError> {
-    if sql.len() > 8 * 1024 * 1024 {
+    #[serde(default)]
+    preview_requested: bool,
+}
+
+fn query_operation(mode: QueryMode) -> crate::audit::Operation {
+    match mode {
+        QueryMode::Statement => crate::audit::Operation::Sql,
+        QueryMode::Script => crate::audit::Operation::Script,
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn prepare_write(
+    window: WebviewWindow,
+    sessions: State<'_, Arc<Sessions>>,
+    profiles: State<'_, Arc<Profiles>>,
+    workspace: State<'_, Workspace>,
+    safety: State<'_, crate::write_policy::Safety>,
+    request: PrepareWrite,
+) -> Result<Option<crate::review::WriteReview>, AppError> {
+    use crate::{console_safety, impact, masking::ColumnOrigin, review};
+    let PrepareWrite {
+        session_id,
+        tab_id,
+        sql,
+        mode,
+        selection,
+        parameters,
+        preview_requested,
+    } = request;
+    if uuid::Uuid::parse_str(&tab_id).is_err() || sql.len() > 8 * 1024 * 1024 {
         return Err(AppError::new(
             "invalid_run",
-            "The run ID or SQL size is invalid.",
+            "The console ID or SQL size is invalid.",
             false,
         ));
     }
-    let profile = profiles.get(&connection_id)?;
-    Ok(
-        if profile.environment == crate::profiles::Environment::Production {
-            let (sql, _) = sql_parameters::bind(profile.engine, sql, parameters)?;
-            crate::console_safety::risks(profile.engine, &sql)
-        } else {
-            Vec::new()
-        },
-    )
+    let owner = window.label();
+    let profile = profiles.get(&sessions.profile_id(owner, &session_id)?)?;
+    let production = profile.environment == crate::profiles::Environment::Production;
+    let (bound, _) = sql_parameters::bind(profile.engine, sql.clone(), parameters.clone())?;
+    if console_safety::safe_read_or_rollback(profile.engine, &bound) {
+        return Ok(None);
+    }
+    let masking = workspace.masking_lease(&profile.id)?;
+    let settings_revision = safety.revision(&profile.id);
+    let settings = safety.settings(&profile)?;
+    let threshold = settings.affected_rows_limit;
+    let risks = if production || threshold.is_some() || preview_requested {
+        console_safety::risks(profile.engine, &bound)
+    } else {
+        vec![]
+    };
+    let plan = if mode == QueryMode::Statement {
+        impact::impact_query(profile.engine, &sql, &parameters).ok()
+    } else {
+        None
+    };
+    let auto_preview = production && plan.is_some();
+    let commit = production && console_safety::contains_commit(profile.engine, &bound);
+    if !preview_requested && !auto_preview && !commit && risks.is_empty() && threshold.is_none() {
+        return Ok(None);
+    }
+    let permit = (|| {
+        if sessions.read_only(owner, &session_id)? {
+            return Err(console_safety::read_only_error());
+        }
+        let target = sessions.verify_target(owner, &session_id, &profile, &safety)?;
+        let permit =
+            safety.write_permit(profiles.inner().clone(), owner, &profile, Some(&target))?;
+        if permit.revision() != settings_revision {
+            return Err(review::stale_review());
+        }
+        Ok(permit)
+    })()
+    .inspect_err(|_| safety.blocked(&profile, query_operation(mode)))?;
+    let scope = review::ReviewScope {
+        tab_id,
+        sql,
+        parameters,
+        mode,
+        selection: selection.map(|selection| (selection.start_utf16, selection.end_utf16)),
+        policy_revision: permit.revision(),
+        lease_id: permit.lease_id(),
+    };
+    let reviewed = sessions
+        .inner()
+        .prepare_console_review(owner, &session_id, scope, plan, &permit)
+        .await;
+    let _mask_guard = masking.guard()?;
+    let (review_id, expires_in_ms, impact) =
+        reviewed.map_err(|error| masking.sanitize_error(error))?;
+    let impact = impact.project(|schema, table, column, raw| {
+        masking
+            .project(&ColumnOrigin::table(schema, table, column), raw)
+            .into_parts()
+            .0
+    });
+    let guard_warning = threshold.is_some_and(|threshold| impact.count.warns_at(threshold));
+    let uncertain_effects = threshold.is_some()
+        && impact
+            .limitations
+            .contains(&impact::ImpactLimitation::TriggersOrCascades);
+    Ok(Some(review::WriteReview {
+        review_id,
+        expires_in_ms,
+        confirmation_required: preview_requested
+            || auto_preview
+            || commit
+            || uncertain_effects
+            || review::needs_review(&risks, impact.count, threshold),
+        threshold: threshold.map(|threshold| threshold.to_string()),
+        guard_warning,
+        reasons: risks,
+        impact,
+    }))
 }
 
 #[tauri::command]
 pub(crate) async fn transaction_action(
     window: WebviewWindow,
     sessions: State<'_, Arc<Sessions>>,
+    profiles: State<'_, Arc<Profiles>>,
+    safety: State<'_, crate::write_policy::Safety>,
     session_id: String,
     action: TransactionAction,
     confirm_unknown: bool,
 ) -> Result<TransactionReport, AppError> {
-    sessions
-        .transaction_action(window.label(), &session_id, action, confirm_unknown)
-        .await
+    let owner = window.label();
+    let permit = if matches!(action, TransactionAction::Rollback) {
+        None
+    } else {
+        let profile = profiles.get(&sessions.profile_id(owner, &session_id)?)?;
+        let identity = sessions.verify_target(owner, &session_id, &profile, &safety)?;
+        if matches!(action, TransactionAction::Commit)
+            && profile.environment == crate::profiles::Environment::Production
+        {
+            safety.blocked(&profile, crate::audit::Operation::Commit);
+            return Err(crate::write_policy::confirmation_required());
+        }
+        let operation = if matches!(action, TransactionAction::Commit) {
+            crate::audit::Operation::Commit
+        } else {
+            crate::audit::Operation::Sql
+        };
+        let permit = crate::ipc_safety::permit(
+            &safety,
+            profiles.inner().clone(),
+            owner,
+            &profile,
+            Some(&identity),
+            operation,
+        )?;
+        Some(if matches!(action, TransactionAction::Commit) {
+            permit.begin(operation)?
+        } else {
+            permit
+        })
+    };
+    let result = sessions
+        .transaction_action_guarded(owner, &session_id, action, confirm_unknown, permit.as_ref())
+        .await;
+    if let Some(permit) = &permit {
+        use crate::audit::Outcome;
+        let outcome = match &result {
+            Ok(report) if report.error.is_none() => Outcome::Succeeded,
+            Ok(report) if report.session_closed => Outcome::Unknown,
+            _ => Outcome::Failed,
+        };
+        crate::ipc_safety::finish(&window, permit, outcome, None);
+    }
+    result
 }
 
 #[tauri::command]
@@ -1090,6 +1418,8 @@ pub(crate) async fn explain_query(
     window: WebviewWindow,
     sessions: State<'_, Arc<Sessions>>,
     profiles: State<'_, Arc<Profiles>>,
+    workspace: State<'_, Workspace>,
+    safety: State<'_, crate::write_policy::Safety>,
     request: ExplainStart,
 ) -> Result<ExplainPlan, AppError> {
     let ExplainStart {
@@ -1097,7 +1427,6 @@ pub(crate) async fn explain_query(
         sql,
         mode,
         analyze_confirmed,
-        danger_confirmed,
         parameters,
     } = request;
     if sql.len() > 8 * 1024 * 1024 {
@@ -1108,24 +1437,69 @@ pub(crate) async fn explain_query(
         ));
     }
     let owner = window.label();
-    let sql = if parameters.is_some() || mode == ExplainMode::Analyze {
-        let profile = profiles.get(&sessions.profile_id(owner, &session_id)?)?;
-        let (sql, _) = sql_parameters::bind(profile.engine, sql, parameters)?;
-        if mode == ExplainMode::Analyze {
-            crate::console_safety::require_production_confirmation(
-                profile.engine,
-                profile.environment,
-                &sql,
-                danger_confirmed || sessions.read_only(owner, &session_id)?,
-            )?;
+    let profile = profiles.get(&sessions.profile_id(owner, &session_id)?)?;
+    let masking = workspace.masking_lease(&profile.id)?;
+    masking.ensure_unmasked("Execution plans can include database values and are unavailable while data masking is enabled.")?;
+    let identity = sessions.verify_target(owner, &session_id, &profile, &safety)?;
+    let (sql, _) = sql_parameters::bind(profile.engine, sql, parameters)?;
+    let production = profile.environment == crate::profiles::Environment::Production;
+    let writes = mode == ExplainMode::Analyze
+        && crate::console_safety::require_read_only(profile.engine, &sql).is_err();
+    let permit = if writes {
+        use crate::audit::Operation;
+        if production {
+            safety.blocked(&profile, Operation::Analyze);
+            return Err(AppError::new(
+                "production_confirmation_required",
+                "Run EXPLAIN ANALYZE in the SQL console to review this write before executing it on production.",
+                false,
+            ));
         }
-        sql
+        if sessions.read_only(owner, &session_id)? {
+            return Err(crate::console_safety::read_only_error());
+        }
+        Some(
+            crate::ipc_safety::permit(
+                &safety,
+                profiles.inner().clone(),
+                owner,
+                &profile,
+                Some(&identity),
+                Operation::Analyze,
+            )?
+            .begin(Operation::Analyze)?,
+        )
     } else {
-        sql
+        None
     };
-    sessions
-        .explain(window.label(), &session_id, &sql, mode, analyze_confirmed)
-        .await
+    let plan = sessions
+        .explain_guarded(
+            owner,
+            &session_id,
+            &sql,
+            mode,
+            analyze_confirmed,
+            production,
+            permit.as_ref(),
+        )
+        .await;
+    if let Some(permit) = &permit {
+        let outcome = match &plan {
+            Ok(_) => crate::audit::Outcome::Succeeded,
+            Err(error)
+                if matches!(
+                    error.code,
+                    "explain_timeout" | "explain_connection" | "explain_cancelled"
+                ) =>
+            {
+                crate::audit::Outcome::Unknown
+            }
+            Err(_) => crate::audit::Outcome::Failed,
+        };
+        crate::ipc_safety::finish(&window, permit, outcome, None);
+    }
+    masking.check()?;
+    plan
 }
 
 #[tauri::command]
@@ -1144,8 +1518,6 @@ pub(crate) struct ExplainStart {
     sql: String,
     mode: ExplainMode,
     analyze_confirmed: bool,
-    #[serde(default)]
-    danger_confirmed: bool,
     parameters: Option<ParameterValues>,
 }
 
@@ -1236,6 +1608,7 @@ pub(crate) async fn export_result_csv(
     results: State<'_, Arc<ResultCache>>,
     spec: ExportSpec,
 ) -> Result<Option<ExportReport>, AppError> {
+    let masking = results.lease(window.label(), &spec.run_id)?;
     let data = results.snapshot(window.label(), &spec)?;
     let (send, receive) = tokio::sync::oneshot::channel();
     app.dialog()
@@ -1255,9 +1628,11 @@ pub(crate) async fn export_result_csv(
     let path = selected
         .into_path()
         .map_err(|_| file_error("Choose a local CSV file."))?;
-    tokio::task::spawn_blocking(move || export::export_csv(&data, &spec, Some(&path)))
-        .await
-        .map_err(|_| file_error("Could not write the CSV."))?
+    tokio::task::spawn_blocking(move || {
+        export::export_csv_guarded(&data, &spec, Some(&path), Some(&masking))
+    })
+    .await
+    .map_err(|_| file_error("Could not write the CSV."))?
 }
 
 #[tauri::command]

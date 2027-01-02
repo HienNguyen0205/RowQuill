@@ -9,9 +9,10 @@ use crate::{
         details::{ForeignKey, ObjectDetails},
         table::{Column, RowIdentity, TableBrowseRequest, TablePage, TableRow},
     },
-    profiles::{ConnectionProfile, TlsOptions},
+    profiles::{ConnectionProfile, Engine, TlsOptions},
     query::{self, Progress, ResultBatch, Run, RunStatus, SessionStatus, Stop},
     sql_span::{starts_commit, utf16_offset},
+    transaction_events::TxOutcome,
 };
 use mysql_async::{
     Conn, DriverError, Error, Opts, OptsBuilder, Params, QueryResult, Row, SslOpts, Value,
@@ -24,10 +25,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
-use tokio::{
-    sync::Mutex,
-    time::{sleep, timeout},
-};
+use tokio::{sync::Mutex, time::timeout};
 
 // mysql_async fails the whole connection on the first root it cannot read.
 fn usable_roots(certificates: Vec<CertificateDer<'static>>) -> Vec<Vec<u8>> {
@@ -260,32 +258,83 @@ impl Session {
         })
     }
 
-    // shortcut: a connection the server dropped while idle keeps its last transaction flag until the next statement;
-    // ping on every call if users see an open transaction that is already gone.
     pub(crate) async fn status(&self) -> SessionStatus {
         let mut conn = self.conn.lock().await;
-        // A server error discards the last OK packet, so ping to get fresh status flags.
-        if conn.last_ok_packet().is_none()
-            && !matches!(
-                timeout(Duration::from_secs(4), conn.ping()).await,
-                Ok(Ok(()))
-            )
-        {
-            return SessionStatus::Disconnected;
-        }
-        if conn.last_ok_packet().is_some_and(|packet| {
-            packet
-                .status_flags()
-                .contains(StatusFlags::SERVER_STATUS_IN_TRANS)
-        }) {
-            SessionStatus::InTransaction
-        } else {
-            SessionStatus::Idle
-        }
+        connection_status(&mut conn).await
+    }
+
+    pub(crate) async fn target_identity(
+        &self,
+        profile: &ConnectionProfile,
+    ) -> crate::targets::TargetIdentity {
+        crate::targets::mysql(&mut *self.conn.lock().await, profile).await
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn ping(&self) -> bool {
+        let mut conn = self.conn.lock().await;
+        matches!(
+            timeout(Duration::from_secs(4), conn.ping()).await,
+            Ok(Ok(()))
+        )
     }
 
     pub(crate) async fn cancel(&self) -> Result<(), Error> {
         kill_query(self.cancel_opts.clone(), self.id).await
+    }
+
+    pub(crate) async fn impact(
+        &self,
+        plan: Option<crate::impact::ReadPreview>,
+        deadline: Instant,
+    ) -> (
+        Result<(crate::impact::SchemaRevision, crate::impact::RawImpact), AppError>,
+        bool,
+    ) {
+        use crate::impact::{self, ImpactLimitation, RawImpact};
+        let deadline = tokio::time::Instant::from_std(deadline);
+        let mut conn = self.conn.lock().await;
+        let revision =
+            match tokio::time::timeout_at(deadline, impact::mysql_schema_revision(&mut conn)).await
+            {
+                Ok(Ok(revision)) => revision,
+                Ok(Err(error)) => return (Err(error), false),
+                Err(_) => {
+                    let _ = timeout(query::CANCEL_TIMEOUT, self.cancel()).await;
+                    return (Err(impact::timed_out()), true);
+                }
+            };
+        let Some(plan) = plan else {
+            return (
+                Ok((
+                    revision,
+                    RawImpact::unknown(ImpactLimitation::UnpredictableSql),
+                )),
+                false,
+            );
+        };
+        let read = impact::mysql_preview(&mut conn, &plan);
+        tokio::pin!(read);
+        match tokio::time::timeout_at(deadline, &mut read).await {
+            Ok(result) => (
+                Ok((
+                    revision,
+                    result.unwrap_or_else(|_| RawImpact::unknown(ImpactLimitation::CannotRead)),
+                )),
+                false,
+            ),
+            Err(_) => {
+                let cancelled = matches!(
+                    timeout(query::CANCEL_TIMEOUT, self.cancel()).await,
+                    Ok(Ok(()))
+                );
+                let drained = cancelled && timeout(query::CANCEL_TIMEOUT, &mut read).await.is_ok();
+                (
+                    Ok((revision, RawImpact::unknown(ImpactLimitation::Timeout))),
+                    !drained,
+                )
+            }
+        }
     }
 
     /// Whether this session reads a backslash in a string as an escape, or `None` if it is gone.
@@ -385,7 +434,7 @@ impl Session {
             }
             Some(problem)
         };
-        let (status, problem, closed) = if run.stop_reason() == Stop::None {
+        let (status, problem, closed) = if run.ready_to_dispatch() {
             let stream = async {
                 if read_only
                     && let Err(error) = conn.query_drop("START TRANSACTION READ ONLY").await
@@ -407,7 +456,7 @@ impl Session {
                 biased;
                 reason = run.stopped() => Err(reason),
                 result = &mut stream => Ok(result),
-                _ = sleep(run.timeout) => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
+                _ = run.wait_deadline() => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
             };
             match result {
                 Ok((Ok(true), closed)) => (RunStatus::Succeeded, None, closed),
@@ -468,6 +517,27 @@ impl Session {
             query::finished(run, status, started, &progress, problem, closed),
             closed,
         )
+    }
+}
+
+async fn connection_status(conn: &mut Conn) -> SessionStatus {
+    // A server error discards the last OK packet, so ping to get fresh status flags.
+    if conn.last_ok_packet().is_none()
+        && !matches!(
+            timeout(Duration::from_secs(4), conn.ping()).await,
+            Ok(Ok(()))
+        )
+    {
+        return SessionStatus::Disconnected;
+    }
+    if conn.last_ok_packet().is_some_and(|packet| {
+        packet
+            .status_flags()
+            .contains(StatusFlags::SERVER_STATUS_IN_TRANS)
+    }) {
+        SessionStatus::InTransaction
+    } else {
+        SessionStatus::Idle
     }
 }
 
@@ -537,19 +607,39 @@ async fn receive_script(
 ) -> (Result<bool, (Error, usize)>, bool) {
     let mut index = 0;
     for (ordinal, range) in ranges.iter().enumerate() {
-        if run.stop_reason() != Stop::None {
+        if !run.ready_to_dispatch() {
             return (Ok(false), false);
         }
         let statement = &sql[range.clone()];
+        if let Some(schema) = run.review_schema(statement)
+            && let Err(error) = schema.check(crate::impact::mysql_schema_revision(conn).await)
+        {
+            run.refuse_dispatch(error);
+            return (Ok(false), false);
+        }
+        if let Err(error) = run.before_statement(statement) {
+            run.refuse_dispatch(error);
+            return (Ok(false), false);
+        }
+        run.track_statement(statement, Engine::Mysql);
         run.statement_started(ordinal);
         let (result, closed) =
             receive(conn, run, statement, progress, &mut index, committing).await;
+        run.measure_statement();
         match result {
             Err(error) => return (Err((error, ordinal)), closed),
             Ok(false) => return (Ok(false), closed),
             Ok(true) => run.statement_succeeded(ordinal),
         }
         committing.store(false, Ordering::Relaxed);
+        if ordinal + 1 < ranges.len()
+            && run.tracks_transactions()
+            && !closed
+            && run.stop_reason() == Stop::None
+        {
+            let status = connection_status(conn).await;
+            run.finish_statement(status, TxOutcome::Succeeded);
+        }
         if closed {
             // The server acknowledged this statement but closing its prepared handle failed.
             return if ordinal + 1 == ranges.len() {
@@ -575,8 +665,15 @@ async fn receive(
 ) -> (Result<bool, Error>, bool) {
     // COM_STMT_PREPARE lets the server enforce a single SQL statement regardless of sql_mode.
     let prepared = conn.prep(sql).await;
+    if let Err(error) = run.before_statement(sql) {
+        run.refuse_dispatch(error);
+        if let Ok(statement) = prepared {
+            let _ = conn.close(statement).await;
+        }
+        return (Ok(false), false);
+    }
     // Cancellation can arrive during PREPARE, before there is an executing query to kill.
-    if run.stop_reason() != Stop::None {
+    if !run.ready_to_dispatch() {
         return (Ok(false), true);
     }
     let statement = match prepared {
@@ -830,6 +927,7 @@ pub(super) async fn columns(
     let innodb = fields[0].8 == "BASE TABLE" && fields[0].9.as_deref() == Some("InnoDB");
     let mut supported = true;
     let mut access = Access {
+        source_known: fields[0].8 == "BASE TABLE",
         reason: None,
         insert: true,
         update: true,
@@ -972,6 +1070,7 @@ pub(super) async fn browse(
         let row = TableRow {
             cells: values,
             binary,
+            masked: Vec::new(),
             identity,
         };
         super::charge_page(&mut bytes, &row)?;

@@ -67,26 +67,6 @@ pub(crate) fn parsed_risks(engine: Engine, sql: &str, statement: &Statement) -> 
     visitor.risks
 }
 
-#[cfg(any(feature = "desktop", test))]
-pub(crate) fn require_production_confirmation(
-    engine: Engine,
-    environment: crate::profiles::Environment,
-    sql: &str,
-    confirmed: bool,
-) -> Result<(), AppError> {
-    if !confirmed
-        && environment == crate::profiles::Environment::Production
-        && !risks(engine, sql).is_empty()
-    {
-        return Err(AppError::new(
-            "production_confirmation_required",
-            "Confirm this potentially destructive SQL before running it on production.",
-            false,
-        ));
-    }
-    Ok(())
-}
-
 #[derive(Default)]
 struct ProductionRisks {
     risks: Vec<Risk>,
@@ -164,6 +144,25 @@ pub(crate) fn require_read_only(engine: Engine, sql: &str) -> Result<(), AppErro
         ControlFlow::Continue(()) => Ok(()),
         ControlFlow::Break(()) => Err(read_only_error()),
     }
+}
+
+pub(crate) fn only_rollback(engine: Engine, sql: &str) -> bool {
+    matches!(
+        parse(engine, sql).as_deref(),
+        Some([Statement::Rollback { chain: false, .. }])
+    )
+}
+
+pub(crate) fn contains_commit(engine: Engine, sql: &str) -> bool {
+    parse(engine, sql).is_some_and(|statements| {
+        statements
+            .iter()
+            .any(|statement| matches!(statement, Statement::Commit { .. }))
+    })
+}
+
+pub(crate) fn safe_read_or_rollback(engine: Engine, sql: &str) -> bool {
+    require_read_only(engine, sql).is_ok() || only_rollback(engine, sql)
 }
 
 struct ReadOnly;
@@ -262,29 +261,6 @@ mod tests {
         assert_eq!(
             risks(Engine::Mysql, "UPDATE x SET n = 0 /*!99999 WHERE n = 2 */"),
             [Unverified]
-        );
-    }
-
-    #[test]
-    fn writes_require_confirmation_only_when_the_target_is_production() {
-        use crate::profiles::Environment::{Production, Staging};
-        let sql = "TRUNCATE items";
-        assert!(require_production_confirmation(Engine::Postgres, Staging, sql, false).is_ok());
-        assert_eq!(
-            require_production_confirmation(Engine::Postgres, Production, sql, false)
-                .unwrap_err()
-                .code,
-            "production_confirmation_required"
-        );
-        assert!(require_production_confirmation(Engine::Postgres, Production, sql, true).is_ok());
-        assert!(
-            require_production_confirmation(
-                Engine::Postgres,
-                Production,
-                "DELETE FROM items WHERE id = 1",
-                false
-            )
-            .is_ok()
         );
     }
 

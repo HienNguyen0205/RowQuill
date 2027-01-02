@@ -94,15 +94,22 @@ pub(crate) async fn compare_schemas(
 #[tauri::command]
 pub(crate) async fn compare_table_data(
     profiles: State<'_, Arc<Profiles>>,
+    workspace: State<'_, crate::workspace::Workspace>,
     request: SchemaPair,
 ) -> Result<DataDiff, AppError> {
     let source = profiles.get(&request.source.connection_id)?;
     let target = profiles.get(&request.target.connection_id)?;
+    let masking = workspace.masking_stamp()?;
+    for profile in [&source, &target] {
+        workspace.masking_lease(&profile.id)?.ensure_unmasked(
+            "Data comparison is unavailable while masking is enabled on either connection.",
+        )?;
+    }
     let source_password = profiles.database_secret_for(&source).await?;
     let source_ssh = profiles.ssh_password_for(&source)?;
     let target_password = profiles.database_secret_for(&target).await?;
     let target_ssh = profiles.ssh_password_for(&target)?;
-    data_tools::compare_data(
+    let diff = data_tools::compare_data(
         (
             &source,
             credentials(&source_password, &source_ssh, true),
@@ -114,7 +121,9 @@ pub(crate) async fn compare_table_data(
             &request.target,
         ),
     )
-    .await
+    .await;
+    masking.check()?;
+    diff
 }
 
 #[derive(Default)]
@@ -228,10 +237,40 @@ pub(crate) fn discard_table_import(
 pub(crate) async fn apply_table_import(
     window: WebviewWindow,
     profiles: State<'_, Arc<Profiles>>,
+    workspace: State<'_, crate::workspace::Workspace>,
+    safety: State<'_, crate::write_policy::Safety>,
     draft: State<'_, ImportDraft>,
     token: String,
     mappings: Vec<ImportMapping>,
 ) -> Result<ImportReport, AppError> {
+    let expected = {
+        let slot = draft.0.lock().map_err(|_| no_import())?;
+        slot.as_ref()
+            .filter(|entry| {
+                entry.window == window.label()
+                    && entry.token == token
+                    && entry.created.elapsed() <= Duration::from_secs(900)
+            })
+            .map(|entry| entry.profile.clone())
+            .ok_or_else(no_import)?
+    };
+    let profile = profiles.get(&expected.id)?;
+    if profile != expected {
+        return Err(no_import());
+    }
+    let masking = workspace.masking_lease(&profile.id)?;
+    masking.ensure_unmasked("Import is unavailable while data masking is enabled.")?;
+    let password = profiles.database_secret_for(&profile).await?;
+    let ssh = profiles.ssh_password_for(&profile)?;
+    use crate::audit::{Operation, Outcome};
+    let permit = crate::ipc_safety::permit(
+        &safety,
+        profiles.inner().clone(),
+        window.label(),
+        &profile,
+        None,
+        Operation::Import,
+    )?;
     let staged = {
         let mut slot = draft.0.lock().map_err(|_| no_import())?;
         if !slot
@@ -242,20 +281,27 @@ pub(crate) async fn apply_table_import(
         }
         slot.take().ok_or_else(no_import)?
     };
-    let profile = profiles.get(&staged.profile.id)?;
     if profile != staged.profile || staged.created.elapsed() > Duration::from_secs(900) {
         return Err(no_import());
     }
-    let password = profiles.database_secret_for(&profile).await?;
-    let ssh = profiles.ssh_password_for(&profile)?;
-    data_tools::apply_import(
+    let permit = permit.begin(Operation::Import)?;
+    let report = data_tools::apply_import_guarded(
         &profile,
         credentials(&password, &ssh, false),
         &staged.object,
         staged.file,
         mappings,
+        Some(&permit),
     )
-    .await
+    .await;
+    let (outcome, rows) = match &report {
+        Ok(report) => (Outcome::Succeeded, Some(report.inserted as u64)),
+        Err(error) if error.code == "import_unknown" => (Outcome::Unknown, None),
+        Err(_) => (Outcome::Failed, None),
+    };
+    crate::ipc_safety::finish(&window, &permit, outcome, rows);
+    masking.check()?;
+    report
 }
 
 #[derive(Default)]
@@ -333,10 +379,12 @@ pub(crate) async fn export_table_csv(
     window: WebviewWindow,
     jobs: State<'_, ExportJobs>,
     profiles: State<'_, Arc<Profiles>>,
+    workspace: State<'_, crate::workspace::Workspace>,
     object: ObjectRef,
     options: data_tools::CsvOptions,
 ) -> Result<Option<ExportReport>, AppError> {
     let profile = profiles.get(&object.connection_id)?;
+    let masking = workspace.masking_lease(&profile.id)?;
     let job = jobs.begin(window.label())?;
     let (send, receive) = tokio::sync::oneshot::channel();
     app.dialog()
@@ -361,13 +409,14 @@ pub(crate) async fn export_table_csv(
     }
     let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
-    data_tools::export_table(
+    data_tools::export_table_masked(
         &profile,
         credentials(&password, &ssh, true),
         &object,
         &path,
         options,
         &job.cancel,
+        Some(masking),
     )
     .await
     .map(Some)

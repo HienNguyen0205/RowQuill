@@ -99,6 +99,8 @@ pub struct TableRow {
     /// Columns whose value is binary and shown as hex.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub binary: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub masked: Vec<u32>,
     pub identity: Option<RowIdentity>,
 }
 
@@ -108,6 +110,10 @@ pub struct TablePage {
     pub table: TableRef,
     pub foreign_keys: Vec<ForeignKeyShape>,
     pub rows: Vec<TableRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub masked_columns: Vec<u32>,
+    #[serde(skip)]
+    pub(crate) source_known: bool,
     pub next_cursor: Option<u32>,
     pub editable: bool,
     pub read_only_reason: Option<&'static str>,
@@ -503,6 +509,7 @@ pub async fn browse(
         rows.push(TableRow {
             cells,
             binary: vec![],
+            masked: vec![],
             identity,
         });
     }
@@ -510,6 +517,8 @@ pub async fn browse(
         foreign_keys: foreign_keys(client, &meta.table.object, meta.table.oid).await?,
         table: meta.table,
         rows,
+        masked_columns: Vec::new(),
+        source_known: matches!(meta.kind.as_str(), "r" | "p"),
         next_cursor,
         editable,
         read_only_reason,

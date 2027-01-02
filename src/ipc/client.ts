@@ -1,7 +1,7 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppInfo, CatalogPage, ConnectionProfile, ConnectionTest, CredentialChange, CsvOptions, ExportReport, ExportSpec, HistoryCursor, HistoryFilter, HistoryPage, ObjectRef, QueryEvent, RunId, SavedSqlFile, SessionId, SqlFile, StatementSpan, TextSelection, WorkspaceSnapshot } from './contracts';
-import type { EditBatch, EditReport, ExplainMode, ExplainPlan, ProductionQueryRisk, QueryMode, QueryParameterValues, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
+import type { EditBatch, EditReport, ExplainMode, ExplainPlan, QueryMode, QueryParameterValues, SessionStatus, TableBrowseRequest, TablePage, TransactionAction, TransactionReport } from './contracts';
 import type { CompletionItem, CompletionRequest, Engine, GitLayer, GitPatch, GitSelection, GitSnapshot, ObjectDetails, ProductivitySettings, ServerActivity, SqlInspection, SqlRename } from './contracts';
 import type { DataDiff, ImportMapping, ImportPreview, ImportReport, SchemaDiff, SchemaSnapshot } from './contracts';
 import type { JoinPreview, JoinRequest, JoinResult } from './contracts';
@@ -10,12 +10,25 @@ import type { DebuggerAction, DebuggerEvent, DebuggerRoutine } from './contracts
 import type { NewPlan, PlanSummary, SavedPlan } from './contracts';
 import type { FavoriteAction, GridPins, GridPreferences, SqlTemplate, TemplateKind } from './contracts';
 import type { HoverInfo } from './contracts';
+import type { WriteReview } from './contracts';
 
 export const desktopAvailable = isTauri();
 export const appInfo = () => invoke<AppInfo>('app_info');
 export const listProfiles = () => invoke<ConnectionProfile[]>('list_profiles');
-export const saveProfile = (profile: ConnectionProfile, credential: CredentialChange, sshCredential?: CredentialChange, entraReceipt?: string) =>
-  invoke<ConnectionProfile>('save_profile', { request: { profile, credential, sshCredential, entraReceipt } });
+export const saveProfile = (profile: ConnectionProfile, credential: CredentialChange, sshCredential?: CredentialChange, entraReceipt?: string, targetConfirmation?: string) =>
+  invoke<ConnectionProfile>('save_profile', { request: { profile, credential, sshCredential, entraReceipt, targetConfirmation } });
+export const saveSafetySettings = (connectionId: string, settings: import('./contracts').SafetySettings) =>
+  invoke<void>('save_safety_settings', { connectionId, settings });
+export const releaseHiddenData = (connectionId: string, keep: boolean) =>
+  invoke<import('./contracts').ReleasedData>('release_hidden_data', { connectionId, keep });
+export const safetyStatus = (connectionId: string) => invoke<import('./contracts').SafetyStatus>('safety_status', { connectionId });
+export const safetyTarget = (connectionId: string, action: import('./contracts').TargetAction) =>
+  invoke<import('./contracts').SafetyStatus>('safety_target', { connectionId, action });
+export const onSafetyEvent = (name: 'safety-data-invalidated' | 'safety-masking-changed' | 'safety-warning', handler: (payload: string) => void) =>
+  getCurrentWindow().listen<string>(name, event => handler(event.payload));
+export const listAudit = (filter: import('./contracts').AuditFilter) => invoke<import('./contracts').AuditPage>('list_audit', { filter });
+export const exportAudit = (filter: import('./contracts').AuditFilter) => invoke<boolean>('export_audit', { filter });
+export const clearAudit = (connectionId?: string) => invoke<void>('clear_audit', { connectionId });
 export const testConnection = (profile: ConnectionProfile, password?: string, sshPassword?: string) =>
   invoke<ConnectionTest>('test_connection', { profile, password, sshPassword });
 export const beginEntraSignIn = (profile: ConnectionProfile, flowId: string, remember: boolean) =>
@@ -88,21 +101,22 @@ export const openSession = (connectionId: string, preview = false, readOnly = fa
 export const closeSession = (sessionId: SessionId) => invoke<void>('close_session', { sessionId });
 export const sessionAlive = (sessionId: SessionId) => invoke<boolean>('session_alive', { sessionId });
 export const transactionStatus = (sessionId: SessionId) => invoke<SessionStatus>('transaction_status', { sessionId });
+export const safetySettings = (connectionId: string) => invoke<import('./contracts').SafetySettings>('safety_settings', { connectionId });
 export const cancelQuery = (runId: RunId) => invoke<void>('cancel_query', { runId });
 export const ackRows = (runId: RunId, batchSeq: number) => invoke<void>('ack_rows', { runId, batchSeq });
-export const productionQueryRisks = (connectionId: string, sql: string, parameters?: QueryParameterValues) =>
-  invoke<ProductionQueryRisk[]>('production_query_risks', { connectionId, sql, parameters });
-export const startQuery = (sessionId: SessionId, runId: RunId, tabId: string, sql: string, onEvent: (event: QueryEvent) => void, mode: QueryMode = 'statement', dangerConfirmed = false, parameters?: QueryParameterValues) =>
-  invoke<void>('start_query', { request: { sessionId, runId, tabId, sql, mode, dangerConfirmed, parameters }, channel: new Channel<QueryEvent>(onEvent) });
+export const prepareWrite = (sessionId: SessionId, tabId: string, sql: string, mode: QueryMode, selection: StatementSpan, parameters?: QueryParameterValues, previewRequested = false) =>
+  invoke<WriteReview | null>('prepare_write', { request: { sessionId, tabId, sql, mode, selection, parameters, previewRequested } });
+export const startQuery = (sessionId: SessionId, runId: RunId, tabId: string, sql: string, onEvent: (event: QueryEvent) => void, mode: QueryMode, selection: StatementSpan, reviewId?: string, parameters?: QueryParameterValues) =>
+  invoke<void>('start_query', { request: { sessionId, runId, tabId, sql, mode, selection, reviewId, parameters }, channel: new Channel<QueryEvent>(onEvent) });
 export const transactionAction = (sessionId: SessionId, action: TransactionAction, confirmUnknown = false) =>
   invoke<TransactionReport>('transaction_action', { sessionId, action, confirmUnknown });
-export const explainQuery = (sessionId: SessionId, sql: string, mode: ExplainMode, analyzeConfirmed = false, dangerConfirmed = false, parameters?: QueryParameterValues) =>
-  invoke<ExplainPlan>('explain_query', { request: { sessionId, sql, mode, analyzeConfirmed, dangerConfirmed, parameters } });
+export const explainQuery = (sessionId: SessionId, sql: string, mode: ExplainMode, analyzeConfirmed = false, parameters?: QueryParameterValues) =>
+  invoke<ExplainPlan>('explain_query', { request: { sessionId, sql, mode, analyzeConfirmed, parameters } });
 export const cancelExplain = (sessionId: SessionId) => invoke<void>('cancel_explain', { sessionId });
 export const releaseResult = (tabId: string) => invoke<void>('release_result', { tabId });
 export const exportResult = (spec: ExportSpec) => invoke<ExportReport | null>('export_result_csv', { spec });
-export const exportResultText = (format: 'insert' | 'json' | 'markdown', text: string) =>
-  invoke<boolean>('export_result_text', { format, text });
+export const exportResultText = (format: 'insert' | 'json' | 'markdown', text: string, runId?: string) =>
+  invoke<boolean>('export_result_text', { format, text, runId });
 export const restoreWorkspace = () => invoke<WorkspaceSnapshot | null>('restore_workspace');
 export const productivitySettings = () => invoke<ProductivitySettings>('productivity_settings');
 export const saveProductivitySettings = (settings: ProductivitySettings) => invoke<void>('save_productivity_settings', { settings });

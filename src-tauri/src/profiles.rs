@@ -634,6 +634,16 @@ impl Profiles {
         }
         crate::favorites::clear(&transaction, id)?;
         transaction
+            .execute("DELETE FROM trusted_targets WHERE profile_id = ?1", [id])
+            .map_err(storage::sqlite_error)?;
+        transaction
+            .execute(
+                "UPDATE safety_policies SET masking_json = 'null', affected_rows_limit = NULL,
+            idle_minutes = 5, audit_enabled = 0 WHERE profile_id = ?1",
+                [id],
+            )
+            .map_err(storage::sqlite_error)?;
+        transaction
             .execute("DELETE FROM parameter_presets WHERE profile_id = ?1", [id])
             .map_err(storage::sqlite_error)?;
         let mut access = self.entra_access.lock().map_err(|_| local_error())?;

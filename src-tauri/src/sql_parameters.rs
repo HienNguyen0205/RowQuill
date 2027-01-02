@@ -9,7 +9,7 @@ use std::{
 
 const MAX_SQL_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum ParameterValue {
     Auto { value: String },

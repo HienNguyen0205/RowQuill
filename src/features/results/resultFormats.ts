@@ -76,11 +76,16 @@ function insertSql(columns: string[], rows: Row[], target: InsertTarget | undefi
   return 'INSERT INTO ' + name + ' (' + fields + ') VALUES\n' + values.join(',\n') + ';\n';
 }
 
-export function formatCells(format: TextResultFormat, columns: string[], rows: Row[], target?: InsertTarget, isBinary?: BinaryTest) {
-  if (format === 'insert') return insertSql(columns, rows, target, isBinary);
+export function formatCells(format: TextResultFormat, columns: string[], rows: Row[], target?: InsertTarget, isBinary?: BinaryTest, isMasked?: BinaryTest) {
+  if (format === 'insert') {
+    if (isMasked && rows.some((row, y) => row.some((_, x) => isMasked(y, x)))) {
+      throw new Error('SQL INSERT cannot include masked values. Hide the masked columns or select other cells.');
+    }
+    return insertSql(columns, rows, target, isBinary);
+  }
   if (format === 'json') {
     const keys = jsonKeys(columns).map(key => JSON.stringify(key));
-    const objects = rows.map(row => '  {' + keys.map((key, index) => key + ': ' + JSON.stringify(row[index] ?? null)).join(', ') + '}');
+    const objects = rows.map((row, y) => '  {' + keys.map((key, x) => key + ': ' + JSON.stringify(isMasked?.(y, x) ? { kind: 'masked', display: row[x] ?? '••••' } : row[x] ?? null)).join(', ') + '}');
     return objects.length ? '[\n' + objects.join(',\n') + '\n]\n' : '[]';
   }
   const line = (cells: string[]) => '| ' + cells.map(markdownCell).join(' | ') + ' |';

@@ -1,19 +1,22 @@
 use crate::{
     console_safety, driver,
     error::AppError,
+    impact::{self, ImpactLimitation, RawImpact, ReadPreview, SchemaRevision},
     postgres::connection::{
         ConnectCredentials, PgConnection, commit_was_rejected, connect_with_credentials,
     },
     postgres::explain::{self, ExplainMode, ExplainPlan},
     profiles::{ConnectionProfile, Engine},
     query::{self, EventSink, QueryEvent, QueryMode, Run, SessionStatus, Stop},
+    review::{IssuedReview, ReviewScope},
     sql_span,
+    transaction_events::{TxEvent, TxKind, TxOutcome, TxTimeline},
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -31,10 +34,13 @@ struct Registry {
 struct Session {
     owner: String,
     profile_id: String,
+    target: crate::targets::TargetIdentity,
     driver: SessionDriver,
     active: Option<String>,
     query_timeout: Duration,
     read_only: bool,
+    timeline: Option<Arc<Mutex<TxTimeline>>>,
+    review: Option<IssuedReview>,
 }
 
 #[derive(Clone)]
@@ -76,6 +82,87 @@ impl SessionDriver {
                 let _ = connection.cancel().await;
             }
             Self::Sqlite(connection) => connection.interrupt(),
+        }
+    }
+
+    async fn impact(
+        &self,
+        preview: Option<ReadPreview>,
+        deadline: Instant,
+    ) -> (Result<(SchemaRevision, RawImpact), AppError>, bool) {
+        use tokio::time::{Instant as AsyncInstant, timeout, timeout_at};
+        match self {
+            Self::Postgres {
+                connection,
+                observer,
+            } => {
+                let deadline = AsyncInstant::from_std(deadline);
+                let client = &connection.client;
+                let status = timeout_at(deadline, observer.status(connection)).await;
+                let (begin, cleanup) = match status {
+                    Ok(SessionStatus::Idle) => ("BEGIN READ ONLY", "ROLLBACK"),
+                    Ok(SessionStatus::InTransaction) => (
+                        "SAVEPOINT rowquill_impact_read",
+                        "ROLLBACK TO SAVEPOINT rowquill_impact_read; RELEASE SAVEPOINT rowquill_impact_read",
+                    ),
+                    Ok(SessionStatus::Disconnected) => return (Err(session_missing()), true),
+                    Ok(_) => return (Err(impact::unavailable()), false),
+                    Err(_) => return (Err(impact::timed_out()), false),
+                };
+                let Ok(Ok(())) = timeout_at(deadline, client.batch_execute(begin)).await else {
+                    return (Err(impact::unavailable()), true);
+                };
+                let (result, timed_out) =
+                    match timeout_at(deadline, impact::postgres_schema_revision(client)).await {
+                        Ok(Ok(revision)) => {
+                            if let Some(preview) = preview {
+                                match timeout_at(
+                                    deadline,
+                                    impact::postgres_preview(client, &preview),
+                                )
+                                .await
+                                {
+                                    Ok(result) => (
+                                        Ok((
+                                            revision,
+                                            result.unwrap_or_else(|_| {
+                                                RawImpact::unknown(ImpactLimitation::CannotRead)
+                                            }),
+                                        )),
+                                        false,
+                                    ),
+                                    Err(_) => (
+                                        Ok((
+                                            revision,
+                                            RawImpact::unknown(ImpactLimitation::Timeout),
+                                        )),
+                                        true,
+                                    ),
+                                }
+                            } else {
+                                (
+                                    Ok((
+                                        revision,
+                                        RawImpact::unknown(ImpactLimitation::UnpredictableSql),
+                                    )),
+                                    false,
+                                )
+                            }
+                        }
+                        Ok(Err(error)) => (Err(error), false),
+                        Err(_) => (Err(impact::timed_out()), true),
+                    };
+                if timed_out {
+                    let _ = timeout(query::CANCEL_TIMEOUT, connection.cancel()).await;
+                }
+                let restored = matches!(
+                    timeout(query::CANCEL_TIMEOUT, client.batch_execute(cleanup)).await,
+                    Ok(Ok(()))
+                );
+                (result, !restored)
+            }
+            Self::Mysql(connection) => connection.impact(preview, deadline).await,
+            Self::Sqlite(connection) => connection.impact(preview, deadline).await,
         }
     }
 
@@ -129,7 +216,7 @@ impl SessionDriver {
     }
 }
 
-struct SessionObserver {
+pub(crate) struct SessionObserver {
     profile: ConnectionProfile,
     password: Option<Zeroizing<String>>,
     ssh_password: Option<Zeroizing<String>>,
@@ -138,7 +225,7 @@ struct SessionObserver {
 }
 
 impl SessionObserver {
-    async fn status(&self, target: &PgConnection) -> SessionStatus {
+    pub(crate) async fn status(&self, target: &PgConnection) -> SessionStatus {
         if target.client.is_closed() {
             return SessionStatus::Disconnected;
         }
@@ -188,6 +275,7 @@ pub struct TransactionReport {
     pub status: SessionStatus,
     pub error: Option<AppError>,
     pub session_closed: bool,
+    pub transaction_events: Vec<TxEvent>,
 }
 
 struct SessionCommand<'a> {
@@ -198,9 +286,53 @@ struct SessionCommand<'a> {
     limit: Duration,
     retire: bool,
     read_only: bool,
+    timeline: Option<Arc<Mutex<TxTimeline>>>,
 }
 
 impl SessionCommand<'_> {
+    fn record_transaction(
+        &self,
+        sql: &str,
+        started: Instant,
+        status: SessionStatus,
+        error: Option<&AppError>,
+    ) {
+        if let Some(timeline) = &self.timeline {
+            let outcome = match error {
+                Some(error)
+                    if error.code == "commit_unknown" || status == SessionStatus::Disconnected =>
+                {
+                    TxOutcome::Unknown
+                }
+                Some(_) => TxOutcome::Failed,
+                None => TxOutcome::Succeeded,
+            };
+            timeline
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .record(
+                    TxKind::from_sql(sql, self.driver.engine()),
+                    outcome,
+                    status,
+                    started.elapsed(),
+                );
+        }
+    }
+
+    fn timeline_events(&self) -> Vec<TxEvent> {
+        self.timeline
+            .as_ref()
+            .and_then(|timeline| {
+                timeline
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .latest()
+                    .cloned()
+            })
+            .into_iter()
+            .collect()
+    }
+
     /// Lets `cancel_explain` and closing the session stop this command.
     fn stoppable(&self, owner: &str) -> Result<Arc<Run>, AppError> {
         let run = Arc::new(Run::new(
@@ -232,6 +364,14 @@ impl Drop for SessionCommand<'_> {
             }
         }
     }
+}
+
+fn production_transaction() -> AppError {
+    AppError::new(
+        "production_transaction",
+        "Unlock production to read inside this transaction, or finish it first. You can also open another console.",
+        false,
+    )
 }
 
 fn session_missing() -> AppError {
@@ -296,6 +436,7 @@ impl Sessions {
             profile,
             credentials,
             preview,
+            None,
         )
         .await
     }
@@ -307,8 +448,11 @@ impl Sessions {
         profile: &ConnectionProfile,
         credentials: ConnectCredentials<'_>,
         preview: bool,
+        safety: Option<&crate::write_policy::Safety>,
     ) -> Result<String, AppError> {
         profile.validate()?;
+        let file_before =
+            (profile.engine == Engine::Sqlite).then(|| crate::targets::sqlite(profile));
         let driver = match profile.engine {
             Engine::Postgres => Self::open_postgres(profile, credentials, preview).await?,
             Engine::Mysql => SessionDriver::Mysql(Arc::new(
@@ -318,6 +462,22 @@ impl Sessions {
                 driver::sqlite::Session::open(profile, preview).await?,
             )),
         };
+        let target = match &driver {
+            SessionDriver::Postgres { connection, .. } => {
+                crate::targets::postgres(&connection.client, profile).await
+            }
+            SessionDriver::Mysql(connection) => connection.target_identity(profile).await,
+            SessionDriver::Sqlite(_) => {
+                let target = crate::targets::sqlite(profile);
+                if file_before.as_ref() != Some(&target) {
+                    return Err(crate::write_policy::target_changed());
+                }
+                target
+            }
+        };
+        if let Some(safety) = safety {
+            safety.observe(profile, &target)?;
+        }
         let id = Uuid::new_v4().to_string();
         let mut registry = self.registry();
         if registry
@@ -334,13 +494,41 @@ impl Sessions {
             Session {
                 owner: owner.into(),
                 profile_id: profile.id.clone(),
+                target,
                 driver,
                 active: None,
                 query_timeout: Duration::from_secs(profile.query_timeout_seconds.into()),
                 read_only: preview,
+                timeline: (!preview).then(|| Arc::new(Mutex::new(TxTimeline::new(id.clone())))),
+                review: None,
             },
         );
         Ok(id)
+    }
+
+    pub(crate) fn verify_target(
+        &self,
+        owner: &str,
+        id: &str,
+        profile: &ConnectionProfile,
+        safety: &crate::write_policy::Safety,
+    ) -> Result<crate::targets::TargetIdentity, AppError> {
+        let identity = self
+            .registry()
+            .sessions
+            .get(id)
+            .filter(|session| session.owner == owner && session.profile_id == profile.id)
+            .map(|session| session.target.clone())
+            .ok_or_else(session_missing)?;
+        if profile.engine == Engine::Sqlite && crate::targets::sqlite(profile) != identity {
+            safety.invalidate(&profile.id);
+            return Err(crate::write_policy::target_changed());
+        }
+        if !identity.describes(profile) {
+            return Err(crate::write_policy::target_changed());
+        }
+        safety.observe(profile, &identity)?;
+        Ok(identity)
     }
 
     async fn open_postgres(
@@ -418,7 +606,25 @@ impl Sessions {
         run_id: String,
         sql: String,
         mode: QueryMode,
+        output: (EventSink, Option<crate::run_history::HistoryStart>),
+    ) -> Result<(), AppError> {
+        self.start_mode_guarded(
+            owner, session_id, run_id, sql, mode, output, None, false, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_mode_guarded(
+        self: &Arc<Self>,
+        owner: &str,
+        session_id: &str,
+        run_id: String,
+        sql: String,
+        mode: QueryMode,
         (send, history): (EventSink, Option<crate::run_history::HistoryStart>),
+        permit: Option<crate::write_policy::WritePermit>,
+        guarded_read_only: bool,
+        review: Option<(&str, &ReviewScope)>,
     ) -> Result<(), AppError> {
         if Uuid::parse_str(&run_id).is_err() || sql.len() > 8 * 1024 * 1024 {
             return Err(AppError::new(
@@ -427,7 +633,7 @@ impl Sessions {
                 false,
             ));
         }
-        let (driver, engine, ranges, by_mode, run, read_only) = {
+        let (driver, engine, ranges, by_mode, run, read_only, permit) = {
             let mut registry = self.registry();
             if registry.runs.contains_key(&run_id) {
                 return Err(AppError::new(
@@ -468,17 +674,43 @@ impl Sessions {
                     std::iter::once(0..sql.len()).collect()
                 }
             };
+            let schema = review
+                .map(|(id, scope)| {
+                    IssuedReview::consume(&mut session.review, id, scope, Instant::now())
+                })
+                .transpose()?;
+            let operation = match mode {
+                QueryMode::Statement => crate::audit::Operation::Sql,
+                QueryMode::Script => crate::audit::Operation::Script,
+            };
+            // A guarded read is not a write, so it leaves no audit entry.
+            let permit = if guarded_read_only {
+                permit
+            } else {
+                permit.map(|permit| permit.begin(operation)).transpose()?
+            };
+            if schema.is_some()
+                && let Some(permit) = &permit
+            {
+                permit.record_review()?;
+            }
+            session.review = None;
             session.active = Some(run_id.clone());
             let driver = session.driver.clone();
             let read_only = session.read_only;
-            let run = Arc::new(Run::new(
-                run_id.clone(),
-                owner.to_owned(),
-                session.query_timeout,
-                send,
-            ));
+            let run = Arc::new(
+                Run::new(
+                    run_id.clone(),
+                    owner.to_owned(),
+                    session.query_timeout,
+                    send,
+                )
+                .with_timeline(session.timeline.clone())
+                .with_write_permit(permit.clone().filter(|_| !guarded_read_only))
+                .with_review_schema(schema),
+            );
             registry.runs.insert(run_id.clone(), run.clone());
-            (driver, engine, ranges, by_mode, run, read_only)
+            (driver, engine, ranges, by_mode, run, read_only, permit)
         };
         let history = history.and_then(|start| match start.workspace.begin_run(&start, &run_id) {
             Ok(()) => Some(start.workspace),
@@ -502,9 +734,26 @@ impl Sessions {
                     );
                     (finished, closed)
                 };
-                if read_only && let Err(error) = console_safety::require_read_only(engine, &sql) {
+                let rollback = console_safety::only_rollback(engine, &sql);
+                if read_only
+                    && !rollback
+                    && let Err(error) = console_safety::require_read_only(engine, &sql)
+                {
                     return refuse(error, false);
                 }
+                // Servers cannot start a read-only transaction inside the one the user holds open.
+                let joins_transaction = guarded_read_only
+                    && !read_only
+                    && engine != Engine::Sqlite
+                    && driver.status().await != SessionStatus::Idle;
+                if joins_transaction && permit.as_ref().is_none_or(|permit| permit.check().is_err())
+                {
+                    return refuse(production_transaction(), false);
+                }
+                if guarded_read_only && !joins_transaction {
+                    run.skip_transaction_events();
+                }
+                let read_only = (read_only || guarded_read_only && !joins_transaction) && !rollback;
                 let ranges = match &driver {
                     SessionDriver::Mysql(connection) if by_mode => {
                         let Some(escapes) = connection.backslash_escapes().await else {
@@ -517,10 +766,12 @@ impl Sessions {
                     }
                     _ => ranges,
                 };
+                run.begin_execution();
                 match &driver {
-                    SessionDriver::Postgres { connection, .. } => {
-                        query::execute(connection, &run, &sql, &ranges, read_only).await
-                    }
+                    SessionDriver::Postgres {
+                        connection,
+                        observer,
+                    } => query::execute(connection, observer, &run, &sql, &ranges, read_only).await,
                     SessionDriver::Mysql(connection) => {
                         connection.execute(&run, &sql, &ranges, read_only).await
                     }
@@ -530,6 +781,16 @@ impl Sessions {
                 }
             })
             .await;
+            if let Some(error) = run.dispatch_error()
+                && let QueryEvent::Finished {
+                    status,
+                    error: problem,
+                    ..
+                } = &mut finished
+            {
+                *status = query::RunStatus::Failed;
+                *problem = Some(error);
+            }
             let state = if matches!(&finished, QueryEvent::Finished { error: Some(error), .. } if error.code == "commit_unknown")
             {
                 SessionStatus::Unknown
@@ -542,11 +803,25 @@ impl Sessions {
             if let QueryEvent::Finished {
                 session_status,
                 session_closed,
+                status,
+                error,
                 ..
             } = &mut finished
             {
                 *session_status = Some(state);
                 *session_closed = close;
+                let outcome = match *status {
+                    query::RunStatus::Succeeded => TxOutcome::Succeeded,
+                    query::RunStatus::Cancelled => TxOutcome::Cancelled,
+                    query::RunStatus::Disconnected => TxOutcome::Unknown,
+                    query::RunStatus::Failed
+                        if error.as_ref().is_some_and(|error| error.code == "internal") =>
+                    {
+                        TxOutcome::Unknown
+                    }
+                    query::RunStatus::Failed => TxOutcome::Failed,
+                };
+                run.finish_pending_transaction(state, outcome);
             }
             if let Some(workspace) = history {
                 let (attempted, succeeded) = run.statement_counts();
@@ -555,6 +830,38 @@ impl Sessions {
                     && workspace.finish_run(&run_id, &summary).is_err()
                 {
                     eprintln!("RowQuill could not finalize query history.");
+                }
+            }
+            if let Some(permit) = &permit
+                && let QueryEvent::Finished {
+                    status,
+                    affected_rows,
+                    error,
+                    ..
+                } = &finished
+            {
+                use crate::audit::Outcome;
+                let outcome = match status {
+                    query::RunStatus::Succeeded => Outcome::Succeeded,
+                    query::RunStatus::Cancelled => Outcome::Cancelled,
+                    query::RunStatus::Disconnected => Outcome::Unknown,
+                    query::RunStatus::Failed
+                        if error
+                            .as_ref()
+                            .is_some_and(|error| error.code == "commit_unknown") =>
+                    {
+                        Outcome::Unknown
+                    }
+                    query::RunStatus::Failed => Outcome::Failed,
+                };
+                if let Err(error) = permit.finish(
+                    outcome,
+                    affected_rows.as_deref().and_then(|rows| rows.parse().ok()),
+                ) {
+                    run.emit(QueryEvent::Message {
+                        run_id: run_id.clone(),
+                        message: error.message,
+                    });
                 }
             }
             {
@@ -570,6 +877,59 @@ impl Sessions {
             run.emit(finished);
         });
         Ok(())
+    }
+
+    pub(crate) async fn prepare_console_review(
+        self: &Arc<Self>,
+        owner: &str,
+        id: &str,
+        scope: ReviewScope,
+        plan: Option<ReadPreview>,
+        permit: &crate::write_policy::WritePermit,
+    ) -> Result<(String, u64, RawImpact), AppError> {
+        let mut command = self.reserve(owner, id)?;
+        self.clear_console_review(id);
+        let now = Instant::now();
+        let deadline = now + command.limit.min(Duration::from_secs(5));
+        let deadline = permit
+            .deadline()
+            .map_or(deadline, |lease| lease.min(deadline));
+        let (result, closed) = command.driver.impact(plan, deadline).await;
+        command.retire = closed;
+        if closed {
+            return Err(session_missing());
+        }
+        let (schema, impact) = result?;
+        permit.check()?;
+        let now = Instant::now();
+        let issued = IssuedReview::new(scope, schema, permit.deadline(), now)?;
+        let (review_id, remaining) = issued.receipt(now);
+        {
+            let mut registry = self.registry();
+            let session = registry.sessions.get_mut(id).ok_or_else(session_missing)?;
+            session.review = Some(issued);
+        }
+        let sessions = Arc::downgrade(self);
+        let id = id.to_owned();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(remaining + 1)).await;
+            if let Some(sessions) = sessions.upgrade()
+                && let Some(session) = sessions.registry().sessions.get_mut(&id)
+                && session
+                    .review
+                    .as_ref()
+                    .is_some_and(|review| review.expired(Instant::now()))
+            {
+                session.review = None;
+            }
+        });
+        Ok((review_id, remaining, impact))
+    }
+
+    fn clear_console_review(&self, id: &str) {
+        if let Some(session) = self.registry().sessions.get_mut(id) {
+            session.review = None;
+        }
     }
 
     fn reserve<'a>(&'a self, owner: &str, id: &'a str) -> Result<SessionCommand<'a>, AppError> {
@@ -596,6 +956,7 @@ impl Sessions {
             limit: session.query_timeout,
             retire: true,
             read_only: session.read_only,
+            timeline: session.timeline.clone(),
         })
     }
 
@@ -625,7 +986,20 @@ impl Sessions {
         action: TransactionAction,
         confirm_unknown: bool,
     ) -> Result<TransactionReport, AppError> {
+        self.transaction_action_guarded(owner, id, action, confirm_unknown, None)
+            .await
+    }
+
+    pub(crate) async fn transaction_action_guarded(
+        &self,
+        owner: &str,
+        id: &str,
+        action: TransactionAction,
+        confirm_unknown: bool,
+        permit: Option<&crate::write_policy::WritePermit>,
+    ) -> Result<TransactionReport, AppError> {
         let mut command = self.reserve(owner, id)?;
+        self.clear_console_review(id);
         let SessionDriver::Postgres {
             connection,
             observer,
@@ -634,7 +1008,7 @@ impl Sessions {
             command.retire = false;
             return Err(driver::unsupported());
         };
-        if command.read_only {
+        if command.read_only && !matches!(action, TransactionAction::Rollback) {
             command.retire = false;
             return Err(console_safety::read_only_error());
         }
@@ -662,6 +1036,13 @@ impl Sessions {
             TransactionAction::Commit => "COMMIT",
             TransactionAction::Rollback => "ROLLBACK",
         };
+        if let Some(permit) = permit
+            && let Err(error) = permit.check()
+        {
+            command.retire = false;
+            return Err(error);
+        }
+        let started = Instant::now();
         let result =
             tokio::time::timeout(Duration::from_secs(15), connection.client.simple_query(sql))
                 .await;
@@ -693,10 +1074,12 @@ impl Sessions {
             .is_some_and(|error| error.code == "commit_unknown")
             || status == SessionStatus::Disconnected;
         command.retire = closed;
+        command.record_transaction(sql, started, status, error.as_ref());
         Ok(TransactionReport {
             status,
             error,
             session_closed: closed,
+            transaction_events: command.timeline_events(),
         })
     }
 
@@ -708,8 +1091,26 @@ impl Sessions {
         mode: ExplainMode,
         confirmed: bool,
     ) -> Result<ExplainPlan, AppError> {
+        self.explain_guarded(owner, id, sql, mode, confirmed, false, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn explain_guarded(
+        &self,
+        owner: &str,
+        id: &str,
+        sql: &str,
+        mode: ExplainMode,
+        confirmed: bool,
+        protected_read: bool,
+        permit: Option<&crate::write_policy::WritePermit>,
+    ) -> Result<ExplainPlan, AppError> {
         explain::validate_request(sql, mode, confirmed)?;
         let mut command = self.reserve(owner, id)?;
+        if mode == ExplainMode::Analyze {
+            self.clear_console_review(id);
+        }
         if command.read_only {
             let allowed = if mode == ExplainMode::Analyze {
                 Err(console_safety::read_only_error())
@@ -722,6 +1123,10 @@ impl Sessions {
             }
         }
         command.retire = false;
+        let idle = !protected_read || command.driver.status().await == SessionStatus::Idle;
+        if !idle && mode == ExplainMode::Analyze {
+            return Err(production_transaction());
+        }
         let driver = command.driver.clone();
         let sql = if driver.engine() == Engine::Postgres {
             explain::explain_sql(sql, mode)?
@@ -729,8 +1134,16 @@ impl Sessions {
             sql.to_owned()
         };
         let run = command.stoppable(owner)?;
+        if let Some(permit) = permit {
+            permit.check()?;
+        }
         command.retire = true;
-        let plan = driver.explain(&run, &sql, mode, command.read_only);
+        let plan = driver.explain(
+            &run,
+            &sql,
+            mode,
+            command.read_only || protected_read && idle,
+        );
         tokio::pin!(plan);
         let stopped = tokio::select! {
             biased;
@@ -774,7 +1187,7 @@ impl Sessions {
             .ok_or_else(session_missing)
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn read_only(&self, owner: &str, session_id: &str) -> Result<bool, AppError> {
         self.registry()
             .sessions
@@ -800,6 +1213,40 @@ impl Sessions {
             return false;
         }
         true
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn probe_alive(&self, owner: &str, id: &str) -> bool {
+        if !self.alive(owner, id) {
+            return false;
+        }
+        let mysql = {
+            let registry = self.registry();
+            registry.sessions.get(id).and_then(|session| {
+                let SessionDriver::Mysql(connection) = &session.driver else {
+                    return None;
+                };
+                let status = session.timeline.as_ref()?.lock().ok()?.latest()?.status;
+                (session.active.is_none() && status == SessionStatus::InTransaction)
+                    .then(|| connection.clone())
+            })
+        };
+        let Some(mysql) = mysql else {
+            return self.alive(owner, id);
+        };
+        if mysql.ping().await {
+            return self.alive(owner, id);
+        }
+        let mut registry = self.registry();
+        if registry
+            .sessions
+            .get(id)
+            .is_some_and(|session| session.active.is_some())
+        {
+            return true;
+        }
+        registry.sessions.remove(id);
+        false
     }
 
     pub async fn transaction_status(&self, owner: &str, id: &str) -> SessionStatus {
@@ -902,7 +1349,14 @@ mod tests {
         let generation = sessions.owner_generation("window");
         sessions.close_owner("window");
         let stale = sessions
-            .open_for_generation("window", generation, &profile, Default::default(), false)
+            .open_for_generation(
+                "window",
+                generation,
+                &profile,
+                Default::default(),
+                false,
+                None,
+            )
             .await;
         assert_eq!(stale.unwrap_err().code, "session_closed");
         let fresh = sessions.open("window", &profile, None).await.unwrap();

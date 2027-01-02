@@ -5,6 +5,7 @@ export interface ResultState {
   columns: string[];
   rows: Row[];
   binary?: BinaryCell[];
+  masked?: BinaryCell[];
   messages: string[];
   error?: AppError;
   elapsedMs?: number;
@@ -17,12 +18,13 @@ export interface ResultState {
   sets?: Record<number, ResultSet>;
 }
 
-interface ResultSet { columns: string[]; rows: Row[]; binary?: BinaryCell[]; affectedRows?: string; firstBatchSentAt?: number }
+interface ResultSet { columns: string[]; rows: Row[]; binary?: BinaryCell[]; masked?: BinaryCell[]; affectedRows?: string; firstBatchSentAt?: number }
 
 export const emptyResult: ResultState = { status: 'idle', columns: [], rows: [], messages: [] };
 
 export function updateResult(result: ResultState, event: QueryEvent): ResultState {
   switch (event.type) {
+    case 'started': case 'transaction': return result;
     case 'resultStarted':
     case 'rows':
     case 'resultCompleted': {
@@ -30,6 +32,7 @@ export function updateResult(result: ResultState, event: QueryEvent): ResultStat
       const next = event.type === 'resultStarted' ? { ...current, columns: event.columns }
         : event.type === 'rows' ? { ...current, rows: [...current.rows, ...event.rows],
           ...(event.binary && { binary: [...current.binary ?? [], ...event.binary.map(([row, column]): BinaryCell => [current.rows.length + row, column])] }),
+          ...(event.masked && { masked: [...current.masked ?? [], ...event.masked.map(([row, column]): BinaryCell => [current.rows.length + row, column])] }),
           firstBatchSentAt: current.firstBatchSentAt ?? event.emittedAtMs }
           : { ...current, affectedRows: event.affectedRows };
       return { ...result, ...(event.resultIndex === 0 ? next : {}), sets: { ...result.sets, [event.resultIndex]: next },

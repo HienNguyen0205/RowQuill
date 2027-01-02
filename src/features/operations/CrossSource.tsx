@@ -210,7 +210,7 @@ export function CrossSource({ profiles, activeId, density, onDensity, onClose }:
           })}
           {result.joined.outputLimited && <span className="notice-warning">{t('Output limit reached')}</span>}
         </div>
-        <ResultGrid key={result.id} rows={result.joined.data.rows} columns={result.joined.data.columns} runId={result.id} density={density} onDensity={onDensity} truncated={!!limited} running={false} />
+        <ResultGrid key={result.id} rows={result.joined.data.rows} columns={result.joined.data.columns} masked={result.joined.masked} runId={result.id} density={density} onDensity={onDensity} truncated={!!limited} running={false} />
       </section>}
     </div>
   </TableDialog>;

@@ -5,6 +5,8 @@ export const strings = {
   templates: 'Query templates',
   findObject: 'Find database object',
   history: 'Open query history',
+  connectionSafety: 'Connection safety',
+  auditLog: 'Local audit log',
   brand: 'RowQuill', connections: 'Connections', editor: 'SQL editor',
   results: 'Query results', palette: 'Command palette', search: 'Search commands',
   noCommands: 'No matching commands', run: 'Run statement', stop: 'Cancel query',

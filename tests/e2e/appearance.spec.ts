@@ -56,7 +56,7 @@ test('updates the environment when switching consoles and removing a selection',
   const shell = page.locator('.workspace-shell');
   const ink = page.locator('.ink-line path');
   for (const [number, env, text, color] of [
-    [1, 'production', 'Production', 'rgb(248, 162, 165)'],
+    [1, 'production', 'ProductionLocked', 'rgb(248, 162, 165)'],
     [2, 'local', 'Local', 'rgb(94, 224, 202)'],
   ] as const) {
     await page.getByRole('tab', { name: new RegExp(`Console ${number}`) }).click();

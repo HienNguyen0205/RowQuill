@@ -45,3 +45,13 @@ it('refuses an INSERT when a binary cell was shortened for display', () => {
   const target = { engine: 'mysql' as const, schema: '', table: 't' };
   expect(() => formatCells('insert', ['body'], [['0x4142… (70000 bytes)']], target, () => true)).toThrow(/64 KiB/);
 });
+
+it('preserves a mask marker as a different value from NULL or marker-shaped text', () => {
+  const rows = [['••••', null, '••••']];
+  const masked = (_: number, column: number) => column === 0;
+  const columns = ['masked', 'null', 'text'];
+  expect(JSON.parse(formatCells('json', columns, rows, undefined, undefined, masked))).toEqual([
+    { masked: { kind: 'masked', display: '••••' }, null: null, text: '••••' },
+  ]);
+  expect(() => formatCells('insert', columns, rows, { engine: 'postgres', schema: '', table: 'items' }, undefined, masked)).toThrow(/masked values/);
+});

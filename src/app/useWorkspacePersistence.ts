@@ -70,9 +70,12 @@ export function useWorkspacePersistence({ activeId, tabs, layout, restore, notif
     if (!ipc.desktopAvailable) return;
     let active = true;
     void ipc.restoreWorkspace().then(snapshot => {
-      if (!active || !snapshot?.tabs.length) return;
+      if (!active || !snapshot) return;
       workspace.current = snapshot;
       callbacks.current.restore(snapshot);
+      if (snapshot.hiddenDrafts) {
+        callbacks.current.notify(localizeMessage('A data masking change hid some drafts. Review them in Connection safety.', locale()));
+      }
     }).catch(error => {
       if (active) {
         canPersist.current = false;

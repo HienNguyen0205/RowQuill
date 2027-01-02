@@ -4,6 +4,7 @@ export interface ResultSnapshot {
   columns: string[];
   rows: Row[];
   binary?: BinaryCell[];
+  masked?: BinaryCell[];
   truncated: boolean;
   shortenedBinary?: boolean;
   source?: string;
@@ -25,6 +26,12 @@ export function sharedColumns(before: string[], after: string[]) {
   });
 }
 
+export function comparableColumns(before: ResultSnapshot, after: ResultSnapshot) {
+  const left = new Set(before.masked?.map(([, column]) => column));
+  const right = new Set(after.masked?.map(([, column]) => column));
+  return sharedColumns(before.columns, after.columns).filter(column => !left.has(column.before) && !right.has(column.after));
+}
+
 function unique(rows: Row[], column: number) {
   const seen = new Set<string>();
   for (const row of rows) {
@@ -37,7 +44,7 @@ function unique(rows: Row[], column: number) {
 
 /** Keys are indices in the shared column list. */
 export function suggestedKey(before: ResultSnapshot, after: ResultSnapshot): number[] {
-  const index = sharedColumns(before.columns, after.columns)
+  const index = comparableColumns(before, after)
     .findIndex(column => unique(before.rows, column.before) && unique(after.rows, column.after));
   return index === -1 ? [] : [index];
 }
@@ -56,16 +63,18 @@ function indexRows(rows: Row[], columns: number[], key: number[]) {
 }
 
 export function compareResults(before: ResultSnapshot, after: ResultSnapshot, key: number[]): ResultComparison | 'duplicateKey' | 'noSharedColumns' {
-  const shared = sharedColumns(before.columns, after.columns);
+  const allShared = sharedColumns(before.columns, after.columns);
+  const shared = comparableColumns(before, after);
   if (!shared.length) return 'noSharedColumns';
   const left = shared.map(column => column.before);
   const right = shared.map(column => column.after);
-  const previous = indexRows(before.rows, left, key);
-  const current = indexRows(after.rows, right, key);
+  const selectedKey = key.every(index => index >= 0 && index < shared.length) ? key : [];
+  const previous = indexRows(before.rows, left, selectedKey);
+  const current = indexRows(after.rows, right, selectedKey);
   if (!previous || !current) return 'duplicateKey';
 
   const columns = shared.map(column => column.name);
-  const heading = key.length ? key : [0];
+  const heading = selectedKey.length ? selectedKey : [0];
   const diff: DataDiff = { columns, primaryKey: heading.map(i => columns[i]), added: 0, removed: 0, changed: 0, equal: 0, changes: [] };
   function record(kind: DataChange['kind'], count: number, from: Row | null, to: Row | null) {
     diff[kind] += count;
@@ -82,15 +91,15 @@ export function compareResults(before: ResultSnapshot, after: ResultSnapshot, ke
       continue;
     }
     current.delete(id);
-    if (key.length && row.some((value, i) => value !== match.row[i])) record('changed', 1, row, match.row);
+    if (selectedKey.length && row.some((value, i) => value !== match.row[i])) record('changed', 1, row, match.row);
     else diff.equal += Math.min(count, match.count);
     if (count > match.count) record('removed', count - match.count, row, null);
     if (count < match.count) record('added', match.count - count, null, match.row);
   }
   for (const { row, count } of current.values()) record('added', count, null, row);
 
-  const leftSet = new Set(left);
-  const rightSet = new Set(right);
+  const leftSet = new Set(allShared.map(column => column.before));
+  const rightSet = new Set(allShared.map(column => column.after));
   return {
     diff,
     onlyBefore: before.columns.filter((_, i) => !leftSet.has(i)),

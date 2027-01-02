@@ -11,9 +11,10 @@ use crate::{
         details::{ForeignKey, ObjectDetails},
         table::{Column, RowIdentity, TableBrowseRequest, TablePage, TableRow},
     },
-    profiles::ConnectionProfile,
+    profiles::{ConnectionProfile, Engine},
     query::{self, Cells, Progress, ResultBatch, Run, RunStatus, SessionStatus, Stop},
     sql_span::{sqlite_query_span, starts_commit, utf16_offset},
+    transaction_events::TxOutcome,
 };
 use rusqlite::{
     Batch, Connection, Error, ErrorCode, InterruptHandle, OpenFlags, OptionalExtension, Row,
@@ -28,11 +29,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{
-    runtime::Handle,
-    task::spawn_blocking,
-    time::{sleep, timeout},
-};
+use tokio::{runtime::Handle, task::spawn_blocking, time::timeout};
 
 pub(super) fn worker_error() -> AppError {
     AppError::new(
@@ -171,6 +168,58 @@ impl Session {
         self.interrupt.interrupt();
     }
 
+    pub(crate) async fn impact(
+        self: &Arc<Self>,
+        plan: Option<crate::impact::ReadPreview>,
+        deadline: Instant,
+    ) -> (
+        Result<(crate::impact::SchemaRevision, crate::impact::RawImpact), AppError>,
+        bool,
+    ) {
+        use crate::impact::{self, ImpactLimitation, RawImpact};
+        let worker = self.clone();
+        let task = spawn_blocking(move || {
+            let mut conn = worker.conn.lock().map_err(|_| worker_error())?;
+            conn.execute_batch("SAVEPOINT rowquill_impact_read")
+                .map_err(query_error)?;
+            if let Err(error) =
+                conn.progress_handler(1000, Some(move || Instant::now() >= deadline))
+            {
+                let _ = conn.execute_batch(
+                    "ROLLBACK TO rowquill_impact_read; RELEASE rowquill_impact_read",
+                );
+                return Err(query_error(error));
+            }
+            let result = (|| {
+                let snapshot = impact::sqlite_schema_revision(&conn)?;
+                let result = plan.as_ref().map_or_else(
+                    || RawImpact::unknown(ImpactLimitation::UnpredictableSql),
+                    |plan| {
+                        impact::sqlite_preview(&conn, plan).unwrap_or_else(|_| {
+                            let reason = if Instant::now() >= deadline {
+                                ImpactLimitation::Timeout
+                            } else {
+                                ImpactLimitation::CannotRead
+                            };
+                            RawImpact::unknown(reason)
+                        })
+                    },
+                );
+                Ok((snapshot, result))
+            })();
+            let reset = conn.progress_handler(0, None::<fn() -> bool>);
+            let restored = conn
+                .execute_batch("ROLLBACK TO rowquill_impact_read; RELEASE rowquill_impact_read");
+            reset.and(restored).map_err(query_error)?;
+            Ok(result)
+        });
+        match task.await {
+            Ok(Ok(result)) => (result, false),
+            Ok(Err(error)) => (Err(error), true),
+            Err(_) => (Err(worker_error()), true),
+        }
+    }
+
     pub(crate) async fn explain(
         self: &Arc<Self>,
         sql: &str,
@@ -235,7 +284,7 @@ impl Session {
         let mut task = spawn_blocking(move || {
             let mut conn = worker.conn.lock().map_err(|_| worker_error())?;
             let stop = worker_run.clone();
-            conn.progress_handler(1_000, Some(move || stop.stop_reason() != Stop::None))
+            conn.progress_handler(1_000, Some(move || !stop.ready_to_dispatch()))
                 .map_err(|_| worker_error())?;
             let mut progress = Progress::default();
             let result = receive_script(&conn, &worker_run, &sql, &ranges, &mut progress, &runtime);
@@ -250,7 +299,7 @@ impl Session {
             biased;
             reason = run.stopped() => Err(reason),
             result = &mut task => Ok(result),
-            _ = sleep(run.timeout) => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
+            _ = run.wait_deadline() => { run.stop(Stop::Timeout); Err(Stop::Timeout) },
         };
         let (result, stop) = match first {
             Ok(result) => (Some(result), Stop::None),
@@ -306,7 +355,7 @@ fn sqlite_outcome(
         }
         _ => (),
     }
-    if stop == Stop::Timeout {
+    if current == Stop::Timeout || stop == Stop::Timeout {
         (
             RunStatus::Failed,
             Some(AppError::new(
@@ -331,19 +380,15 @@ fn receive_script(
 ) -> Result<Completion, AppError> {
     let mut completion = Completion::Skipped;
     for (index, range) in ranges.iter().enumerate() {
-        if run.stop_reason() != Stop::None {
+        if !run.ready_to_dispatch() {
             return Ok(Completion::Skipped);
         }
+        let statement = &sql[range.clone()];
+        run.track_statement(statement, Engine::Sqlite);
         run.statement_started(index);
-        completion = receive(
-            conn,
-            run,
-            &sql[range.clone()],
-            index as u32,
-            progress,
-            runtime,
-        )
-        .map_err(|mut error| {
+        let result = receive(conn, run, statement, index as u32, progress, runtime);
+        run.measure_statement();
+        completion = result.map_err(|mut error| {
             if ranges.len() > 1 {
                 error.sql_position = Some(utf16_offset(&sql[..range.start]));
             }
@@ -354,6 +399,12 @@ fn receive_script(
             Completion::Read if run.stop_reason() == Stop::None => run.statement_succeeded(index),
             _ => return Ok(completion),
         }
+        let status = if conn.is_autocommit() {
+            SessionStatus::Idle
+        } else {
+            SessionStatus::InTransaction
+        };
+        run.finish_statement(status, TxOutcome::Succeeded);
     }
     Ok(completion)
 }
@@ -367,6 +418,10 @@ fn receive(
     runtime: &Handle,
 ) -> Result<Completion, AppError> {
     let sql = &sql[sqlite_query_span(sql)?];
+    if let Some(schema) = run.review_schema(sql) {
+        schema.check(crate::impact::sqlite_schema_revision(conn))?;
+    }
+    run.before_statement(sql)?;
     let mut statements = Batch::new(conn, sql);
     let Some(mut statement) = statements.next().map_err(query_error)? else {
         return Err(query_error(Error::InvalidQuery));
@@ -380,6 +435,10 @@ fn receive(
     let count = columns.len();
     batch.start(columns);
     if run.stop_reason() != Stop::None {
+        return Ok(Completion::Skipped);
+    }
+    run.before_statement(sql)?;
+    if !run.ready_to_dispatch() {
         return Ok(Completion::Skipped);
     }
     let before = conn.total_changes();
@@ -561,6 +620,11 @@ pub(super) async fn browse(
     let request = request.clone();
     read(profile, move |conn| {
         let (columns, keys) = columns(conn, &request.object)?;
+        let source_known: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND name = ? COLLATE NOCASE AND type = 'table')",
+            [&request.object.name],
+            |row| row.get(0),
+        ).map_err(query_error)?;
         let row_id = row_id(conn, &request.object.name, &columns)?;
         let reason = if profile_copy.sqlite_read_only {
             Some("The SQLite file is open read-only.")
@@ -626,6 +690,7 @@ pub(super) async fn browse(
             let row = TableRow {
                 cells: values,
                 binary,
+                masked: Vec::new(),
                 identity,
             };
             charge_page(&mut bytes, &row)?;
@@ -639,6 +704,7 @@ pub(super) async fn browse(
             foreign_keys,
             rows,
             Access {
+                source_known,
                 reason,
                 insert: true,
                 update: true,

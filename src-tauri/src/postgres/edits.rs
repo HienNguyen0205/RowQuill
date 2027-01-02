@@ -110,6 +110,15 @@ pub async fn apply(
     profile: &ConnectionProfile,
     batch: &EditBatch,
 ) -> EditReport {
+    apply_guarded(client, profile, batch, None).await
+}
+
+pub(crate) async fn apply_guarded(
+    client: &mut Client,
+    profile: &ConnectionProfile,
+    batch: &EditBatch,
+    permit: Option<&crate::write_policy::WritePermit>,
+) -> EditReport {
     if let Some(report) = check_batch(profile, batch) {
         return report;
     }
@@ -126,10 +135,22 @@ pub async fn apply(
         }
     };
     for (index, operation) in batch.operations.iter().enumerate() {
+        if let Some(permit) = permit
+            && let Err(error) = permit.check()
+        {
+            let _ = transaction.rollback().await;
+            return EditReport::failed(Some(index), error);
+        }
         if let Err(error) = execute(&transaction, &meta, operation).await {
             let _ = transaction.rollback().await;
             return EditReport::failed(Some(index), error);
         }
+    }
+    if let Some(permit) = permit
+        && let Err(error) = permit.check()
+    {
+        let _ = transaction.rollback().await;
+        return EditReport::failed(None, error);
     }
     match tokio::time::timeout(Duration::from_secs(20), transaction.commit()).await {
         Ok(Ok(())) => EditReport {

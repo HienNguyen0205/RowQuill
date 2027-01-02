@@ -61,7 +61,7 @@ fn upgrades_an_mvp_workspace_with_profiles_history_and_unsaved_sql() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn upgrades_v3_without_losing_snippets_and_refuses_a_future_version() {
         "SELECT 1"
     );
     assert!(workspace.plans("local", Engine::Sqlite).unwrap().is_empty());
-    old.execute_batch("PRAGMA user_version = 7").unwrap();
+    old.execute_batch("PRAGMA user_version = 8").unwrap();
     assert_eq!(
         Workspace::open(&path).err().unwrap().code,
         "storage_version"
@@ -148,7 +148,7 @@ fn upgrades_v4_preserving_saved_plan_and_unsaved_draft() {
         database
             .query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
             .unwrap(),
-        6
+        7
     );
 }
 
@@ -189,7 +189,7 @@ fn upgrades_v5_keeping_history_or_leaves_it_untouched() {
         .execute_batch("DROP TABLE query_templates")
         .unwrap();
     let workspace = Workspace::open(&path).unwrap();
-    assert_eq!(count("PRAGMA user_version"), 6);
+    assert_eq!(count("PRAGMA user_version"), 7);
     let page = workspace.history(None, None, "").unwrap();
     assert_eq!(page.items[0].sql, "SELECT 17");
     assert!(page.items[0].status.is_none() && page.items[0].duration_ms.is_none());
@@ -299,6 +299,7 @@ fn restores_unsaved_tabs_and_layout_without_restoring_session() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workspace.sqlite");
     let snapshot = WorkspaceSnapshot {
+        hidden_drafts: false,
         active_id: "draft".into(),
         tabs: vec![Draft {
             id: "draft".into(),

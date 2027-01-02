@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
 import { useMessage } from '../../app/strings';
 import { DataDifferences } from '../schema/DataDifferences';
-import { compareResults, sharedColumns, suggestedKey, type ResultSnapshot } from './compareResults';
+import { comparableColumns, compareResults, suggestedKey, type ResultSnapshot } from './compareResults';
 
 export function ResultComparisonView({ before, after }: { before: ResultSnapshot; after: ResultSnapshot }) {
   const t = useMessage();
   const [key, setKey] = useState(() => suggestedKey(before, after));
-  const columns = sharedColumns(before.columns, after.columns);
+  const columns = comparableColumns(before, after);
   const comparison = useMemo(() => compareResults(before, after, key), [before, after, key]);
   return <section className="result-comparison" aria-label={t('Compare results')}>
     <div className="comparison-options">
@@ -15,6 +15,7 @@ export function ResultComparisonView({ before, after }: { before: ResultSnapshot
         {columns.map(({ name, before }, index) => <option key={index} value={index}>{before + 1} · {name}</option>)}
       </select></label>
       <span>{t('Row order is not compared.')}</span>
+      {!!(before.masked?.length || after.masked?.length) && <strong className="notice-warning">{t('Masked columns are excluded from comparison.')}</strong>}
       {(before.truncated || after.truncated) && <strong className="notice-warning">{t('Only the loaded rows are compared.')}</strong>}
       {(before.shortenedBinary || after.shortenedBinary) && <strong className="notice-warning">{t('Some binary values are shortened. Only their previews are compared.')}</strong>}
     </div>

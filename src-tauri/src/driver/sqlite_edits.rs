@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 pub(super) async fn apply(
     profile: &ConnectionProfile,
     batch: &EditBatch,
+    permit: Option<crate::write_policy::WritePermit>,
 ) -> Result<EditReport, AppError> {
     if profile.sqlite_read_only {
         return Ok(EditReport::failed(None, read_only()));
@@ -25,7 +26,8 @@ pub(super) async fn apply(
     let batch = batch.clone();
     tokio::task::spawn_blocking(move || {
         let mut index = None;
-        run(&profile, &batch, &mut index).unwrap_or_else(|error| EditReport::failed(index, error))
+        run(&profile, &batch, &mut index, permit.as_ref())
+            .unwrap_or_else(|error| EditReport::failed(index, error))
     })
     .await
     .map_err(|_| sqlite::worker_error())
@@ -35,10 +37,14 @@ fn run(
     profile: &ConnectionProfile,
     batch: &EditBatch,
     index: &mut Option<usize>,
+    permit: Option<&crate::write_policy::WritePermit>,
 ) -> Result<EditReport, AppError> {
     let target = &batch.table;
     let table = qualified(profile, &target.object, "main")?;
     let mut conn = sqlite::open_file(profile, false)?;
+    if let Some(permit) = permit {
+        permit.verify_target(&crate::targets::sqlite(profile))?;
+    }
     let start = Instant::now();
     conn.progress_handler(
         1000,
@@ -72,6 +78,9 @@ fn run(
             .iter()
             .map(|v| v as &dyn ToSql)
             .chain(id.iter().map(|v| v as &dyn ToSql));
+        if let Some(permit) = permit {
+            permit.check()?;
+        }
         if tx
             .execute(&sql, params_from_iter(params))
             .map_err(query_error)?
@@ -81,6 +90,9 @@ fn run(
         }
     }
     *index = None;
+    if let Some(permit) = permit {
+        permit.check()?;
+    }
     // Keep the transaction guard alive to roll back a rejected commit.
     match tx.execute_batch("COMMIT") {
         Ok(()) => Ok(commit_report(true)),

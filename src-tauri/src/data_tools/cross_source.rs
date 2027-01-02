@@ -4,6 +4,7 @@ use crate::{
     driver::identifier,
     error::AppError,
     export::ResultData,
+    masking::{ColumnOrigin, MaskLease},
     postgres::connection::ConnectCredentials,
     profiles::{ConnectionProfile, Engine},
 };
@@ -99,6 +100,8 @@ pub struct SourceRead {
 #[serde(rename_all = "camelCase")]
 pub struct Joined {
     pub data: ResultData,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub masked: Vec<(u32, u32)>,
     pub left: SourceRead,
     pub right: SourceRead,
     pub output_limited: bool,
@@ -121,6 +124,7 @@ struct InputPlan<'a> {
     name: String,
     side: &'static str,
     columns: Vec<String>,
+    origins: Vec<ColumnOrigin>,
     key_index: usize,
     domain: Domain,
 }
@@ -220,6 +224,14 @@ async fn inspect<'a>(source: Source<'a>, side: &'static str) -> Result<InputPlan
             source,
             side,
             name: qualified(source.profile.engine, &relation.object),
+            origins: relation
+                .columns
+                .iter()
+                .map(|column| {
+                    ColumnOrigin::object(&relation.object, &column.name, relation.plain_table)
+                        .with_label(format!("{side} · {}", column.name))
+                })
+                .collect(),
             columns: relation
                 .columns
                 .into_iter()
@@ -261,6 +273,19 @@ async fn plans<'a>(
 }
 
 impl InputPlan<'_> {
+    fn check_key(&self, masking: Option<&MaskLease>) -> Result<(), AppError> {
+        if let Some(masking) = masking {
+            masking.check()?;
+            if masking.masks(&self.origins[self.key_index]) {
+                return Err(issue(
+                    "mask_operation",
+                    "Choose an unmasked join key on each connection.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     async fn scan<S: Sink>(
         &self,
         sql: String,
@@ -366,9 +391,20 @@ pub async fn preview(
     right: Source<'_>,
     cancel: &JoinCancellation,
 ) -> Result<Preview, AppError> {
+    preview_masked(left, right, cancel, None).await
+}
+
+pub(crate) async fn preview_masked(
+    left: Source<'_>,
+    right: Source<'_>,
+    cancel: &JoinCancellation,
+    masking: Option<&[MaskLease; 2]>,
+) -> Result<Preview, AppError> {
     let stop = StopReads(Arc::new(AtomicBool::new(false)));
     bounded(cancel, async {
         let (left, right) = plans(left, right).await?;
+        left.check_key(masking.map(|mask| &mask[0]))?;
+        right.check_key(masking.map(|mask| &mask[1]))?;
         let (left, right) =
             tokio::try_join!(left.count(stop.0.clone()), right.count(stop.0.clone()))?;
         Ok(Preview {
@@ -446,6 +482,7 @@ fn key(cell: &Cell, domain: Domain) -> Result<Option<Key<'_>>, AppError> {
 
 struct JoinFields {
     columns: Vec<String>,
+    origins: Vec<ColumnOrigin>,
     index: usize,
     label: String,
     side: &'static str,
@@ -455,6 +492,7 @@ impl From<InputPlan<'_>> for JoinFields {
     fn from(plan: InputPlan<'_>) -> Self {
         Self {
             columns: plan.columns,
+            origins: plan.origins,
             index: plan.key_index,
             label: plan.source.profile.label.clone(),
             side: plan.side,
@@ -468,9 +506,21 @@ pub async fn execute(
     cancel: &JoinCancellation,
     confirmed: Option<ConfirmedColumns>,
 ) -> Result<Joined, AppError> {
+    execute_masked(left, right, cancel, confirmed, None).await
+}
+
+pub(crate) async fn execute_masked(
+    left: Source<'_>,
+    right: Source<'_>,
+    cancel: &JoinCancellation,
+    confirmed: Option<ConfirmedColumns>,
+    masking: Option<[MaskLease; 2]>,
+) -> Result<Joined, AppError> {
     let stop = StopReads(Arc::new(AtomicBool::new(false)));
     bounded(cancel, async {
         let (left, right) = plans(left, right).await?;
+        left.check_key(masking.as_ref().map(|mask| &mask[0]))?;
+        right.check_key(masking.as_ref().map(|mask| &mask[1]))?;
         if let Some(confirmed) = confirmed {
             for (plan, expected) in [(&left, confirmed.left), (&right, confirmed.right)] {
                 if plan.columns != expected {
@@ -493,7 +543,13 @@ pub async fn execute(
         let (left, right) = (JoinFields::from(left), JoinFields::from(right));
         let stop = stop.0.clone();
         tokio::task::spawn_blocking(move || {
-            combine((left, left_rows), (right, right_rows), domain, &stop)
+            combine(
+                (left, left_rows),
+                (right, right_rows),
+                domain,
+                &stop,
+                masking.as_ref(),
+            )
         })
         .await
         .map_err(|_| issue("join_worker", "The cross-source query worker stopped."))?
@@ -506,6 +562,7 @@ fn combine(
     (right, right_rows): (JoinFields, InputRows),
     domain: Domain,
     stop: &AtomicBool,
+    masking: Option<&[MaskLease; 2]>,
 ) -> Result<Joined, AppError> {
     let keys = |fields: &JoinFields, rows: &InputRows| -> Result<(), AppError> {
         for row in &rows.rows {
@@ -527,6 +584,7 @@ fn combine(
         left: left_rows.read,
         right: right_rows.read,
         output_limited: false,
+        masked: Vec::new(),
         data: ResultData {
             columns: [&left, &right]
                 .into_iter()
@@ -545,6 +603,10 @@ fn combine(
         if stop.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
+        if let Some(masking) = masking {
+            masking[0].check()?;
+            masking[1].check()?;
+        }
         let Some(matches) = key(&row[left.index], domain)?.and_then(|key| lookup.get(&key)) else {
             continue;
         };
@@ -554,12 +616,31 @@ fn combine(
                 result.output_limited = true;
                 return Ok(result);
             }
-            result.data.rows.push(
-                row.iter()
-                    .chain(target.iter())
-                    .map(|cell| cell.value.clone())
-                    .collect(),
-            );
+            let row_index = result.data.rows.len() as u32;
+            let safe_row = [(&left, row.as_slice()), (&right, *target)]
+                .into_iter()
+                .enumerate()
+                .flat_map(|(side, (fields, cells))| {
+                    cells
+                        .iter()
+                        .zip(&fields.origins)
+                        .map(move |(cell, origin)| (side, cell, origin))
+                })
+                .enumerate()
+                .map(|(ordinal, (side, cell, origin))| {
+                    let mut value = cell.value.clone();
+                    let binary = cell
+                        .storage
+                        .is_some_and(|kind| matches!(kind, "blob" | "invalid UTF-8"));
+                    if masking
+                        .is_some_and(|mask| mask[side].project_in_place(origin, &mut value, binary))
+                    {
+                        result.masked.push((row_index, ordinal as u32));
+                    }
+                    value
+                })
+                .collect();
+            result.data.rows.push(safe_row);
         }
     }
     Ok(result)

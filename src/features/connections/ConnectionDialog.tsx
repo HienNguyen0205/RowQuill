@@ -11,7 +11,8 @@ interface Props {
   initialEngine?: Engine;
   credentialStorage?: CredentialStorage;
   onClose: () => void;
-  onSave: (profile: ConnectionProfile, credential: CredentialChange, sshCredential?: CredentialChange, entraReceipt?: string) => Promise<unknown>;
+  onSave: (profile: ConnectionProfile, credential: CredentialChange, sshCredential?: CredentialChange, entraReceipt?: string, targetConfirmation?: string) => Promise<unknown>;
+  onSafety?: (connectionId: string) => void;
   onTest: (profile: ConnectionProfile, password?: string, sshPassword?: string) => Promise<ConnectionTest>;
   onOpenCa: () => Promise<string | null>;
   onChooseSsh?: (privateKey: boolean) => Promise<string | null>;
@@ -22,9 +23,9 @@ interface Props {
 
 const guid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-export const removeConfirmation = 'Remove this connection and its saved credentials? Query history is kept.';
+export const removeConfirmation = 'Remove this connection and its saved credentials? Query history and audit events are kept.';
 
-export function ConnectionDialog({ profile, initialEngine, credentialStorage = 'windows', onClose, onSave, onTest, onOpenCa, onChooseSsh, onChooseSqlite, onForgetEntra, onRemove }: Props) {
+export function ConnectionDialog({ profile, initialEngine, credentialStorage = 'windows', onClose, onSave, onSafety, onTest, onOpenCa, onChooseSsh, onChooseSqlite, onForgetEntra, onRemove }: Props) {
   const t = useMessage();
   const copy = Object.fromEntries(Object.entries(connectionCopy).map(([key, text]) => [key, t(text)])) as Record<keyof typeof connectionCopy, string>;
   const [draft, setDraft] = useState(() => profile ? { ...profile } : newConnection(initialEngine));
@@ -44,6 +45,10 @@ export function ConnectionDialog({ profile, initialEngine, credentialStorage = '
   const [pending, setPending] = useState<'test' | 'save' | 'forget' | 'remove' | null>(null);
   const [error, setError] = useState('');
   const [result, setResult] = useState<ConnectionTest | null>(null);
+  const [targetConfirmation, setTargetConfirmation] = useState('');
+  const environmentChange = profile?.environment !== draft.environment &&
+    (profile?.environment === 'production' || draft.environment === 'production');
+  const requestedName = profile?.label ?? draft.label.trim();
   const dialog = useRef<HTMLDialogElement>(null);
   const save = useRef<HTMLButtonElement>(null);
   const remove = useRef<HTMLButtonElement>(null);
@@ -160,6 +165,7 @@ export function ConnectionDialog({ profile, initialEngine, credentialStorage = '
     if (working || (kind === 'save' && needsSignIn)) return;
     const cleaned = validatedDraft();
     if (!cleaned) return;
+    if (kind === 'save' && environmentChange && targetConfirmation !== requestedName) return;
     setPending(kind);
     setError('');
     setResult(null);
@@ -169,7 +175,9 @@ export function ConnectionDialog({ profile, initialEngine, credentialStorage = '
       else {
         const credential: CredentialChange = password ? { kind: 'set', password, remember: canRemember && remember } : { kind: forget ? 'forget' : 'keep' };
         const sshCredential: CredentialChange = cleaned.ssh && sshPassword ? { kind: 'set', password: sshPassword, remember: canRemember && rememberSsh } : { kind: forgetSsh || credentialChanged ? 'forget' : 'keep' };
-        await onSave(cleaned, credential, sshCredential, cleaned.entra ? login.verified?.id : undefined);
+        const receipt = cleaned.entra ? login.verified?.id : undefined;
+        if (environmentChange) await onSave(cleaned, credential, sshCredential, receipt, targetConfirmation);
+        else await onSave(cleaned, credential, sshCredential, receipt);
       }
     } catch (issue) { setError(errorMessage(issue)); }
     finally { setPending(null); }
@@ -225,6 +233,8 @@ export function ConnectionDialog({ profile, initialEngine, credentialStorage = '
         </>}
         <label>{t('Query timeout (seconds)')}<input type="number" min={10} max={86400} value={draft.queryTimeoutSeconds ?? 120} onChange={event => update('queryTimeoutSeconds', Number(event.target.value))} /></label>
         <label>{copy.environment}<select value={draft.environment} onChange={event => update('environment', event.target.value as Environment)}>{Object.entries(environmentLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
+        {environmentChange && <label className="wide-field">{t('Type {name} to confirm the environment change').replace('{name}', () => requestedName)}
+          <input value={targetConfirmation} onChange={event => setTargetConfirmation(event.target.value)} /></label>}
         <label className="check-field wide-field"><input type="checkbox" checked={draft.saveHistory} onChange={event => update('saveHistory', event.target.checked)} /> {t('Save query history for this connection')}</label>
         <label className="check-field wide-field"><input type="checkbox" checked={draft.gridReadOnly ?? false} onChange={event => update('gridReadOnly', event.target.checked)} /> {t('Open table data read-only')}</label>
       </fieldset>
@@ -236,7 +246,8 @@ export function ConnectionDialog({ profile, initialEngine, credentialStorage = '
         {connected && <p className="notice-success"><CheckCircle2 size={15} /> {copy.testSuccess} {connected.database} · {engineNames[engine]} {connected.serverVersion}</p>}
       </div>
       <footer className="dialog-footer"><div><button type="button" className="quiet-button" disabled={working || needsSignIn || !!login.verified} onClick={() => void submit('test')}>{pending === 'test' && <LoaderCircle size={15} className="spin" />}{pending === 'test' ? copy.testing : copy.test}</button>
-        {profile && onRemove && <button ref={remove} type="button" className="quiet-button notice-error" disabled={working} onClick={() => void removeCurrent()}>{t('Remove connection…')}</button>}</div><div><button type="button" className="quiet-button" disabled={working} onClick={onClose}>{copy.cancel}</button><button ref={save} className="primary-button" disabled={working || needsSignIn}>{pending === 'save' ? copy.saving : copy.save}</button></div></footer>
+        {profile && onSafety && <button type="button" className="quiet-button" disabled={working} onClick={() => onSafety(profile.id)}>{t('Connection safety')}</button>}
+        {profile && onRemove && <button ref={remove} type="button" className="quiet-button notice-error" disabled={working} onClick={() => void removeCurrent()}>{t('Remove connection…')}</button>}</div><div><button type="button" className="quiet-button" disabled={working} onClick={onClose}>{copy.cancel}</button><button ref={save} className="primary-button" disabled={working || needsSignIn || (environmentChange && targetConfirmation !== requestedName)}>{pending === 'save' ? copy.saving : copy.save}</button></div></footer>
     </form>
   </dialog>;
 }

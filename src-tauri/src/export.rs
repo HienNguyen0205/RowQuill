@@ -1,4 +1,4 @@
-use crate::{error::AppError, query::QueryEvent};
+use crate::{error::AppError, masking::MaskLease, query::QueryEvent};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -36,6 +36,7 @@ struct Capture {
     run_id: String,
     results: HashMap<u32, Arc<ResultData>>,
     finished: bool,
+    masking: Option<MaskLease>,
 }
 
 #[derive(Default)]
@@ -47,26 +48,54 @@ impl ResultCache {
     }
 
     pub fn begin(&self, owner: &str, tab_id: &str, run_id: &str) {
+        self.begin_captured(owner, tab_id, run_id, None);
+    }
+
+    pub(crate) fn begin_captured(
+        &self,
+        owner: &str,
+        tab_id: &str,
+        run_id: &str,
+        masking: Option<MaskLease>,
+    ) {
         self.captures().insert(
             (owner.into(), tab_id.into()),
             Capture {
                 run_id: run_id.into(),
                 results: HashMap::new(),
                 finished: false,
+                masking,
             },
         );
     }
 
     #[cfg(feature = "desktop")]
-    pub(crate) fn store_finished(&self, owner: &str, tab_id: &str, run_id: &str, data: ResultData) {
+    pub(crate) fn store_finished(
+        &self,
+        owner: &str,
+        tab_id: &str,
+        run_id: &str,
+        data: ResultData,
+        masking: MaskLease,
+    ) {
         self.captures().insert(
             (owner.into(), tab_id.into()),
             Capture {
                 run_id: run_id.into(),
                 results: HashMap::from([(0, Arc::new(data))]),
                 finished: true,
+                masking: Some(masking),
             },
         );
+    }
+
+    pub(crate) fn invalidate_masking(&self, profile: &str) {
+        self.captures().retain(|_, capture| {
+            capture
+                .masking
+                .as_ref()
+                .is_none_or(|lease| !lease.profile_id.is_empty() && lease.profile_id != profile)
+        });
     }
 
     pub fn observe(&self, owner: &str, tab_id: &str, run_id: &str, event: &QueryEvent) {
@@ -91,7 +120,9 @@ impl ResultCache {
                 .rows
                 .extend_from_slice(rows),
             QueryEvent::Finished { .. } => capture.finished = true,
-            QueryEvent::Message { .. }
+            QueryEvent::Started { .. }
+            | QueryEvent::Transaction { .. }
+            | QueryEvent::Message { .. }
             | QueryEvent::ResultCompleted { .. }
             | QueryEvent::Truncated { .. } => (),
         }
@@ -110,25 +141,47 @@ impl ResultCache {
 
     pub fn snapshot(&self, owner: &str, spec: &ExportSpec) -> Result<Arc<ResultData>, AppError> {
         let captures = self.captures();
-        let data = captures.iter().find_map(|((window, _), capture)| {
+        let snapshot = captures.iter().find_map(|((window, _), capture)| {
             if window == owner && capture.run_id == spec.run_id && capture.finished {
                 capture
                     .results
                     .get(&spec.result_index)
                     .filter(|data| !data.columns.is_empty())
+                    .map(|data| (data.clone(), capture.masking.clone()))
             } else {
                 None
             }
         });
-        let data = data.ok_or_else(|| {
+        let (data, masking) = snapshot.ok_or_else(|| {
             AppError::new(
                 "result_unavailable",
                 "This result is no longer available to export. Run the statement again.",
                 true,
             )
         })?;
-        validate(data, spec)?;
-        Ok(data.clone())
+        drop(captures);
+        if let Some(masking) = masking {
+            masking.check()?;
+        }
+        validate(&data, spec)?;
+        Ok(data)
+    }
+
+    pub(crate) fn lease(&self, owner: &str, run_id: &str) -> Result<MaskLease, AppError> {
+        self.captures()
+            .iter()
+            .find_map(|((window, _), capture)| {
+                (window == owner && capture.run_id == run_id && capture.finished)
+                    .then(|| capture.masking.clone())
+                    .flatten()
+            })
+            .ok_or_else(|| {
+                AppError::new(
+                    "result_unavailable",
+                    "This result is no longer available to export. Run the statement again.",
+                    true,
+                )
+            })
     }
 }
 
@@ -159,21 +212,45 @@ pub fn export_csv(
     spec: &ExportSpec,
     path: Option<&Path>,
 ) -> Result<Option<ExportReport>, AppError> {
+    export_csv_guarded(data, spec, path, None)
+}
+
+pub(crate) fn export_csv_guarded(
+    data: &ResultData,
+    spec: &ExportSpec,
+    path: Option<&Path>,
+    masking: Option<&MaskLease>,
+) -> Result<Option<ExportReport>, AppError> {
     let Some(path) = path else { return Ok(None) };
     validate(data, spec)?;
-    write_csv(data, spec, path).map_err(|_| AppError::new("csv_write", "Could not save the CSV. Verify that the destination is writable and is not open in another app.", true))?;
+    write_csv(data, spec, path, masking)?;
     Ok(Some(ExportReport {
         rows: spec.row_ids.len(),
     }))
 }
 
-fn write_csv(data: &ResultData, spec: &ExportSpec, path: &Path) -> io::Result<()> {
+fn write_csv(
+    data: &ResultData,
+    spec: &ExportSpec,
+    path: &Path,
+    masking: Option<&MaskLease>,
+) -> Result<(), AppError> {
+    let write_error = |_| {
+        AppError::new(
+            "csv_write",
+            "Could not save the CSV. Verify that the destination is writable and is not open in another app.",
+            true,
+        )
+    };
+    if let Some(masking) = masking {
+        masking.check()?;
+    }
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(write_error)?;
     {
         let mut output = BufWriter::new(temporary.as_file_mut());
         if spec.utf8_bom {
-            output.write_all(UTF8_BOM)?;
+            output.write_all(UTF8_BOM).map_err(write_error)?;
         }
         write_row(
             &mut output,
@@ -181,8 +258,12 @@ fn write_csv(data: &ResultData, spec: &ExportSpec, path: &Path) -> io::Result<()
                 .iter()
                 .map(|&column| data.columns[column].as_str()),
             spec.neutralize_formulas,
-        )?;
+        )
+        .map_err(write_error)?;
         for &id in &spec.row_ids {
+            if let Some(masking) = masking {
+                masking.check()?;
+            }
             let row = &data.rows[id];
             write_row(
                 &mut output,
@@ -192,12 +273,16 @@ fn write_csv(data: &ResultData, spec: &ExportSpec, path: &Path) -> io::Result<()
                         .unwrap_or(&spec.null_marker)
                 }),
                 spec.neutralize_formulas,
-            )?;
+            )
+            .map_err(write_error)?;
         }
-        output.flush()?;
+        output.flush().map_err(write_error)?;
     }
-    temporary.as_file().sync_all()?;
-    temporary.persist(path).map_err(|problem| problem.error)?;
+    temporary.as_file().sync_all().map_err(write_error)?;
+    let _guard = masking.map(MaskLease::guard).transpose()?;
+    temporary
+        .persist(path)
+        .map_err(|problem| write_error(problem.error))?;
     Ok(())
 }
 

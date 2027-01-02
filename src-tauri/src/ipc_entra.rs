@@ -219,11 +219,13 @@ pub(crate) fn cancel_entra_sign_in(
 pub(crate) fn forget_entra_sign_in(
     catalog: State<'_, Catalog>,
     profiles: State<'_, Arc<Profiles>>,
+    safety: State<'_, crate::write_policy::Safety>,
     connection_id: String,
 ) -> Result<(), AppError> {
     let result = profiles.forget_entra(&connection_id);
     // Cached columns are served without credentials.
     catalog.clear(&connection_id);
+    safety.invalidate(&connection_id);
     result
 }
 
@@ -233,9 +235,11 @@ pub(crate) fn remove_connection(
     jobs: State<'_, EntraJobs>,
     catalog: State<'_, Catalog>,
     profiles: State<'_, Arc<Profiles>>,
+    safety: State<'_, crate::write_policy::Safety>,
     connection_id: String,
 ) -> Result<(), AppError> {
     let mut attempts = jobs.attempts();
+    safety.invalidate(&connection_id);
     profiles.remove_profile(&connection_id)?;
     if attempts
         .get(window.label())

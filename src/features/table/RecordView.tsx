@@ -29,7 +29,9 @@ export function RecordView({ slice, row, move, original, canEdit, edit, inspect,
     <dl>{recordFields(slice, row).filter(field => field.label.toLowerCase().includes(filter.trim().toLowerCase())).map(field => {
       const before = original?.(row, field.id);
       const reference = referenceAt?.(row, field.id);
-      const value = field.value && typeof field.value === 'object' ? t(field.value.kind === 'binary' ? 'Binary value' : 'Masked value') : field.value;
+      const masked = field.value !== null && typeof field.value === 'object' && field.value.kind === 'masked';
+      const value = field.value && typeof field.value === 'object'
+        ? field.value.kind === 'binary' ? t('Binary value') : field.value.display ?? '••••' : field.value;
       return <div key={field.id} className="record-field" onKeyDown={event => {
         if (event.key === 'F4' && reference && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
           event.preventDefault();
@@ -39,9 +41,9 @@ export function RecordView({ slice, row, move, original, canEdit, edit, inspect,
         <dt>{field.label || t('(Unnamed column)')} {field.typeHint && <small>{field.typeHint}</small>}</dt>
         <dd>
           {before !== undefined && before !== value && (field.value === null || typeof field.value === 'string') && <del>{before ?? 'NULL'}</del>}
-          <code>{value === null ? 'NULL' : value === '' ? "''" : value.slice(0, 1000)}</code>
+          <code aria-label={masked ? t('Masked value') : undefined}>{value === null ? 'NULL' : value === '' ? "''" : value.slice(0, 1000)}</code>
           <div className="json-controls">
-            {canEdit?.(row, field.id) && <button type="button" className="quiet-button" onClick={() => edit?.(row, field.id)}>{t('Edit {name}').replace('{name}', field.label)}</button>}
+            {!masked && canEdit?.(row, field.id) && <button type="button" className="quiet-button" onClick={() => edit?.(row, field.id)}>{t('Edit {name}').replace('{name}', field.label)}</button>}
             <button type="button" className="quiet-button" onClick={() => inspect(field.id)}>{t('Inspect cell')}</button>
             {reference && <button type="button" className="quiet-button" aria-keyshortcuts="F4" onClick={reference.open}>{reference.label}</button>}
           </div>

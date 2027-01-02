@@ -47,6 +47,7 @@ rand = "0.10"
 [target.'cfg(windows)'.dependencies]
 keyring-core = "1.1"
 windows-native-keyring-store = { version = "1.1", default-features = false }
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0", features = ["keychain"] }

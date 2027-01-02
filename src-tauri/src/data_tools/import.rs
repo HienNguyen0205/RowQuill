@@ -404,6 +404,17 @@ pub async fn apply_import(
     file: ImportFile,
     mappings: Vec<ImportMapping>,
 ) -> Result<ImportReport, AppError> {
+    apply_import_guarded(profile, credentials, object, file, mappings, None).await
+}
+
+pub(crate) async fn apply_import_guarded(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    object: &ObjectRef,
+    file: ImportFile,
+    mappings: Vec<ImportMapping>,
+    permit: Option<&crate::write_policy::WritePermit>,
+) -> Result<ImportReport, AppError> {
     if profile.grid_read_only || (profile.engine == Engine::Sqlite && profile.sqlite_read_only) {
         return Err(issue(
             "import_read_only",
@@ -448,6 +459,10 @@ pub async fn apply_import(
     match profile.engine {
         Engine::Postgres => {
             let mut connection = connect_with_credentials(profile, credentials).await?;
+            if let Some(permit) = permit {
+                permit
+                    .verify_target(&crate::targets::postgres(&connection.client, profile).await)?;
+            }
             let tx = connection.client.transaction().await.map_err(table_error)?;
             tx.batch_execute(&format!(
                 "SET LOCAL lock_timeout = '5s'; LOCK TABLE {destination} IN ROW EXCLUSIVE MODE"
@@ -475,12 +490,18 @@ pub async fn apply_import(
                     .iter()
                     .map(|&position| &row.cells[position] as &(dyn ToSql + Sync))
                     .collect::<Vec<_>>();
+                if let Some(permit) = permit {
+                    permit.check()?;
+                }
                 check_inserted(
                     tx.execute(&prepared, &values)
                         .await
                         .map_err(|error| import_row(row.line, table_error(error)))?,
                     row.line,
                 )?;
+            }
+            if let Some(permit) = permit {
+                permit.check()?;
             }
             if let Err(error) = tx.commit().await {
                 return Err(if commit_was_rejected(&error) {
@@ -492,6 +513,9 @@ pub async fn apply_import(
         }
         Engine::Mysql => {
             let mut conn = mysql::connect_profile(profile, credentials.database).await?;
+            if let Some(permit) = permit {
+                permit.verify_target(&crate::targets::mysql(&mut conn, profile).await)?;
+            }
             conn.query_drop(
                 "SET SESSION lock_wait_timeout = 5, SESSION innodb_lock_wait_timeout = 5",
             )
@@ -537,10 +561,16 @@ pub async fn apply_import(
                     )
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|error| import_row(row.line, error))?;
+                if let Some(permit) = permit {
+                    permit.check()?;
+                }
                 tx.exec_drop(&prepared, Params::Positional(values))
                     .await
                     .map_err(|error| import_row(row.line, mysql::query_error(&error)))?;
                 check_inserted(tx.affected_rows(), row.line)?;
+            }
+            if let Some(permit) = permit {
+                permit.check()?;
             }
             tx.commit().await.map_err(|error| {
                 if mysql::commit_was_rejected(&error) {
@@ -553,8 +583,12 @@ pub async fn apply_import(
         Engine::Sqlite => {
             let profile = profile.clone();
             let name = object.name.clone();
+            let permit = permit.cloned();
             tokio::task::spawn_blocking(move || {
                 let mut conn = sqlite::open_file(&profile, false)?;
+                if let Some(permit) = &permit {
+                    permit.verify_target(&crate::targets::sqlite(&profile))?;
+                }
                 let tx = conn
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                     .map_err(sqlite::query_error)?;
@@ -596,11 +630,17 @@ pub async fn apply_import(
                                 })
                                 .collect::<Result<Vec<_>, _>>()
                                 .map_err(|error| import_row(row.line, error))?;
+                        if let Some(permit) = &permit {
+                            permit.check()?;
+                        }
                         let count = prepared
                             .execute(rusqlite::params_from_iter(values))
                             .map_err(|error| import_row(row.line, sqlite::query_error(error)))?;
                         check_inserted(count as u64, row.line)?;
                     }
+                }
+                if let Some(permit) = &permit {
+                    permit.check()?;
                 }
                 tx.commit().map_err(sqlite::query_error)
             })

@@ -69,6 +69,7 @@ export interface JoinPreview {
 export interface JoinSourceRead { rows: number; rowLimited: boolean; byteLimited: boolean }
 export interface JoinResult {
   data: { columns: string[]; rows: (string | null)[][] };
+  masked?: BinaryCell[];
   left: JoinSourceRead;
   right: JoinSourceRead;
   outputLimited: boolean;
@@ -136,7 +137,7 @@ export interface ServerActivity { sessions: ServerSession[]; lockCoverage: 'post
 export interface TableColumn { name: string; dataType: string; typeOid: number; inputType: string | null; nullable: boolean; editable: boolean; hasDefault: boolean }
 export interface TableRef { object: ObjectRef; endpoint: { path?: string; host: string; port: number; user: string; ssh: { host: string; port: number; user: string } | null }; oid: number; primaryKey: string[]; columns: TableColumn[] }
 export interface RowIdentity { originalPk: string[]; rowVersion: string }
-export interface TableRow { cells: Row; binary?: number[]; identity: RowIdentity | null }
+export interface TableRow { cells: Row; binary?: number[]; masked?: number[]; identity: RowIdentity | null }
 export interface TableBrowseRequest {
   object: ObjectRef; filters: { column: string; value: string | null }[];
   sort: { column: string; descending: boolean }[]; cursor: number | null; pageSize: number;
@@ -145,6 +146,7 @@ export interface TableBrowseRequest {
 export interface TablePage {
   foreignKeys?: ForeignKeyShape[];
   table: TableRef; rows: TableRow[]; nextCursor: number | null; editable: boolean; readOnlyReason: string | null;
+  maskedColumns?: number[];
   canInsert: boolean; canUpdate: boolean; canDelete: boolean;
 }
 export type EditValues = Record<string, string | null>;
@@ -161,8 +163,28 @@ export interface WorkspaceDraft {
   referenceFilters?: TableBrowseRequest['filters'];
 }
 export type ProductionQueryRisk = 'updateWithoutWhere' | 'deleteWithoutWhere' | 'drop' | 'truncate' | 'unverified';
+
+export type ImpactCount = { kind: 'exact' | 'lowerBound' | 'estimate'; value: string } | { kind: 'unknown' };
+export type ImpactLimitation = 'unpredictableSql' | 'unsafeTable' | 'cannotRead' | 'timeout' | 'triggersOrCascades' | 'sampleColumnsLimited' | 'sampleUnavailable';
+export interface Impact {
+  count: ImpactCount;
+  operation: 'update' | 'delete' | null;
+  columns: string[];
+  changedColumns: string[];
+  rows: { before: (string | null)[]; proposed: (string | null)[] | null }[];
+  limitations: ImpactLimitation[];
+}
+export interface WriteReview {
+  reviewId: string;
+  expiresInMs: number;
+  confirmationRequired: boolean;
+  threshold: string | null;
+  guardWarning: boolean;
+  reasons: ProductionQueryRisk[];
+  impact: Impact;
+}
 export interface WorkspaceLayout { explorerWidth: number; resultsHeight: number; explorerHidden: boolean; theme: 'light' | 'dark'; density: 'compact' | 'normal' | 'comfortable' }
-export interface WorkspaceSnapshot { activeId: string; tabs: WorkspaceDraft[]; layout: WorkspaceLayout }
+export interface WorkspaceSnapshot { activeId: string; tabs: WorkspaceDraft[]; layout: WorkspaceLayout; hiddenDrafts?: boolean }
 export type HistoryStatus = 'pending' | 'succeeded' | 'failed' | 'cancelled' | 'timedOut' | 'disconnected' | 'interrupted';
 export interface HistoryFilter { connectionId?: string; query?: string; from?: number; until?: number; status?: HistoryStatus }
 export interface HistoryCursor { startedAt: number; id: number }
@@ -192,7 +214,16 @@ export interface QueryTemplate { id: string; name: string; group: string; engine
 export type TemplateChange = { kind: 'save'; template: QueryTemplate } | { kind: 'delete'; id: string };
 export type SessionStatus = 'idle' | 'inTransaction' | 'failedTransaction' | 'unknown' | 'disconnected';
 export type TransactionAction = 'begin' | 'commit' | 'rollback';
-export interface TransactionReport { status: SessionStatus; error: AppError | null; sessionClosed: boolean }
+export type TxKind = 'begin' | 'statement' | 'savepoint' | 'release' | 'rollbackTo' | 'commit' | 'rollback' | 'implicitEnd' | 'disconnect';
+export interface TxEvent {
+  sessionId: SessionId;
+  sequence: number;
+  kind: TxKind;
+  outcome: 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+  status: SessionStatus;
+  elapsedMs: number;
+}
+export interface TransactionReport { status: SessionStatus; error: AppError | null; sessionClosed: boolean; transactionEvents?: TxEvent[] }
 export type ExplainMode = 'plan' | 'analyze';
 export interface PlanNode {
   nodeType: string; relationName?: string | null; indexName?: string | null; startupCost?: number | null; totalCost?: number | null;
@@ -203,14 +234,41 @@ export interface NewPlan { connectionId: string; connectionLabel: string; engine
 export interface PlanSummary { id: number; connectionLabel: string; sql: string; createdAt: number }
 export interface SavedPlan extends PlanSummary { plan: Omit<ExplainPlan, 'sessionStatus'> }
 export type Row = (string | null)[];
+export interface MaskRule { schema?: string; table?: string; column: string; treatment: 'full' | 'suffix'; token?: boolean }
+export interface MaskPolicy { strict: boolean; rules: MaskRule[] }
+export interface SafetySettings { affectedRowsLimit: number | null; idleMinutes: number; auditEnabled: boolean; masking: MaskPolicy | null }
+export type TrustState = 'unverified' | 'limited' | 'verified' | 'changed';
+export interface SafetyStatus {
+  trust: TrustState;
+  changes: ('engine' | 'endpoint' | 'database' | 'user' | 'ssh' | 'file' | 'identity')[];
+  revision: number;
+  remainingMs: number;
+  probeId: string | null;
+  sharedProfiles: string[];
+  physicalIdentity: boolean;
+  /** Saved SQL is hidden since a masking change. */
+  reviewRequired: boolean;
+}
+export interface ReleasedData { drafts: WorkspaceDraft[]; bookmarks: ProductivitySettings['bookmarks'] }
+export type TargetAction = { kind: 'test' | 'lock' } | { kind: 'trust'; probeId: string } | { kind: 'unlock'; targetName: string; minutes: number };
+export type AuditOperation = 'sql' | 'script' | 'grid' | 'import' | 'analyze' | 'debugger' | 'commit' | 'unlock';
+export type AuditOutcome = 'unknown' | 'approved' | 'blocked' | 'succeeded' | 'failed' | 'cancelled';
+export interface AuditFilter { profileId?: string; operation?: AuditOperation; outcome?: AuditOutcome; from?: number; until?: number; before?: number }
+export interface AuditItem {
+  id: number; operationId: string; profileId: string; occurredAt: number; engine: Engine; operation: AuditOperation; outcome: AuditOutcome;
+  durationMs: number | null; affectedRows: string | null; reviewed: boolean;
+}
+export interface AuditPage { items: AuditItem[]; nextBefore: number | null }
 export interface ExportSpec { runId: RunId; resultIndex: number; rowIds: number[]; columnIds: number[]; neutralizeFormulas: boolean; nullMarker: string; utf8Bom: boolean }
 export interface CsvOptions { neutralize: boolean; utf8Bom: boolean }
 export interface ExportReport { rows: number }
 /** Row and column of a value that the row shows as hex. */
 export type BinaryCell = [row: number, column: number];
 export type QueryEvent =
+  | { type: 'started'; runId: RunId; timeoutSeconds: number; deadlineAtMs: number }
+  | { type: 'transaction'; runId: RunId; event: TxEvent }
   | { type: 'resultStarted'; runId: RunId; resultIndex: number; columns: string[] }
-  | { type: 'rows'; runId: RunId; resultIndex: number; batchSeq: number; rows: Row[]; binary?: BinaryCell[]; emittedAtMs?: number }
+  | { type: 'rows'; runId: RunId; resultIndex: number; batchSeq: number; rows: Row[]; binary?: BinaryCell[]; masked?: BinaryCell[]; emittedAtMs?: number }
   | { type: 'message'; runId: RunId; message: string }
   | { type: 'resultCompleted'; runId: RunId; resultIndex: number; affectedRows: string }
   | { type: 'truncated'; runId: RunId }

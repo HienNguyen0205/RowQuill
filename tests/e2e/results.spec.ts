@@ -1,6 +1,69 @@
 import { expect, test } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
+test('S04 keeps a projected cell distinct in the grid, inspector, clipboard and pin', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => {
+      Object.assign(window, { copiedResult: text });
+    } } });
+  });
+  await mountFixture(page, { maskedResult: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByRole('button', { name: /^Run (Ctrl|Cmd)\+Enter$/ }).click();
+  const grid = page.getByRole('grid', { name: 'Query result grid' });
+  const masked = grid.getByRole('gridcell', { name: 'Masked value •••• 1234' });
+  await expect(masked).toBeVisible();
+  await expect(masked).toHaveAttribute('aria-readonly', 'true');
+  await expect(grid.getByRole('gridcell', { name: '44', exact: true })).toBeVisible();
+  await masked.dblclick();
+  const inspector = page.getByRole('complementary', { name: 'Cell inspector' });
+  await expect(inspector).toContainText('•••• 1234');
+  await expect(inspector.getByRole('button', { name: 'View JSON tree' })).toHaveCount(0);
+  await inspector.getByRole('button', { name: 'Copy cell value' }).click();
+  expect(await page.evaluate(() => Reflect.get(window, 'copiedResult'))).toBe('•••• 1234');
+  await inspector.getByRole('button', { name: 'Close inspector' }).click();
+  await page.getByRole('button', { name: 'Pin result' }).click();
+  await page.getByRole('button', { name: /^Pinned/ }).click();
+  await expect(masked).toBeVisible();
+  await page.evaluate(() => Reflect.get(window, '__rowquillFixture').changeMasking());
+  await expect(page.getByRole('button', { name: /^Pinned/ })).toHaveCount(0);
+  await expect(masked).toHaveCount(0);
+  await expect(page.locator('.workspace-notice')).toContainText('Data masking changed.');
+});
+
+test('S04 keeps drafts hidden after a masking change until they are reviewed', async ({ page }) => {
+  page.on('dialog', dialog => void dialog.accept());
+  await mountFixture(page);
+  const call = (name: string) => page.evaluate(name => Reflect.get(window, '__rowquillFixture')[name](), name);
+  const editor = page.getByRole('region', { name: 'SQL editor' });
+  const openSafety = async () => {
+    await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+    await page.getByText('Settings', { exact: true }).click();
+    await page.getByRole('button', { name: 'Connection safety' }).click();
+    return page.getByRole('dialog', { name: 'Connection safety' });
+  };
+  for (const choice of ['Show hidden SQL', 'Delete hidden SQL']) {
+    await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+    await page.getByRole('textbox', { name: 'SQL editor input' }).press('ControlOrMeta+a');
+    await page.keyboard.insertText("SELECT 'secret42'");
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('rowquill.fixture.workspace'))).toContain('secret42');
+    await call('hideDraftsOnRestart');
+    await page.reload();
+    await expect(page.getByRole('alert').filter({ hasText: 'A data masking change hid some drafts.' })).toBeVisible();
+    await expect(editor).not.toContainText('secret42');
+    const safety = await openSafety();
+    await safety.getByRole('button', { name: choice }).click();
+    await expect(safety.getByRole('region', { name: 'Hidden SQL' })).toHaveCount(0);
+    await safety.getByRole('button', { name: 'Close', exact: true }).last().click();
+    const restored = page.getByRole('tab').filter({ has: page.getByLabel('Restored tab') });
+    await expect(restored).toHaveCount(choice === 'Show hidden SQL' ? 1 : 0);
+    if (choice === 'Show hidden SQL') {
+      await restored.click();
+      await expect(editor).toContainText('secret42');
+    }
+  }
+});
+
 test('pins a result across runs, compares the loaded rows and unpins', async ({ page }) => {
   await mountFixture(page);
   await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });

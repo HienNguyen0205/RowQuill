@@ -45,10 +45,10 @@ export function ResultsPreview({ result, source, pinned, onPin, comparing, onCom
   const current = result.sets?.[index] ?? result;
   const partial = !!result.truncated || ['cancelled', 'failed', 'disconnected'].includes(result.status);
   const snapshot = useMemo<ResultSnapshot>(() => ({
-    columns: current.columns, rows: current.rows, binary: current.binary, source,
+    columns: current.columns, rows: current.rows, binary: current.binary, masked: current.masked, source,
     truncated: partial, pinnedAt: 0,
     shortenedBinary: current.binary?.some(([row, column]) => current.rows[row]?.[column]?.includes('…')),
-  }), [current.columns, current.rows, current.binary, partial, source]);
+  }), [current.columns, current.rows, current.binary, current.masked, partial, source]);
   const working = result.status === 'running' || result.status === 'cancelling';
   const comparable = !working && current.columns.length > 0;
   const view = chosen === 'compare' && !comparable ? 'rows' : chosen;
@@ -83,13 +83,13 @@ export function ResultsPreview({ result, source, pinned, onPin, comparing, onCom
     {result.truncated && result.status === 'running' &&
       <div role="status" className="result-warning"><CircleAlert size={15} /> {t('The preview limit is reached. The query is still running; cancel it if you do not need the remaining rows.')}</div>}
     {result.sessionClosed && <div className="result-warning"><CircleAlert size={15} /> {t('Session closed. The next run will open a new session.')}</div>}
-    {view === 'pinned' && pinned ? <ResultGrid key="pinned" columns={pinned.columns} rows={pinned.rows} binary={pinned.binary} running={false} truncated={pinned.truncated} density={density} onDensity={onDensity} insertDefaults={{ engine }} />
+    {view === 'pinned' && pinned ? <ResultGrid key="pinned" columns={pinned.columns} rows={pinned.rows} binary={pinned.binary} masked={pinned.masked} running={false} truncated={pinned.truncated} density={density} onDensity={onDensity} insertDefaults={{ engine }} />
       : view === 'compare' && pinned ? <ResultComparisonView key={pinned.pinnedAt} before={pinned} after={snapshot} />
       : view === 'plan' && plan ? <ExplainPanel plan={plan} source={planSource} /> : view === 'messages' ? <div className="messages-view" tabIndex={0}>
       {result.error && <p className="notice-error">{errorMessage(result.error)}</p>}
       {result.messages.map((message, index) => <p key={index}>{message}</p>)}
       {!messagesAvailable && <p>{t('No database messages.')}</p>}
-    </div> : current.columns.length > 0 ? <ResultGrid key={index} entrances={entrances} rows={current.rows} binary={current.binary} columns={current.columns} runId={runId} resultIndex={index} firstBatchSentAt={current.firstBatchSentAt} truncated={!!result.truncated} running={working} density={density} onDensity={onDensity} insertDefaults={{ engine }} /> : result.status === 'idle' && welcome ? welcome : <div className="results-empty" role="status">
+    </div> : current.columns.length > 0 ? <ResultGrid key={index} entrances={entrances} rows={current.rows} binary={current.binary} masked={current.masked} columns={current.columns} runId={runId} resultIndex={index} firstBatchSentAt={current.firstBatchSentAt} truncated={!!result.truncated} running={working} density={density} onDensity={onDensity} insertDefaults={{ engine }} /> : result.status === 'idle' && welcome ? welcome : <div className="results-empty" role="status">
       {working ? <><span className="section-icon"><LoaderCircle size={22} className="spin" /></span><strong>{t(result.status === 'cancelling' ? 'Cancelling query' : 'Running query')}</strong><span>{t('Waiting for the database')}</span></> :
         result.status === 'succeeded' ? <><span className="section-icon"><CircleCheck size={22} /></span><strong>{t('Statement completed')}</strong><span>{current.affectedRows ?? '0'} {t('affected rows')}</span></> :
           result.status === 'failed' || result.status === 'disconnected' || result.status === 'cancelled' ? <><span className="section-icon"><Terminal size={21} /></span><strong>{t(result.status === 'cancelled' && !result.error ? 'Query cancelled' : result.status === 'disconnected' ? 'Session disconnected' : 'Query failed')}</strong><span>{t('SQL is still available in the editor.')}</span></> :

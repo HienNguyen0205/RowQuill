@@ -1,6 +1,8 @@
+pub mod audit;
 pub mod catalog;
 mod console_safety;
 pub mod data_tools;
+mod deadline;
 pub mod debugger;
 pub mod driver;
 mod editor_catalog;
@@ -10,14 +12,19 @@ pub mod export;
 mod favorites;
 pub mod git_workspace;
 pub mod hover;
+mod impact;
 pub mod join_completion;
+pub mod masking;
 pub mod monitor;
 pub mod outline;
 pub mod postgres;
 #[cfg(any(feature = "desktop", test))]
 mod presets;
+#[cfg(test)]
+mod production_tests;
 pub mod profiles;
 pub mod query;
+mod review;
 pub mod run_history;
 pub mod schema_tools;
 pub mod secrets;
@@ -27,14 +34,16 @@ pub mod sql_assist;
 #[cfg(any(feature = "desktop", test))]
 mod sql_generate;
 pub mod sql_ide;
-#[cfg(any(feature = "desktop", test))]
 mod sql_parameters;
 pub mod sql_span;
 pub mod ssh;
 mod storage;
+pub mod targets;
 #[cfg(any(feature = "desktop", test))]
 mod templates;
+mod transaction_events;
 pub mod workspace;
+pub mod write_policy;
 
 #[cfg(feature = "desktop")]
 mod ipc;
@@ -46,6 +55,8 @@ mod ipc_debugger;
 mod ipc_entra;
 #[cfg(feature = "desktop")]
 mod ipc_operations;
+#[cfg(feature = "desktop")]
+mod ipc_safety;
 #[cfg(feature = "desktop")]
 mod ipc_tools;
 
@@ -80,6 +91,9 @@ pub fn run() {
                 }
                 if let Some(jobs) = webview.try_state::<ipc_debugger::DebuggerJobs>() {
                     jobs.close_owner(webview.label());
+                }
+                if let Some(safety) = webview.try_state::<write_policy::Safety>() {
+                    safety.close_owner(webview.label());
                 }
             }
         })
@@ -123,6 +137,17 @@ pub fn run() {
             app.manage(ipc::HoverRequests::default());
             let workspace = workspace::Workspace::open(&data.join("workspace.sqlite"))?;
             workspace.interrupt_pending_runs()?;
+            let safety = write_policy::Safety::new(workspace.clone());
+            let watchdog = safety.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut timer = tokio::time::interval(std::time::Duration::from_secs(2));
+                timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    timer.tick().await;
+                    watchdog.tick();
+                }
+            });
+            app.manage(safety);
             app.manage(workspace);
             app.manage(ipc::OpenedSqlFiles::default());
             app.manage(Arc::new(export::ResultCache::default()));
@@ -139,6 +164,14 @@ pub fn run() {
             ipc::list_profiles,
             ipc::save_profile,
             ipc::test_connection,
+            ipc_safety::safety_settings,
+            ipc_safety::save_safety_settings,
+            ipc_safety::release_hidden_data,
+            ipc_safety::safety_status,
+            ipc_safety::safety_target,
+            ipc_safety::list_audit,
+            ipc_safety::clear_audit,
+            ipc_safety::export_audit,
             ipc_entra::begin_entra_sign_in,
             ipc_entra::finish_entra_sign_in,
             ipc_entra::open_entra_verification,
@@ -173,7 +206,7 @@ pub fn run() {
             ipc::session_alive,
             ipc::transaction_status,
             ipc::start_query,
-            ipc::production_query_risks,
+            ipc::prepare_write,
             ipc::transaction_action,
             ipc::explain_query,
             ipc::cancel_explain,

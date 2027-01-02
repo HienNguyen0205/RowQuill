@@ -2,6 +2,7 @@ pub mod cross_source;
 mod import;
 
 use cross_source::{JoinCancellation, StopReads};
+pub(crate) use import::apply_import_guarded;
 
 pub use import::{
     ImportFile, ImportMapping, ImportPreview, ImportReport, apply_import, importable, parse_import,
@@ -506,6 +507,8 @@ struct CsvSink {
     output: BufWriter<std::fs::File>,
     rows: usize,
     neutralize: bool,
+    masking: Option<crate::masking::MaskLease>,
+    origins: Vec<crate::masking::ColumnOrigin>,
 }
 
 fn file_error(_: std::io::Error) -> AppError {
@@ -513,7 +516,21 @@ fn file_error(_: std::io::Error) -> AppError {
 }
 
 impl Sink for CsvSink {
-    fn row(&mut self, row: Vec<Cell>) -> Result<(), AppError> {
+    fn row(&mut self, mut row: Vec<Cell>) -> Result<(), AppError> {
+        if let Some(masking) = &self.masking {
+            masking.check()?;
+            let unknown = crate::masking::ColumnOrigin::default();
+            for (index, cell) in row.iter_mut().enumerate() {
+                let binary = cell
+                    .storage
+                    .is_some_and(|kind| matches!(kind, "blob" | "invalid UTF-8"));
+                masking.project_in_place(
+                    self.origins.get(index).unwrap_or(&unknown),
+                    &mut cell.value,
+                    binary,
+                );
+            }
+        }
         let fields = row
             .iter()
             .map(|cell| match cell.value.as_deref() {
@@ -540,11 +557,23 @@ pub async fn export_table(
     credentials: ConnectCredentials<'_>,
     object: &ObjectRef,
     path: &Path,
+    options: CsvOptions,
+    cancel: &JoinCancellation,
+) -> Result<ExportReport, AppError> {
+    export_table_masked(profile, credentials, object, path, options, cancel, None).await
+}
+
+pub(crate) async fn export_table_masked(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    object: &ObjectRef,
+    path: &Path,
     CsvOptions {
         neutralize,
         utf8_bom,
     }: CsvOptions,
     cancel: &JoinCancellation,
+    masking: Option<crate::masking::MaskLease>,
 ) -> Result<ExportReport, AppError> {
     let cancelled = || AppError::new("export_cancelled", "The export was cancelled.", false);
     if !path
@@ -571,6 +600,9 @@ pub async fn export_table(
     }
     let stop = StopReads(Arc::new(AtomicBool::new(false)));
     let export = async {
+        if let Some(masking) = &masking {
+            masking.check()?;
+        }
         let relation = table(profile, credentials, object).await?;
         let columns = relation
             .columns
@@ -589,6 +621,17 @@ pub async fn export_table(
             output: BufWriter::new(file),
             rows: 0,
             neutralize,
+            masking: masking.clone(),
+            origins: columns
+                .iter()
+                .map(|column| {
+                    crate::masking::ColumnOrigin::object(
+                        &relation.object,
+                        column,
+                        relation.plain_table,
+                    )
+                })
+                .collect(),
         };
         if utf8_bom {
             sink.output.write_all(UTF8_BOM).map_err(file_error)?;
@@ -621,6 +664,10 @@ pub async fn export_table(
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
+        let _guard = masking
+            .as_ref()
+            .map(crate::masking::MaskLease::guard)
+            .transpose()?;
         temporary
             .persist(path)
             .map_err(|error| file_error(error.error))?;
@@ -629,13 +676,62 @@ pub async fn export_table(
     tokio::select! {
         biased;
         () = cancel.requested() => Err(cancelled()),
-        result = export => result,
+        result = export => match (result, &masking) {
+            (Err(error), Some(lease)) => {
+                lease.check()?;
+                if matches!(error.code, "export_cancelled" | "data_file") { Err(error) } else { Err(lease.sanitize_error(error)) }
+            }
+            (result, _) => result,
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s04_project_cell_full_table_csv_and_policy_change() {
+        use crate::masking::{ColumnOrigin, MaskPolicy, MaskRegistry, MaskRule, Treatment};
+        let registry = MaskRegistry::default();
+        let policy = MaskPolicy {
+            strict: true,
+            rules: vec![MaskRule {
+                schema: Some("main".into()),
+                table: Some("people".into()),
+                column: "secret".into(),
+                treatment: Treatment::Full,
+                token: true,
+            }],
+        };
+        let masking = registry.read("profile", || Ok(Some(policy))).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("full.csv");
+        let mut sink = CsvSink {
+            output: BufWriter::new(std::fs::File::create(&path).unwrap()),
+            rows: 0,
+            neutralize: true,
+            origins: ["id", "secret"]
+                .map(|column| ColumnOrigin::table("main", "people", column))
+                .to_vec(),
+            masking: Some(masking),
+        };
+        sink.row(vec![
+            Some("visible".into()).into(),
+            Some("secret42".into()).into(),
+        ])
+        .unwrap();
+        registry.update("profile", || Ok(())).unwrap();
+        let error = sink
+            .row(vec![
+                Some("second".into()).into(),
+                Some("secret42".into()).into(),
+            ])
+            .unwrap_err();
+        assert_eq!(error.code, "mask_policy_changed");
+        sink.output.flush().unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "visible,••••\r\n");
+    }
 
     #[test]
     fn read_setup_bounds_lock_waits_and_optionally_the_statement() {

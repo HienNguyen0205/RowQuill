@@ -46,6 +46,36 @@ pub async fn test(
     }
 }
 
+#[cfg(any(feature = "desktop", test))]
+pub(crate) async fn identify(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+) -> Result<crate::targets::TargetIdentity, AppError> {
+    Ok(match profile.engine {
+        Engine::Postgres => {
+            let connection =
+                postgres::connection::connect_with_credentials(profile, credentials).await?;
+            crate::targets::postgres(&connection.client, profile).await
+        }
+        Engine::Mysql => {
+            let mut connection = mysql::connect_profile(profile, credentials.database).await?;
+            crate::targets::mysql(&mut connection, profile).await
+        }
+        Engine::Sqlite => {
+            let before = crate::targets::sqlite(profile);
+            let after = sqlite::read(profile, {
+                let profile = profile.clone();
+                move |_| Ok(crate::targets::sqlite(&profile))
+            })
+            .await?;
+            if before != after {
+                return Err(crate::write_policy::target_changed());
+            }
+            after
+        }
+    })
+}
+
 pub(crate) async fn children(
     profile: &ConnectionProfile,
     credentials: ConnectCredentials<'_>,
@@ -94,6 +124,15 @@ pub async fn apply_edits(
     credentials: ConnectCredentials<'_>,
     batch: &EditBatch,
 ) -> Result<EditReport, AppError> {
+    apply_edits_guarded(profile, credentials, batch, None).await
+}
+
+pub(crate) async fn apply_edits_guarded(
+    profile: &ConnectionProfile,
+    credentials: ConnectCredentials<'_>,
+    batch: &EditBatch,
+    permit: Option<&crate::write_policy::WritePermit>,
+) -> Result<EditReport, AppError> {
     if let Some(report) = edits::check_batch(profile, batch) {
         return Ok(report);
     }
@@ -101,10 +140,14 @@ pub async fn apply_edits(
         Engine::Postgres => {
             let mut connection =
                 postgres::connection::connect_with_credentials(profile, credentials).await?;
-            Ok(edits::apply(&mut connection.client, profile, batch).await)
+            if let Some(permit) = permit {
+                permit
+                    .verify_target(&crate::targets::postgres(&connection.client, profile).await)?;
+            }
+            Ok(edits::apply_guarded(&mut connection.client, profile, batch, permit).await)
         }
-        Engine::Mysql => mysql_edits::apply(profile, credentials.database, batch).await,
-        Engine::Sqlite => sqlite_edits::apply(profile, batch).await,
+        Engine::Mysql => mysql_edits::apply(profile, credentials.database, batch, permit).await,
+        Engine::Sqlite => sqlite_edits::apply(profile, batch, permit.cloned()).await,
     }
 }
 
@@ -366,6 +409,7 @@ fn page_query(
 }
 
 pub(crate) struct Access {
+    source_known: bool,
     pub reason: Option<&'static str>,
     pub insert: bool,
     pub update: bool,
@@ -475,6 +519,8 @@ fn table_page(
             columns,
         },
         rows,
+        masked_columns: Vec::new(),
+        source_known: access.source_known,
         next_cursor,
         editable,
         read_only_reason,
@@ -498,7 +544,7 @@ fn charge_page(bytes: &mut usize, row: &TableRow) -> Result<(), AppError> {
     Ok(())
 }
 
-fn hex_bytes(bytes: &[u8]) -> String {
+pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
     const PREVIEW: usize = 64 * 1024;
     let mut output = String::with_capacity(bytes.len().min(PREVIEW) * 2 + 2);
     output.push_str("0x");

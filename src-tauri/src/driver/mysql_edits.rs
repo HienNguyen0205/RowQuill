@@ -19,6 +19,7 @@ pub(super) async fn apply(
     profile: &ConnectionProfile,
     password: Option<&str>,
     batch: &EditBatch,
+    permit: Option<&crate::write_policy::WritePermit>,
 ) -> Result<EditReport, AppError> {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut index = None;
@@ -26,7 +27,12 @@ pub(super) async fn apply(
     let run = async {
         let mut conn = mysql::connect_profile(profile, password).await?;
         let mut guard = CancelRead::new(&conn);
-        let result = run_batch(&mut conn, profile, batch, &mut index).await;
+        if let Some(permit) = permit {
+            permit.verify_target(&crate::targets::mysql(&mut conn, profile).await)?;
+        }
+        let result = run_batch(&mut conn, profile, batch, &mut index, permit)
+            .await
+            .and_then(|()| permit.map_or(Ok(()), crate::write_policy::WritePermit::check));
         if let Err(error) = result {
             let _ = conn.query_drop("ROLLBACK").await;
             guard.disarm();
@@ -60,6 +66,7 @@ async fn run_batch(
     profile: &ConnectionProfile,
     batch: &EditBatch,
     index: &mut Option<usize>,
+    permit: Option<&crate::write_policy::WritePermit>,
 ) -> Result<(), AppError> {
     let target = &batch.table;
     let table = qualified(profile, &target.object, &profile.database)?;
@@ -119,6 +126,9 @@ async fn run_batch(
                 }
                 params.extend(bound);
             }
+        }
+        if let Some(permit) = permit {
+            permit.check()?;
         }
         conn.exec_drop(sql, Params::Positional(params))
             .await

@@ -1,6 +1,6 @@
 import type { ResultSnapshot } from '../features/results/compareResults';
 import type { ResultState } from '../features/results/results';
-import type { ExplainPlan, NewPlan, QueryParameterValues, SessionStatus, WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/contracts';
+import type { ExplainPlan, NewPlan, QueryParameterValues, SessionStatus, TxEvent, WorkspaceDraft, WorkspaceLayout, WorkspaceSnapshot } from '../ipc/contracts';
 
 export interface ConsoleTab extends WorkspaceDraft {
   result: ResultState;
@@ -20,6 +20,8 @@ export interface ConsoleTab extends WorkspaceDraft {
   comparing?: boolean;
   generatedBindings?: { connectionId: string; sql: string; values: QueryParameterValues };
   closedByCancel?: boolean;
+  queryDeadline?: { runId: string; seconds: number; atMs: number };
+  transaction?: { sessionId: string; events: TxEvent[]; lastFinishedAtMs: number; snoozeUntilMs?: number };
 }
 
 export const defaultLayout: WorkspaceLayout = { explorerWidth: 260, resultsHeight: 265, explorerHidden: false, theme: 'dark', density: 'normal' };

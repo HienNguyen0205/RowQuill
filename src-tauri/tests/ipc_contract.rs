@@ -14,6 +14,7 @@ fn rust_events_match_the_frontend_fixture() {
             batch_seq: 0,
             rows: vec![vec![Some("9223372036854775807".into()), None]],
             binary: vec![],
+            masked: vec![],
             emitted_at_ms: None,
         },
         QueryEvent::Rows {
@@ -22,6 +23,7 @@ fn rust_events_match_the_frontend_fixture() {
             batch_seq: 1,
             rows: vec![vec![Some("0x4142".into()), Some("0x4142".into())]],
             binary: vec![(0, 1)],
+            masked: vec![],
             emitted_at_ms: None,
         },
         QueryEvent::Message {

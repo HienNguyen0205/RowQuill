@@ -60,3 +60,12 @@ it('counts all differences but retains just 100 examples for two full previews',
   expect(result).toMatchObject({ diff: { added: 10_000, removed: 10_000, equal: 0, changed: 0 } });
   expect(result).toHaveProperty('diff.changes.length', 100);
 });
+
+it('excludes masked positions, including duplicate names, from comparison keys and values', () => {
+  const before = { ...shot(['x', 'x'], [['•••• 1234', '1']]), masked: [[0, 0]] as [number, number][] };
+  const after = shot(['x', 'x'], [['secret42', '1']]);
+  expect(suggestedKey(before, after)).toEqual([0]);
+  const diff = compareResults(before, after, [0]);
+  expect(diff).toMatchObject({ diff: { columns: ['x'], equal: 1, changed: 0 } });
+  expect(JSON.stringify(diff)).not.toContain('secret42');
+});

@@ -109,10 +109,15 @@ pub(crate) async fn open_git_sql(
 #[tauri::command]
 pub(crate) async fn inspect_server_activity(
     profiles: State<'_, Arc<Profiles>>,
+    workspace: State<'_, crate::workspace::Workspace>,
     connection_id: String,
 ) -> Result<ActivityReport, AppError> {
     let profile = profiles.get(&connection_id)?;
+    let masking = workspace.masking_lease(&profile.id)?;
+    masking.ensure_unmasked("Server activity can include database values and is unavailable while data masking is enabled.")?;
     let password = profiles.database_secret_for(&profile).await?;
     let ssh = profiles.ssh_password_for(&profile)?;
-    monitor::inspect(&profile, credentials(&password, &ssh, true)).await
+    let report = monitor::inspect(&profile, credentials(&password, &ssh, true)).await;
+    masking.check()?;
+    report
 }

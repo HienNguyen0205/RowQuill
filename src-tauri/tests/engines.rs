@@ -2019,12 +2019,18 @@ async fn sqlite_uses_existing_files_and_supports_catalog_query_preview_and_inter
         &console,
         "WITH RECURSIVE counter(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM counter WHERE n<1000000000) SELECT sum(n) FROM counter",
     );
-    assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(3), slow.events.recv())
-            .await
-            .unwrap(),
-        Some(QueryEvent::ResultStarted { .. })
-    ));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        assert!(matches!(
+            slow.events.recv().await,
+            Some(QueryEvent::Started { .. })
+        ));
+        assert!(matches!(
+            slow.events.recv().await,
+            Some(QueryEvent::ResultStarted { .. })
+        ));
+    })
+    .await
+    .unwrap();
     sessions.cancel("test", &slow.id).unwrap();
     let (cancelled, _) = finish(&sessions, slow).await;
     assert!(
@@ -2159,6 +2165,7 @@ async fn sqlite_real_values_keep_their_type() {
 
 async fn assert_time_limit(mut profile: ConnectionProfile, password: Option<&str>, sql: &str) {
     profile.query_timeout_seconds = 10;
+    let sqlite = profile.engine == Engine::Sqlite;
     let sessions = Arc::new(Sessions::default());
     let session = sessions.open("test", &profile, password).await.unwrap();
     let started = std::time::Instant::now();
@@ -2166,10 +2173,16 @@ async fn assert_time_limit(mut profile: ConnectionProfile, password: Option<&str
     let elapsed = started.elapsed().as_secs();
     assert!((10..16).contains(&elapsed), "{elapsed}");
     assert!(
-        matches!(&event, QueryEvent::Finished { error: Some(error), .. }
-            if error.message == "The query exceeded its 10-second time limit."),
+        matches!(&event, QueryEvent::Finished { error: Some(error), session_closed, .. }
+            if error.message == "The query exceeded its 10-second time limit." && *session_closed != sqlite),
         "{event:?}"
     );
+    if sqlite {
+        assert_eq!(
+            query(&sessions, &session, "SELECT 1").await,
+            vec![vec![Some("1".into())]]
+        );
+    }
 }
 
 #[tokio::test]

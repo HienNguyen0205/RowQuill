@@ -1,9 +1,9 @@
-import type { AppError, Environment, SessionStatus } from '../../src/ipc/contracts';
+import type { AppError, AuditFilter, AuditItem, Environment, SafetySettings, SafetyStatus, SessionStatus, TargetAction, TxEvent } from '../../src/ipc/contracts';
 import type { HistoryFilter, HistoryItem, NewPlan, SqlDiagnostic } from '../../src/ipc/contracts';
 import type { Page } from '@playwright/test';
 
-export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean; environment?: Environment; extraLocal?: boolean; holdProfiles?: boolean; multipleResults?: boolean; failRestore?: boolean; holdSettings?: boolean; debuggerFailure?: boolean; holdSession?: boolean; tableCount?: number } = {}) {
-  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport, holdRemoval, holdQuery, ignoreCancel, environment, extraLocal, holdProfiles, multipleResults, failRestore, holdSettings, debuggerFailure, holdSession, tableCount }) => {
+export async function mountFixture(page: Page, options: { large?: boolean; empty?: boolean; failScript?: boolean; dataTools?: boolean; crossSource?: boolean; entraTransaction?: boolean; debuggerFixture?: boolean; slowExport?: boolean; holdRemoval?: boolean; holdQuery?: boolean; ignoreCancel?: boolean; environment?: Environment; extraLocal?: boolean; holdProfiles?: boolean; multipleResults?: boolean; failRestore?: boolean; holdSettings?: boolean; debuggerFailure?: boolean; holdSession?: boolean; tableCount?: number; maskedResult?: boolean; safetyFixture?: boolean } = {}) {
+  await page.addInitScript(({ large, empty, failScript, dataTools, crossSource, entraTransaction, debuggerFixture, slowExport, holdRemoval, holdQuery, ignoreCancel, environment, extraLocal, holdProfiles, multipleResults, failRestore, holdSettings, debuggerFailure, holdSession, tableCount, maskedResult, safetyFixture }) => {
     const id = '0b553091-a991-4c12-9a0a-5101cd730f88';
     const example = { id, label: 'Local PostgreSQL', host: 'localhost', user: 'postgres', database: 'postgres', port: 5432, environment: environment ?? 'local', tls: { mode: 'verifyFull' }, saveHistory: true };
     const database = { connectionId: id, database: 'postgres', name: 'postgres', kind: 'database' };
@@ -36,10 +36,45 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let nextPlan = 1;
     const sessionEngines = new Map<string, string>();
     const sessionConnections = new Map<string, string>();
+    const staleSessions = new Set<string>();
+    const sessionStatuses = new Map<string, SessionStatus>();
     const engineCalls: string[] = [];
     const invocations: string[] = [];
     const openedReadOnly: boolean[] = [];
-    const queryRequests: { sql: string; dangerConfirmed?: boolean; parameters?: unknown }[] = [];
+    const queryRequests: { sql: string; reviewId?: string; parameters?: unknown }[] = [];
+    const writeReviews = new Map<string, { scope: string; expiry: number }>();
+    let reviewLifetime = 60_000;
+    let physicalIdentity = true;
+    let targetRevision = 0;
+    let targetReplaced = false;
+    let trusted = false;
+    let probeId: string | null = null;
+    let leaseExpiry = 0;
+    let auditEvents: AuditItem[] = [];
+    let auditId = 0;
+    const safetyPolicies = new Map<string, SafetySettings>();
+    const exportedAudits: AuditItem[][] = [];
+    const policy = (connectionId: string): SafetySettings => safetyPolicies.get(connectionId) ?? {
+      auditEnabled: false, idleMinutes: 5, masking: null,
+      affectedRowsLimit: profiles.find((item: typeof example) => item.id === connectionId)?.environment === 'production' ? 100 : null,
+    };
+    const safetyView = (): SafetyStatus => ({
+      trust: targetReplaced && trusted ? 'changed' : trusted ? physicalIdentity ? 'verified' : 'limited' : 'unverified',
+      changes: targetReplaced && trusted ? ['identity'] : [],
+      physicalIdentity, probeId, revision: targetRevision, sharedProfiles: [], reviewRequired: !!localStorage.getItem('rowquill.fixture.hidden'),
+      remainingMs: Math.max(0, leaseExpiry - performance.now()),
+    });
+    function auditItems(filter: AuditFilter) {
+      return auditEvents.filter(item => (!filter.profileId || item.profileId === filter.profileId)
+        && (!filter.operation || item.operation === filter.operation) && (!filter.outcome || item.outcome === filter.outcome)
+        && (filter.from === undefined || item.occurredAt >= filter.from) && (filter.until === undefined || item.occurredAt < filter.until)
+        && (filter.before === undefined || item.id < filter.before));
+    }
+    function logWrite(connectionId: string, outcome: AuditItem['outcome']) {
+      if (!policy(connectionId).auditEnabled) return;
+      auditEvents.unshift({ id: ++auditId, operationId: crypto.randomUUID(), profileId: connectionId,
+        occurredAt: Date.now(), engine: 'postgres', operation: 'sql', outcome, reviewed: outcome === 'succeeded', durationMs: 1, affectedRows: outcome === 'succeeded' ? '1' : null });
+    }
     const debugRuns = new Map<string, (message: unknown) => void>();
     const debugVariables = [{ name: 'total', dataType: 'integer', declarationLine: 2, value: '8', truncated: false }];
     const entraFlows = new Map<string, { finish(value: unknown): void; cancel(): void }>();
@@ -53,7 +88,7 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     let activityUnavailable = false;
     let debuggerCloseUnavailable = false;
     let saveUnavailable = false;
-    type FinishOptions = { error?: AppError; sessionClosed?: boolean; sessionStatus?: SessionStatus };
+    type FinishOptions = { error?: AppError; sessionClosed?: boolean; sessionStatus?: SessionStatus; transactions?: Omit<TxEvent, 'sessionId'>[] };
     let finishQuery: ((status: string, options?: FinishOptions) => void) | undefined;
     let holdNextResult = false;
     let releaseResult: (() => void) | undefined;
@@ -81,6 +116,9 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     const pendingInspect: (() => void)[] = [];
     let fileRevision = 'revision-1';
     host.__rowquillFixture = { setGitFile: (text: string) => { gitFileText = text; }, engineCalls, exports, textExports, tableExports, tableEdits, invocations, openedReadOnly, queryRequests, releaseRemoval: () => releaseRemoval?.(), finishQuery: (status: string, options?: FinishOptions) => finishQuery?.(status, options),
+      replaceTarget: (limited = false) => { targetReplaced = true; physicalIdentity = !limited; leaseExpiry = 0; probeId = null; targetRevision++; },
+      expireLease: () => { leaseExpiry = 0; }, exportedAudits,
+      setReviewLifetime: (milliseconds: number) => { reviewLifetime = milliseconds; },
       disconnectSession: () => { sessionAlive = false; }, releaseProfiles: () => releaseProfiles?.(), releaseSession: (error?: AppError) => releaseSession?.(error),
       releaseSettings: (settings: unknown) => {
         localStorage.setItem('rowquill.fixture.productivity', JSON.stringify(settings));
@@ -93,6 +131,13 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
     } };
     host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
     Object.assign(host.__rowquillFixture as object, {
+      hideDraftsOnRestart: () => { localStorage.setItem('rowquill.fixture.hidden', 'next'); },
+      replaceSessions: () => { for (const id of sessionConnections.keys()) staleSessions.add(id); },
+      changeMasking: () => {
+        const event = 'safety-masking-changed';
+        const callback = events.get(event);
+        if (callback !== undefined) callbacks.get(callback)?.({ event, id: callback, payload: id });
+      },
       holdJoin: () => { holdJoin = true; },
       releaseJoin: () => { holdJoin = false; pendingJoin?.(); },
       revokeMetadata: () => { hiddenMetadata = true; generation++; },
@@ -196,6 +241,34 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             ] };
           }
           case 'list_profiles': await profilesReady; return profiles;
+          case 'safety_settings': return policy(String(args.connectionId));
+          case 'save_safety_settings': safetyPolicies.set(String(args.connectionId), args.settings as SafetySettings); return;
+          case 'safety_status': return safetyView();
+          case 'release_hidden_data': {
+            const drafts = JSON.parse(localStorage.getItem('rowquill.fixture.hidden') ?? '[]') as unknown[];
+            localStorage.removeItem('rowquill.fixture.hidden');
+            return { drafts: args.keep ? drafts : [], bookmarks: [] };
+          }
+          case 'safety_target': {
+            const action = args.action as TargetAction;
+            if (action.kind === 'test') probeId = crypto.randomUUID();
+            else if (action.kind === 'trust' && action.probeId === probeId) {
+              trusted = true; targetReplaced = false; probeId = null; leaseExpiry = 0; targetRevision++;
+            } else if (action.kind === 'unlock' && trusted && !targetReplaced
+              && profiles.find((item: typeof example) => item.id === args.connectionId)?.label === action.targetName) {
+              leaseExpiry = performance.now() + action.minutes * 60_000;
+            } else if (action.kind === 'lock') leaseExpiry = 0;
+            return safetyView();
+          }
+          case 'list_audit': {
+            const items = auditItems(args.filter as AuditFilter);
+            return { items: items.slice(0, 100), nextBefore: items.length > 100 ? items[99].id : null };
+          }
+          case 'clear_audit': {
+            auditEvents = args.connectionId ? auditEvents.filter(item => item.profileId !== args.connectionId) : [];
+            return;
+          }
+          case 'export_audit': exportedAudits.push(auditItems(args.filter as AuditFilter)); return true;
           case 'save_profile': {
             const { profile } = args.request as { profile: typeof example };
             profiles = [...profiles.filter((item: typeof example) => item.id !== profile.id), profile];
@@ -209,7 +282,14 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
           case 'choose_sqlite_file': return 'C:\\fixtures\\orders.sqlite';
           case 'restore_workspace':
             if (failRestore) throw { code: 'workspace', message: 'The workspace could not be read.', retryable: false };
-            return JSON.parse(localStorage.getItem('rowquill.fixture.workspace') ?? 'null');
+            {
+              const snapshot = JSON.parse(localStorage.getItem('rowquill.fixture.workspace') ?? 'null') as { tabs: unknown[] } | null;
+              if (snapshot && localStorage.getItem('rowquill.fixture.hidden') === 'next') {
+                localStorage.setItem('rowquill.fixture.hidden', JSON.stringify(snapshot.tabs));
+                snapshot.tabs = [];
+              }
+              return snapshot && { ...snapshot, hiddenDrafts: !!localStorage.getItem('rowquill.fixture.hidden') };
+            }
           case 'productivity_settings':
             await settingsReady;
             return JSON.parse(localStorage.getItem('rowquill.fixture.productivity') ?? '{"snippets":[],"bookmarks":[],"keymap":{}}');
@@ -438,7 +518,42 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             let position = 0;
             return [...new Set(Array.from(String(args.sql).matchAll(/(?<!:):([a-z_]\w*)|\?/gi), match => match[1] ?? `?${++position}`))];
           }
-          case 'production_query_risks': return /\bDELETE\b/i.test(String(args.sql)) && !/\bWHERE\b/i.test(String(args.sql)) ? ['deleteWithoutWhere'] : [];
+          case 'prepare_write': {
+            const { sessionId, tabId, sql, mode, parameters, selection, previewRequested } = args.request as {
+              sessionId: string; tabId: string; sql: string; mode: string; parameters?: unknown; selection?: unknown; previewRequested?: boolean;
+            };
+            if (staleSessions.has(sessionId)) throw { code: 'target_changed', message: 'The connection target changed.', retryable: false };
+            const profile = profiles.find((item: typeof example) => item.id === sessionConnections.get(sessionId));
+            const production = profile?.environment === 'production';
+            const update = /\bUPDATE\b/i.test(sql);
+            const deletion = /\bDELETE\b/i.test(sql);
+            const commit = /\bCOMMIT\b/i.test(sql);
+            if (safetyFixture && production && (update || deletion || commit) && leaseExpiry <= performance.now()) {
+              logWrite(profile.id, 'blocked');
+              throw { code: 'production_locked', message: 'Production is locked. Verify the target and unlock it before writing.', retryable: false };
+            }
+            if (!(update || deletion || commit) || !production && !previewRequested) return null;
+            const where = /\bWHERE\b/i.test(sql);
+            const count = /\bid\s*<=\s*(\d+)/i.exec(sql)?.[1] ?? '1';
+            const timeout = /\bslow\b/i.test(sql);
+            const supported = (update || deletion) && mode === 'statement' && !timeout;
+            const reasons = !where && (update || deletion) ? [update ? 'updateWithoutWhere' : 'deleteWithoutWhere'] : [];
+            const reviewId = crypto.randomUUID();
+            writeReviews.set(reviewId, {
+              scope: JSON.stringify([sessionId, tabId, sql, mode, parameters, selection]),
+              expiry: performance.now() + reviewLifetime,
+            });
+            return {
+              reviewId, expiresInMs: reviewLifetime, confirmationRequired: true, threshold: production ? '100' : null,
+              guardWarning: production && (!supported || Number(count) > 100), reasons,
+              impact: { count: supported ? { kind: 'exact', value: count } : { kind: 'unknown' },
+                operation: update ? 'update' : deletion ? 'delete' : null, columns: supported ? ['id', 'status'] : [],
+                changedColumns: update ? ['status'] : [],
+                rows: supported ? Array.from({ length: Math.min(50, Number(count)) }, (_, index) =>
+                  ({ before: [String(index + 1), 'pending'], proposed: update ? ['sent'] : null })) : [],
+                limitations: supported ? [] : [timeout ? 'timeout' : 'unpredictableSql'] },
+            };
+          }
           case 'open_session': {
             sessionAlive = true;
             openedReadOnly.push(args.readOnly === true);
@@ -474,12 +589,31 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
             } };
           }
           case 'session_alive': return sessionAlive;
-          case 'transaction_status': return entraTransaction ? 'inTransaction' : 'idle';
+          case 'transaction_status': return entraTransaction ? 'inTransaction' : sessionStatuses.get(String(args.sessionId)) ?? 'idle';
           case 'ack_rows': pending.get(String(args.runId))?.(); return;
           case 'start_query': {
-            const { runId, sessionId, sql, mode, dangerConfirmed, parameters } = args.request as { runId: string; sessionId: string; sql: string; mode?: string; dangerConfirmed?: boolean; parameters?: unknown };
+            const { runId, sessionId, tabId, sql, mode, reviewId, parameters, selection } = args.request as {
+              runId: string; sessionId: string; tabId: string; sql: string; mode?: string; reviewId?: string; parameters?: unknown; selection?: unknown;
+            };
+            const connection = sessionConnections.get(sessionId);
+            const mutation = /\b(?:UPDATE|DELETE|COMMIT|INSERT|DROP|TRUNCATE)\b/i.test(sql);
+            if (connection && safetyFixture && mutation) {
+              if (environment === 'production' && leaseExpiry <= performance.now()) {
+                logWrite(connection, 'blocked');
+                throw { code: 'production_locked', message: 'Production is locked. Verify the target and unlock it before writing.', retryable: false };
+              }
+              logWrite(connection, 'succeeded');
+            }
+            if (reviewId) {
+              const review = writeReviews.get(reviewId);
+              if (!review || review.expiry <= performance.now() ||
+                review.scope !== JSON.stringify([sessionId, tabId, sql, mode, parameters, selection])) {
+                throw { code: 'write_review_expired', message: 'Review the write again.', retryable: true };
+              }
+              writeReviews.delete(reviewId);
+            }
             engineCalls.push('run ' + mode);
-            queryRequests.push({ sql, dangerConfirmed, ...(parameters && typeof parameters === 'object' ? { parameters } : {}) });
+            queryRequests.push({ sql, ...(reviewId ? { reviewId } : {}), ...(parameters && typeof parameters === 'object' ? { parameters } : {}) });
             const deliver = (args.channel as { onmessage: (message: unknown) => void }).onmessage;
             if (failScript && mode === 'script') {
               pending.set(runId, () => {
@@ -493,10 +627,17 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
               return;
             }
             if (holdQuery) {
+              const profile = profiles.find((item: typeof example) => item.id === sessionConnections.get(sessionId));
+              const timeoutSeconds = profile?.queryTimeoutSeconds ?? 120;
+              deliver({ type: 'started', runId, timeoutSeconds, deadlineAtMs: Date.now() + timeoutSeconds * 1_000 });
               finishQuery = (status, options) => {
                 finishQuery = undefined;
                 invocations.push(`query ${status}`);
-                deliver({ type: 'finished', runId, status, elapsedMs: 12, displayedRows: 0, truncated: false, affectedRows: null, error: null, sessionClosed: false, sessionStatus: 'idle', ...options });
+                const { transactions = [], ...summary } = options ?? {};
+                for (const event of transactions) deliver({ type: 'transaction', runId, event: { ...event, sessionId } });
+                const sessionStatus = summary.sessionStatus ?? sessionStatuses.get(sessionId) ?? 'idle';
+                sessionStatuses.set(sessionId, sessionStatus);
+                deliver({ type: 'finished', runId, status, elapsedMs: 12, displayedRows: 0, truncated: false, affectedRows: null, error: null, sessionClosed: false, sessionStatus, ...summary });
               };
               deliver({ type: 'resultStarted', runId, resultIndex: 0, columns: ['n'] });
               return;
@@ -530,6 +671,12 @@ export async function mountFixture(page: Page, options: { large?: boolean; empty
                 deliver({ type: 'rows', runId, resultIndex, rows, batchSeq: batchSeq++, emittedAtMs });
               };
               emit();
+              return;
+            }
+            if (maskedResult) {
+              deliver({ type: 'resultStarted', runId, resultIndex: 0, columns: ['duplicate', 'duplicate', 'note'] });
+              deliver({ type: 'rows', runId, resultIndex: 0, batchSeq: 0, rows: [['44', '•••• 1234', null]], masked: [[0, 1]] });
+              deliver({ type: 'finished', runId, status: 'succeeded', elapsedMs: 5, displayedRows: 1, truncated: false, affectedRows: '1', error: null, sessionClosed: false, sessionStatus: 'idle' });
               return;
             }
             const columns = large ? ['n', 'customer', ...Array.from({ length: 10 }, (_, index) => `column_${index + 3}`)] : ['n', 'customer'];

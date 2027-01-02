@@ -166,6 +166,41 @@ fn comment_end(text: &str, i: usize, engine: Engine) -> Result<usize, AppError> 
     }
 }
 
+pub(crate) fn leading_keywords(mut sql: &str, engine: Engine) -> [String; 3] {
+    sql = sql.trim_start_matches(|ch: char| ch == ';' || ch.is_ascii_whitespace());
+    std::array::from_fn(|_| {
+        loop {
+            sql = sql.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
+            if sql.is_empty() {
+                return String::new();
+            }
+            if line_comment(sql.as_bytes(), 0, engine) {
+                sql = sql.find(['\r', '\n']).map_or("", |end| &sql[end..]);
+            } else if sql.starts_with("/*") {
+                let Ok(end) = comment_end(sql, 0, engine) else {
+                    sql = "";
+                    return String::new();
+                };
+                if engine == Engine::Mysql && sql.starts_with("/*!") {
+                    let code = sql[3..end - 2].trim_start_matches(|ch: char| {
+                        ch.is_ascii_digit() || ch.is_ascii_whitespace()
+                    });
+                    if !code.is_empty() {
+                        sql = code;
+                        continue;
+                    }
+                }
+                sql = &sql[end..];
+            } else {
+                let end = word_end(sql.as_bytes(), 0);
+                let word = sql[..end].to_ascii_uppercase();
+                sql = if end == 0 { "" } else { &sql[end..] };
+                return word;
+            }
+        }
+    })
+}
+
 fn quoted_end(
     text: &str,
     i: usize,
@@ -191,7 +226,6 @@ fn quoted_end(
     Ok(Some(end))
 }
 
-#[cfg(any(feature = "desktop", test))]
 fn expects_value(word: &str) -> bool {
     // PostgreSQL keywords that a value can follow, so a ? after them is a parameter.
     const WORDS: &str = " all and as between by case date default distinct else escape first for from having ilike in \
@@ -200,7 +234,6 @@ fn expects_value(word: &str) -> bool {
     WORDS.contains(&format!(" {} ", word.to_ascii_lowercase()))
 }
 
-#[cfg(any(feature = "desktop", test))]
 pub(crate) fn parameter_ranges(
     sql: &str,
     engine: Engine,

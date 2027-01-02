@@ -20,6 +20,14 @@ pub struct WorkspaceSnapshot {
     pub active_id: String,
     pub tabs: Vec<Draft>,
     pub layout: Layout,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden_drafts: bool,
+}
+
+#[derive(Default, Serialize)]
+pub struct ReleasedData {
+    pub drafts: Vec<Draft>,
+    pub bookmarks: Vec<Bookmark>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,12 +147,13 @@ fn now_millis() -> i64 {
 }
 
 #[derive(Clone)]
-pub struct Workspace(Arc<Mutex<Connection>>);
+pub struct Workspace(Arc<Mutex<Connection>>, crate::masking::MaskRegistry);
 
 const HISTORY_LIMIT: i64 = 5_000;
+const HIDDEN_HISTORY: &str = "EXISTS(SELECT 1 FROM safety_policies s WHERE s.profile_id = h.connection_id AND s.masking_review_required = 1)";
 const HISTORY_MATCH: &str = "
     (?1 IS NULL OR h.connection_id = ?1)
-    AND (?2 = '' OR instr(lower(h.sql), lower(?2)) > 0)
+    AND (?2 = '' OR (NOT EXISTS(SELECT 1 FROM safety_policies s WHERE s.profile_id = h.connection_id AND s.masking_review_required = 1) AND instr(lower(h.sql), lower(?2)) > 0))
     AND (?3 IS NULL OR h.started_at >= ?3)
     AND (?4 IS NULL OR h.started_at < ?4)
     AND (?5 IS NULL OR r.status = ?5)";
@@ -188,7 +197,7 @@ pub struct Snippet {
     pub sql: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bookmark {
     pub tab_id: String,
@@ -205,6 +214,14 @@ fn invalid_workspace() -> AppError {
 }
 
 impl Workspace {
+    fn masking_held(database: &Connection, profile: &str) -> Result<bool, AppError> {
+        database.query_row(
+            "SELECT EXISTS(SELECT 1 FROM safety_policies WHERE profile_id = ?1 AND masking_review_required = 1)",
+            [profile],
+            |row| row.get(0),
+        ).map_err(sqlite_error)
+    }
+
     #[cfg(feature = "desktop")]
     pub(crate) fn parameter_presets(
         &self,
@@ -248,16 +265,59 @@ impl Workspace {
     }
 
     pub fn open(path: &Path) -> Result<Self, AppError> {
-        Ok(Self(Arc::new(Mutex::new(storage::open(path)?))))
+        Ok(Self(
+            Arc::new(Mutex::new(storage::open(path)?)),
+            Default::default(),
+        ))
     }
 
-    fn db(&self) -> Result<MutexGuard<'_, Connection>, AppError> {
+    pub(crate) fn masking_lease(
+        &self,
+        profile_id: &str,
+    ) -> Result<crate::masking::MaskLease, AppError> {
+        self.1.read(profile_id, || {
+            let json: Option<String> = self
+                .db()?
+                .query_row(
+                    "SELECT masking_json FROM safety_policies WHERE profile_id = ?1",
+                    [profile_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sqlite_error)?;
+            let policy: Option<crate::masking::MaskPolicy> =
+                serde_json::from_str(json.as_deref().unwrap_or("null")).map_err(|_| {
+                    AppError::new(
+                        "mask_rule",
+                        "The saved data masking policy is invalid.",
+                        false,
+                    )
+                })?;
+            if let Some(policy) = &policy {
+                policy.validate()?;
+            }
+            Ok(policy)
+        })
+    }
+
+    pub(crate) fn update_masking<T>(
+        &self,
+        profile_id: &str,
+        save: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        self.1.update(profile_id, save)
+    }
+
+    pub(crate) fn masking_stamp(&self) -> Result<crate::masking::MaskLease, AppError> {
+        self.1.read("", || Ok(None))
+    }
+
+    pub(crate) fn db(&self) -> Result<MutexGuard<'_, Connection>, AppError> {
         self.0.lock().map_err(|_| invalid_workspace())
     }
 
-    pub fn productivity(&self) -> Result<ProductivitySettings, AppError> {
-        let stored: Option<String> = self
-            .db()?
+    fn stored_productivity(database: &Connection) -> Result<ProductivitySettings, AppError> {
+        let stored: Option<String> = database
             .query_row(
                 "SELECT settings FROM productivity WHERE singleton=1",
                 [],
@@ -271,8 +331,58 @@ impl Workspace {
         )
     }
 
+    fn protected_bookmarks(
+        database: &Connection,
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        let mut statement = database
+            .prepare("SELECT draft_id FROM masked_drafts")
+            .map_err(sqlite_error)?;
+        let mut hidden = statement
+            .query_map([], |row| row.get(0))
+            .map_err(sqlite_error)?
+            .collect::<Result<std::collections::HashSet<_>, _>>()
+            .map_err(sqlite_error)?;
+        if let Some(snapshot) = Self::load_snapshot(database)? {
+            for draft in snapshot.tabs {
+                if Self::masking_held(database, &draft.connection_id)? {
+                    hidden.insert(draft.id);
+                }
+            }
+        }
+        Ok(hidden)
+    }
+
+    pub fn productivity(&self) -> Result<ProductivitySettings, AppError> {
+        let database = self.db()?;
+        let mut settings = Self::stored_productivity(&database)?;
+        let hidden = Self::protected_bookmarks(&database)?;
+        settings
+            .bookmarks
+            .retain(|mark| !hidden.contains(&mark.tab_id));
+        Ok(settings)
+    }
+
     pub fn save_productivity(&self, settings: &ProductivitySettings) -> Result<(), AppError> {
-        let json = serde_json::to_string(settings).map_err(|_| invalid_workspace())?;
+        let database = self.db()?;
+        let hidden = Self::protected_bookmarks(&database)?;
+        let mut value = serde_json::to_value(settings).map_err(|_| invalid_workspace())?;
+        if !hidden.is_empty() {
+            let bookmarks = settings
+                .bookmarks
+                .iter()
+                .filter(|mark| !hidden.contains(&mark.tab_id))
+                .cloned()
+                .chain(
+                    Self::stored_productivity(&database)?
+                        .bookmarks
+                        .into_iter()
+                        .filter(|mark| hidden.contains(&mark.tab_id)),
+                )
+                .collect::<Vec<_>>();
+            value["bookmarks"] =
+                serde_json::to_value(bookmarks).map_err(|_| invalid_workspace())?;
+        }
+        let json = serde_json::to_string(&value).map_err(|_| invalid_workspace())?;
         if settings.snippets.len() > 100
             || settings.bookmarks.len() > 200
             || settings.keymap.len() > 100
@@ -284,7 +394,7 @@ impl Workspace {
                 false,
             ));
         }
-        self.db()?.execute("INSERT INTO productivity (singleton,settings) VALUES (1,?1) ON CONFLICT(singleton) DO UPDATE SET settings=excluded.settings", [json]).map_err(sqlite_error)?;
+        database.execute("INSERT INTO productivity (singleton,settings) VALUES (1,?1) ON CONFLICT(singleton) DO UPDATE SET settings=excluded.settings", [json]).map_err(sqlite_error)?;
         Ok(())
     }
 
@@ -294,13 +404,16 @@ impl Workspace {
             return Err(invalid_workspace());
         }
         let serialized = serde_json::to_string(snapshot).map_err(|_| invalid_workspace())?;
-        self.db()?.execute("INSERT INTO workspace (singleton, snapshot) VALUES (1, ?1) ON CONFLICT(singleton) DO UPDATE SET snapshot = excluded.snapshot", [serialized]).map_err(sqlite_error)?;
+        Self::store_snapshot(&*self.db()?, &serialized)
+    }
+
+    fn store_snapshot(database: &Connection, serialized: &str) -> Result<(), AppError> {
+        database.execute("INSERT INTO workspace (singleton, snapshot) VALUES (1, ?1) ON CONFLICT(singleton) DO UPDATE SET snapshot = excluded.snapshot", [serialized]).map_err(sqlite_error)?;
         Ok(())
     }
 
-    pub fn restore(&self) -> Result<Option<WorkspaceSnapshot>, AppError> {
-        let text: Option<String> = self
-            .db()?
+    fn load_snapshot(database: &Connection) -> Result<Option<WorkspaceSnapshot>, AppError> {
+        let text: Option<String> = database
             .query_row(
                 "SELECT snapshot FROM workspace WHERE singleton = 1",
                 [],
@@ -310,6 +423,111 @@ impl Workspace {
             .map_err(sqlite_error)?;
         text.map(|text| serde_json::from_str(&text).map_err(|_| invalid_workspace()))
             .transpose()
+    }
+
+    /// Moves drafts of connections whose masking changed aside until the user reviews them.
+    pub fn restore(&self) -> Result<Option<WorkspaceSnapshot>, AppError> {
+        let mut database = self.db()?;
+        let transaction = database.transaction().map_err(sqlite_error)?;
+        let Some(mut snapshot) = Self::load_snapshot(&transaction)? else {
+            return Ok(None);
+        };
+        let mut held = Vec::new();
+        for draft in std::mem::take(&mut snapshot.tabs) {
+            if Self::masking_held(&transaction, &draft.connection_id)? {
+                held.push(draft);
+            } else {
+                snapshot.tabs.push(draft);
+            }
+        }
+        for draft in &held {
+            let json = serde_json::to_string(draft).map_err(|_| invalid_workspace())?;
+            transaction.execute("INSERT OR REPLACE INTO masked_drafts(profile_id,draft_id,draft_json) VALUES (?1,?2,?3)", params![draft.connection_id, draft.id, json]).map_err(sqlite_error)?;
+        }
+        if !held.is_empty() {
+            if !snapshot.tabs.iter().any(|tab| tab.id == snapshot.active_id) {
+                snapshot.active_id = snapshot
+                    .tabs
+                    .first()
+                    .map(|tab| tab.id.clone())
+                    .unwrap_or_default();
+            }
+            let serialized = serde_json::to_string(&snapshot).map_err(|_| invalid_workspace())?;
+            Self::store_snapshot(&transaction, &serialized)?;
+        }
+        snapshot.hidden_drafts = transaction
+            .query_row("SELECT EXISTS(SELECT 1 FROM masked_drafts)", [], |row| {
+                row.get(0)
+            })
+            .map_err(sqlite_error)?;
+        transaction.commit().map_err(sqlite_error)?;
+        Ok(Some(snapshot))
+    }
+
+    /// Ends the hold that a masking change placed on saved SQL, either returning or deleting it.
+    pub fn release_hidden(&self, profile_id: &str, keep: bool) -> Result<ReleasedData, AppError> {
+        let mut database = self.db()?;
+        let transaction = database.transaction().map_err(sqlite_error)?;
+        let drafts = {
+            let mut statement = transaction
+                .prepare(
+                    "SELECT draft_json FROM masked_drafts WHERE profile_id = ?1 ORDER BY rowid",
+                )
+                .map_err(sqlite_error)?;
+            statement
+                .query_map([profile_id], |row| row.get::<_, String>(0))
+                .map_err(sqlite_error)?
+                .map(|json| {
+                    serde_json::from_str::<Draft>(&json.map_err(sqlite_error)?)
+                        .map_err(|_| invalid_workspace())
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut settings = Self::stored_productivity(&transaction)?;
+        let (bookmarks, others) = std::mem::take(&mut settings.bookmarks)
+            .into_iter()
+            .partition(|mark| drafts.iter().any(|draft| draft.id == mark.tab_id));
+        if !keep {
+            settings.bookmarks = others;
+            let json = serde_json::to_string(&settings).map_err(|_| invalid_workspace())?;
+            transaction
+                .execute(
+                    "UPDATE productivity SET settings = ?1 WHERE singleton = 1",
+                    [json],
+                )
+                .map_err(sqlite_error)?;
+            for table in ["query_history", "plans"] {
+                transaction
+                    .execute(
+                        &format!("DELETE FROM {table} WHERE connection_id = ?1"),
+                        [profile_id],
+                    )
+                    .map_err(sqlite_error)?;
+            }
+            delete_unlinked_runs(&transaction)?;
+        }
+        transaction
+            .execute(
+                "DELETE FROM masked_drafts WHERE profile_id = ?1",
+                [profile_id],
+            )
+            .map_err(sqlite_error)?;
+        transaction
+            .execute(
+                "UPDATE safety_policies SET masking_review_required = 0 WHERE profile_id = ?1",
+                [profile_id],
+            )
+            .map_err(sqlite_error)?;
+        transaction.commit().map_err(sqlite_error)?;
+        Ok(if keep {
+            ReleasedData { drafts, bookmarks }
+        } else {
+            ReleasedData::default()
+        })
+    }
+
+    pub(crate) fn review_required(&self, profile_id: &str) -> Result<bool, AppError> {
+        Self::masking_held(&*self.db()?, profile_id)
     }
 
     pub fn save_plan(&self, plan: &NewPlan) -> Result<i64, AppError> {
@@ -335,6 +553,13 @@ impl Workspace {
         }
         let mut database = self.db()?;
         let transaction = database.transaction().map_err(sqlite_error)?;
+        if Self::masking_held(&transaction, &plan.connection_id)? {
+            return Err(AppError::new(
+                "mask_operation",
+                "Saved plans for this connection are hidden by data masking.",
+                false,
+            ));
+        }
         let count: i64 = transaction
             .query_row("SELECT count(*) FROM plans", [], |row| row.get(0))
             .map_err(sqlite_error)?;
@@ -368,7 +593,8 @@ impl Workspace {
         let database = self.db()?;
         let mut statement = database
             .prepare(
-                "SELECT id, connection_label, substr(sql, 1, 200), created_at FROM plans
+                "SELECT id, connection_label, CASE WHEN EXISTS(SELECT 1 FROM safety_policies s WHERE s.profile_id = plans.connection_id AND s.masking_review_required = 1)
+                 THEN 'Hidden by data masking' ELSE substr(sql, 1, 200) END, created_at FROM plans
                  WHERE connection_id = ?1 AND engine = ?2 ORDER BY id DESC",
             )
             .map_err(sqlite_error)?;
@@ -387,14 +613,21 @@ impl Workspace {
     }
 
     pub fn plan(&self, id: i64) -> Result<SavedPlan, AppError> {
-        let (connection_label, sql, created_at, json): (String, String, i64, String) = self
-            .db()?
+        let database = self.db()?;
+        let (profile, connection_label, sql, created_at, json): (String, String, String, i64, String) = database
             .query_row(
-                "SELECT connection_label, sql, created_at, plan FROM plans WHERE id = ?1",
+                "SELECT connection_id, connection_label, sql, created_at, plan FROM plans WHERE id = ?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .map_err(sqlite_error)?;
+        if Self::masking_held(&database, &profile)? {
+            return Err(AppError::new(
+                "mask_operation",
+                "This saved plan is hidden by data masking.",
+                false,
+            ));
+        }
         Ok(SavedPlan {
             id,
             connection_label,
@@ -499,7 +732,7 @@ impl Workspace {
         let database = self.db()?;
         let mut statement = database
             .prepare(&format!(
-                "SELECT h.id, h.connection_id, h.connection_label, h.sql, h.started_at, r.status,
+                "SELECT h.id, h.connection_id, h.connection_label, CASE WHEN {HIDDEN_HISTORY} THEN 'Hidden by data masking' ELSE h.sql END, h.started_at, r.status,
                     r.duration_ms, r.displayed_rows, r.affected_rows, r.truncated, r.error_code, r.statements_json
                 FROM query_history h LEFT JOIN query_runs r ON r.history_id = h.id
                 WHERE {HISTORY_MATCH} AND (?6 IS NULL OR (h.started_at, h.id) < (?6, ?7))

@@ -1,24 +1,29 @@
 import { CircleAlert, Clock3, Database, FileCode2, FolderOpen, PanelLeft, Play, Plus, Save, Shield, Square, Table2, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ConnectionDialog, removeConfirmation } from '../features/connections/ConnectionDialog';
+import { ProductionLock } from '../features/connections/ProductionLock';
+import { SafetySettingsDialog } from '../features/connections/SafetySettingsDialog';
 import { Welcome } from '../features/connections/Welcome';
 import { PlpgsqlDebugger } from '../features/debugger/PlpgsqlDebugger';
 import { connectionRequiresReconnect, engineNames, engineOf, environmentLabels } from '../features/connections/connections';
 import { exportSqlText, importSqlText } from '../features/editor/sqlText';
 import { sessionLabels, TransactionControls } from '../features/editor/TransactionControls';
+import { QueryCountdown, TransactionTimeline } from '../features/editor/TransactionTimeline';
 import { SnippetsPanel } from '../features/editor/SnippetsPanel';
 import { TemplateLibrary } from '../features/editor/TemplateLibrary';
-import type { QueryTemplate, TemplateChange } from '../ipc/contracts';
+import type { QueryTemplate, ReleasedData, TemplateChange } from '../ipc/contracts';
 import { SqlIdeDialog, type IdeRequest } from '../features/editor/SqlIdeDialog';
 import { QueryParametersDialog } from '../features/editor/QueryParametersDialog';
 import { applySqlEdits } from '../features/editor/sqlEdits';
 import { ExplainConfirmation } from '../features/explain/ExplainPanel';
+import { ImpactPreview } from '../features/editor/ImpactPreview';
 import { Explorer } from '../features/explorer/Explorer';
 import { GenerateSql, type GenerateRequest } from '../features/explorer/GenerateSql';
 import { ObjectDetails } from '../features/explorer/ObjectDetails';
 import { objectKey, qualifiedName } from '../features/explorer/objectSearch';
 import { useGridPreferences } from '../features/explorer/useGridPreferences';
 import { HistoryPanel } from '../features/history/HistoryPanel';
+import { AuditPanel } from '../features/history/AuditPanel';
 import { CrossSource } from '../features/operations/CrossSource';
 import { GitWorkspace } from '../features/operations/GitWorkspace';
 import { ServerActivity } from '../features/operations/ServerActivity';
@@ -68,6 +73,9 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchSeed, setSearchSeed] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [safetyConnection, setSafetyConnection] = useState<string>();
+  const [protectedBookmarks, setProtectedBookmarks] = useState<ReadonlySet<string>>(() => new Set());
   const [closedTabs, setClosedTabs] = useState<ClosedDraft[]>([]);
   const reopeningTab = useRef(false);
   const [catalogEpoch, setCatalogEpoch] = useState(0);
@@ -156,24 +164,32 @@ export function App() {
   const { onDebug, ...explorerActions } = explorerHandlers;
 
   function restore(snapshot: WorkspaceSnapshot) {
+    setLayout(normalizeLayout(snapshot.layout));
+    if (!snapshot.tabs.length) return;
     setTabs(snapshot.tabs.map(draft => ({ ...draft, restored: true, result: emptyResult })));
     setActiveId(snapshot.activeId);
-    setLayout(normalizeLayout(snapshot.layout));
     tabCounter.current = Math.max(1, ...snapshot.tabs.map(item => Number(/^Console (\d+)$/.exec(item.title)?.[1] ?? 0)));
   }
   const profile = profiles.find(item => item.id === tab.connectionId);
+  const safetyProfile = profiles.find(item => item.id === safetyConnection);
   const engine = engineOf(profile);
   const postgresTools = engine === 'postgres';
   const { theme } = layout;
   const locale = settings.locale ?? 'en-US';
   const strings = localizedStrings(locale);
   const t = (message: string) => localizeMessage(message, locale);
-  const consoles = useConsoleSessions({ profiles, currentTab: id => openTabs.current.find(item => item.id === id), changeTab, notify: setNotice, t });
+  const consoles = useConsoleSessions({ profiles, tabs, currentTab: id => openTabs.current.find(item => item.id === id), changeTab, notify: setNotice, t });
   const setExplorerHidden = (update: (current: boolean) => boolean) => setLayout(current => ({ ...current, explorerHidden: update(current.explorerHidden) }));
   const toggleTheme = () => setLayout(current => ({ ...current, theme: current.theme === 'dark' ? 'light' : 'dark' }));
 
   useLayoutEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('rowquill.theme', theme); }, [theme]);
   useLayoutEffect(() => { document.documentElement.lang = locale; }, [locale]);
+
+  useEffect(() => {
+    if (!ipc.desktopAvailable) return;
+    const listener = ipc.onSafetyEvent('safety-warning', setNotice);
+    return () => { void listener.then(unlisten => unlisten(), () => {}); };
+  }, []);
 
   useEffect(() => {
     if (!ipc.desktopAvailable) return;
@@ -210,6 +226,38 @@ export function App() {
   }, []);
 
   useLayoutEffect(() => { consoles.acknowledge(tabs); }, [tabs]);
+
+  useEffect(() => {
+    if (!ipc.desktopAvailable) return;
+    const invalidate = (connectionId: string, masking: boolean) => {
+      const affected = openTabs.current.filter(item => item.connectionId === connectionId);
+      consoles.invalidateData(connectionId, affected);
+      setTabs(items => items.map(item => item.connectionId === connectionId ? {
+        ...item, result: emptyResult, resultId: undefined, resultSource: undefined, pinned: undefined, comparing: false,
+        plan: undefined, planSource: undefined, issue: undefined, generatedBindings: undefined, referenceFilters: undefined, queryDeadline: undefined,
+      } : item));
+      setTableRevisions(current => ({ ...current, [connectionId]: (current[connectionId] ?? 0) + 1 }));
+      for (const item of affected) if (!tableWrites.current.has(item.id)) markTableDirty(item.id, false);
+      setOperations(current => current === 'activity' || current === 'cross-source' ? undefined : current);
+      setSchemaTools(undefined);
+      setDetails(current => current?.connectionId === connectionId ? undefined : current);
+      setGenerate(current => current?.object.connectionId === connectionId ? undefined : current);
+      setDataTools(undefined);
+      if (dataToolBusy.current) void ipc.cancelTableExport().catch(() => {});
+      setDebuggerPanel(current => current?.object.connectionId === connectionId ? undefined : current);
+      setHistoryOpen(false);
+      setPaletteHistory(current => current.filter(item => item.connectionId !== connectionId));
+      if (masking) {
+        setSnippetsOpen(false);
+        setProtectedBookmarks(current => new Set([...current, ...affected.map(item => item.id)]));
+        setClosedTabs(current => current.filter(item => item.connectionId !== connectionId));
+        setNotice(localizeMessage('Data masking changed. Previous results and saved previews were hidden. Files and clipboard contents already copied remain available.', persistence.locale()));
+      }
+    };
+    const listeners = [ipc.onSafetyEvent('safety-data-invalidated', id => invalidate(id, false)),
+      ipc.onSafetyEvent('safety-masking-changed', id => invalidate(id, true))];
+    return () => { for (const listener of listeners) void listener.then(unlisten => unlisten()).catch(() => {}); };
+  }, []);
 
   useEffect(() => {
     if (!ipc.desktopAvailable) return;
@@ -469,7 +517,14 @@ export function App() {
     } catch (error) { setNotice(errorMessage(error)); }
   }
 
-  async function saveConnection(connection: ConnectionProfile, credential: Parameters<typeof ipc.saveProfile>[1], sshCredential?: Parameters<typeof ipc.saveProfile>[2], entraReceipt?: string) {
+  function showReleased(connectionId: string, { drafts, bookmarks }: ReleasedData) {
+    const open = new Set(openTabs.current.filter(item => item.connectionId === connectionId).map(item => item.id));
+    setProtectedBookmarks(current => new Set([...current].filter(id => !open.has(id))));
+    if (drafts.length) setTabs(items => [...items, ...drafts.map(draft => ({ ...draft, restored: true, result: emptyResult }))]);
+    if (bookmarks.length) updateSettings(current => ({ ...current, bookmarks: [...current.bookmarks, ...bookmarks] }));
+  }
+
+  async function saveConnection(connection: ConnectionProfile, credential: Parameters<typeof ipc.saveProfile>[1], sshCredential?: Parameters<typeof ipc.saveProfile>[2], entraReceipt?: string, targetConfirmation?: string) {
     const previous = form?.profile;
     const reconnect = previous && (connectionRequiresReconnect(previous, connection) || credential.kind !== 'keep' || (sshCredential && sshCredential.kind !== 'keep') || !!entraReceipt);
     if (reconnect && tabs.some(item => item.connectionId === connection.id && (consoles.isBusy(item.id) || tableWrites.current.has(item.id)))) {
@@ -479,7 +534,7 @@ export function App() {
       throw new Error('Apply or discard the pending table edits before changing this connection.');
     }
     if (reconnect) await requireClosedTransactions(connection.id);
-    const saved = await ipc.saveProfile(connection, credential, sshCredential, entraReceipt);
+    const saved = await ipc.saveProfile(connection, credential, sshCredential, entraReceipt, targetConfirmation);
     if (previous) setCatalogEpoch(epoch => epoch + 1);
     if (reconnect) {
       tabs.filter(item => item.connectionId === saved.id).forEach(item => consoles.forgetSession(item.id));
@@ -577,6 +632,9 @@ export function App() {
   actions.register({ id: 'server-activity', group: 'tools', labelKey: 'serverActivity', shortcut: 'Mod+Alt+A', isEnabled: () => canInspectActivity, disabledReason: () => t('Choose PostgreSQL or MySQL to inspect server sessions.'), run: () => setOperations('activity') });
   actions.register({ id: 'cross-source', group: 'tools', labelKey: 'crossSource', shortcut: 'Mod+Alt+J', isEnabled: () => ipc.desktopAvailable && profiles.length >= 2, disabledReason: () => t('Add two connections to join data across sources.'), run: () => setOperations('cross-source') });
   actions.register({ id: 'history', group: 'history', labelKey: 'history', shortcut: isMac() ? 'Mod+Shift+H' : 'Mod+Alt+H', isEnabled: () => ipc.desktopAvailable, run: () => setHistoryOpen(true) });
+  actions.register({ id: 'local-audit', group: 'history', labelKey: 'auditLog', isEnabled: () => ipc.desktopAvailable, run: () => setAuditOpen(true) });
+  actions.register({ id: 'connection-safety', group: 'settings', labelKey: 'connectionSafety', isEnabled: () => ipc.desktopAvailable && !!profile,
+    run: () => { if (profile) setSafetyConnection(profile.id); } });
   actions.register({ id: 'format', group: 'sql', labelKey: 'format', shortcut: 'Mod+Alt+L', isEnabled: () => postgresTools && ipc.desktopAvailable && !tab.table && !tab.preview && !!tab.text.trim(), disabledReason: () => !postgresTools ? postgresOnly : '', run: () => void formatDocument() });
   actions.register({ id: 'inspect-sql', group: 'sql', labelKey: 'inspectSql', shortcut: 'Alt+Enter', isEnabled: () => canInspect, run: () => openIde('inspect') });
   actions.register({ id: 'rename-sql', group: 'sql', labelKey: 'renameSql', shortcut: 'Mod+Alt+R', isEnabled: () => canInspect && postgresTools, disabledReason: () => !postgresTools ? postgresOnly : '', run: () => openIde('rename') });
@@ -611,7 +669,8 @@ export function App() {
     actions.register({ id: 'favorite-' + index, group: 'workspace', labelKey: 'findObject', label: t('Favorite') + ' · ' + name,
       keywords: source.label + ' ' + object.name, isEnabled: () => true, run: () => void openFavorite(object) });
   });
-  settings.bookmarks.forEach((mark, index) => {
+  const visibleBookmarks = settings.bookmarks.filter(mark => !protectedBookmarks.has(mark.tabId));
+  visibleBookmarks.forEach((mark, index) => {
     actions.register({ id: 'saved-bookmark-' + index, group: 'snippets', labelKey: 'bookmark', label: t('SQL bookmark') + ' · ' + mark.label,
       isEnabled: () => tabs.some(item => item.id === mark.tabId), run: () => jump(mark) });
   });
@@ -648,9 +707,11 @@ export function App() {
   return <LocaleContext.Provider value={locale}>
     <WorkspaceShell activeTabId={tab.id} environment={profile?.environment} ink={inkState(tab)} actions={actions} explorerHidden={layout.explorerHidden} layout={layout} onLayout={dimensions => setLayout(current => ({ ...current, ...dimensions }))}
       onPalette={() => { if (ipc.desktopAvailable) void ipc.listHistory().then(page => setPaletteHistory(page.items)).catch(() => {}); }}
-      context={<span className="context-label" title={profile ? engine === 'sqlite' ? profile.sqlitePath : `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? t(environmentLabels[profile.environment]) : t('No connection')}{profile?.ssh && <small>SSH</small>}</span>}
+      context={<span className="context-label" title={profile ? engine === 'sqlite' ? profile.sqlitePath : `${profile.host}:${profile.port}` : undefined}><span className={`connection-dot ${profile?.environment ?? 'unassigned'}`} />{profile ? t(environmentLabels[profile.environment]) : t('No connection')}{profile?.ssh && <small>SSH</small>}
+        {ipc.desktopAvailable && profile?.environment === 'production' && <ProductionLock key={profile.id} connectionId={profile.id} onOpen={() => setSafetyConnection(profile.id)} />}
+      </span>}
       controls={<>
-        <Menu label={t('Tools')} title={t('Tools')}>{menuActions(['git-workspace', 'server-activity', 'cross-source', 'schema-tools', 'compare-schemas'])}</Menu>
+        <Menu label={t('Tools')} title={t('Tools')}>{menuActions(['git-workspace', 'server-activity', 'cross-source', 'schema-tools', 'compare-schemas', 'local-audit'])}</Menu>
         <button className="icon-button" disabled={!ipc.desktopAvailable} onClick={() => setHistoryOpen(true)} aria-label={strings.history} title={`${strings.history} (${shortcut('history')})`}><Clock3 size={16} /></button>
         <button className="icon-button" onClick={() => setExplorerHidden(current => !current)} aria-label={strings.toggleExplorer} title={`${strings.toggleExplorer} (${shortcut('explorer')})`}><PanelLeft size={16} /></button>
         <Menu label={t('Settings')} title={t('Settings')}>
@@ -661,7 +722,7 @@ export function App() {
             }}>
             <option value="en-US">English</option><option value="vi-VN">Tiếng Việt</option>
           </select>
-          {menuActions(['theme', 'keymap', 'help'])}
+          {menuActions(['connection-safety', 'theme', 'keymap', 'help'])}
         </Menu>
       </>}
       explorer={<Explorer key={catalogEpoch} profiles={profiles} activeId={profile?.id} searchOpen={searchOpen} initialSearch={searchSeed} searchShortcut={shortcut('find-object')}
@@ -672,7 +733,7 @@ export function App() {
         const next = tabs[(index + (event.key === 'ArrowLeft' ? -1 : 1) + tabs.length) % tabs.length];
         event.preventDefault(); setActiveId(next.id); document.getElementById(`tab-${next.id}`)?.focus();
       }}>{tabs.map(item => <div className={`tab-container${item.id === tab.id ? ' active' : ''}`} key={item.id}>
-        <button type="button" role="tab" tabIndex={item.id === tab.id ? 0 : -1} aria-selected={item.id === tab.id} id={`tab-${item.id}`} onClick={() => setActiveId(item.id)} title={item.path || item.title}>{item.table ? <Table2 size={15} /> : <FileCode2 size={15} />}<span>{item.title}</span>{(item.text !== item.savedText || dirtyTables.includes(item.id)) && <span className="dirty-dot" aria-label={t('Unsaved changes')} />}{item.restored && <Clock3 className="restored-tab" size={12} aria-label={t('Restored tab')} />}</button>
+        <button type="button" role="tab" tabIndex={item.id === tab.id ? 0 : -1} aria-selected={item.id === tab.id} id={`tab-${item.id}`} onClick={() => setActiveId(item.id)} title={item.path || item.title}>{item.table ? <Table2 size={15} /> : <FileCode2 size={15} />}<span>{item.title}</span>{(item.text !== item.savedText || dirtyTables.includes(item.id)) && <span className="dirty-dot" aria-label={t('Unsaved changes')} />}{item.restored && <Clock3 className="restored-tab" size={12} aria-label={t('Restored tab')} />}{consoles.warningTabs.some(warning => warning.id === item.id) && <Clock3 className="transaction-badge" size={14} aria-label={t('Idle transaction')} />}</button>
         <button className="icon-button close-tab" aria-label={`${t('Close')} ${item.title}`} title={`${t('Close')} ${item.title}`} onClick={() => closeTab(item)}><X size={13} /></button>
       </div>)}<TabInk activeId={tab.id} /></div><button className="icon-button add-tab" aria-label={strings.newConsole} title={`${strings.newConsole} (${shortcut('console')})`} onClick={() => createConsole()}><Plus size={16} /></button></div>}
       toolbar={<>{!tab.table && <div className="runbar"><button className="primary-button" title={runReason || `${strings.run} (${shortcut('run')})`} disabled={!!runReason} onClick={() => void consoles.run(tab)}><Play size={14} fill="currentColor" />{t('Run')} <kbd>{shortcut('run')}</kbd></button><button className="quiet-button stop-button" aria-label={strings.stop} title={`${strings.stop} (${shortcut('stop')})`} disabled={!stoppable} onClick={() => consoles.cancel(tab.id)}><Square size={14} aria-hidden="true" />{t('Cancel')}</button>
@@ -681,12 +742,20 @@ export function App() {
         {postgresTools && !tab.preview && !tab.readOnly && <TransactionControls status={tab.status ?? 'disconnected'} hasSession={consoles.hasSession(tab.id)} disabled={!profile || busy} onAction={action => void consoles.transaction(tab, action)} />}
         <Menu label={t('SQL tools')}>
           <button disabled={!!runReason || tab.preview} onClick={() => void consoles.run(tab, 'script')}>{t('Run entire script')} <kbd>{shortcut('run-script')}</kbd></button>
+          <button disabled={!!runReason || tab.preview || tab.readOnly} onClick={() => void consoles.run(tab, 'statement', { previewRequested: true })}>{t('Preview write impact…')}</button>
           <button disabled={!!runReason} onClick={() => void consoles.prepareExplain(tab, 'plan')}>{t('Explain')}</button>
           <button disabled={!!analyzeReason} title={analyzeReason || undefined} onClick={() => void consoles.prepareExplain(tab, 'analyze')}>{t('Explain analyze…')}</button>
           <button disabled={!canInspect} onClick={() => openIde('inspect')}>{strings.inspectSql} <kbd>{(settings.keymap['inspect-sql'] ?? 'Alt+Enter').replaceAll('+', ' ')}</kbd></button>
           {postgresTools && <button disabled={!canInspect} onClick={() => openIde('rename')}>{strings.renameSql} <kbd>{shortcut('rename-sql')}</kbd></button>}
-        </Menu><div className="run-spacer" />
+        </Menu>{tab.queryDeadline && <QueryCountdown key={tab.queryDeadline.runId} atMs={tab.queryDeadline.atMs} seconds={tab.queryDeadline.seconds} />}<div className="run-spacer" />
         <button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.openFile} title={`${strings.openFile} (${shortcut('open')})`} onClick={() => void openFile()}><FolderOpen size={17} /></button><button className="icon-button" disabled={!ipc.desktopAvailable} aria-label={strings.saveFile} title={`${strings.saveFile} (${shortcut('save')})`} onClick={() => void saveFile()}><Save size={16} /></button></div>}
+        {tab.transaction && <TransactionTimeline key={tab.transaction.sessionId} events={tab.transaction.events} />}
+        {consoles.warningTabs.map(item => <div key={item.transaction!.sessionId} className="idle-transaction-notice" role="alert">
+          <CircleAlert size={15} aria-hidden="true" />
+          <span>{t('An idle transaction needs attention in {tab}.').replace('{tab}', () => item.title)}</span>
+          <button className="quiet-button" type="button" onClick={() => setActiveId(item.id)}>{t('Return to console')}</button>
+          {item.transaction?.snoozeUntilMs === undefined && <button className="quiet-button" type="button" onClick={() => consoles.snoozeIdle(item.id)}>{t('Snooze once')}</button>}
+        </div>)}
         {notice && <div className="workspace-notice" role="alert"><CircleAlert size={15} />{notice}<button className="icon-button" aria-label={t('Dismiss notice')} onClick={() => setNotice('')}><X size={14} /></button></div>}</>}
       editor={<Suspense fallback={<div className="editor-loading" role="status" aria-label={t('Loading SQL editor…')}><i aria-hidden="true" /><i aria-hidden="true" /><i aria-hidden="true" /></div>}><SplitWorkspace primary={<SqlEditor tabId={tab.id} tabIds={tabs.map(item => item.id)} text={tab.text} theme={theme} language={engine === 'mysql' ? 'mysql' : 'sql'} engine={engine} connectionId={profile?.id} readOnly={tab.preview} diagnostics={diagnostics} tools catalogEpoch={catalogEpoch}
         span={highlight?.tabId === tab.id ? highlight.span : undefined} issue={tab.issue} selection={tab.selection}
@@ -715,13 +784,21 @@ export function App() {
         ? <CircleAlert className="session-warning" size={14} aria-hidden="true" />
         : <span className={`connection-dot ${consoles.hasSession(tab.id) ? 'local' : 'unassigned'}`} />}{t((tab.status === 'unknown' || tab.status === 'idle') && engine === 'mysql' && consoles.hasSession(tab.id) ? 'Console session open' : tab.status ? sessionLabels[tab.status] : consoles.hasSession(tab.id) ? sessionLabels.idle : 'No active session')}{profile && <> <span className="status-separator">/</span> {profile.database}</>}</span><span>{profile ? engineNames[engine] : 'SQL'} <span className="status-separator">/</span> UTF-8 <span className="status-separator">/</span> <kbd>F6</kbd> {t('Switch panel')}</span></>}
     />
-    {form && <ConnectionDialog profile={form.profile} initialEngine={form.engine} credentialStorage={credentialStorage} onClose={() => setForm(null)} onSave={saveConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} onForgetEntra={forgetEnterpriseSignIn} onRemove={removeConnection} />}
+    {form && <ConnectionDialog profile={form.profile} initialEngine={form.engine} credentialStorage={credentialStorage} onClose={() => setForm(null)} onSave={saveConnection} onSafety={setSafetyConnection} onTest={ipc.testConnection} onOpenCa={ipc.openCaFile} onChooseSsh={ipc.chooseSshFile} onChooseSqlite={ipc.chooseSqliteFile} onForgetEntra={forgetEnterpriseSignIn} onRemove={removeConnection} />}
+    {safetyProfile && <SafetySettingsDialog key={safetyProfile.id} profile={safetyProfile} onClose={() => setSafetyConnection(undefined)} onReleased={data => showReleased(safetyProfile.id, data)} onSaved={settings => {
+      consoles.setIdleMinutes(safetyProfile.id, settings.idleMinutes);
+      consoles.invalidateReview(safetyProfile.id);
+      setSafetyConnection(undefined);
+    }} />}
+    {auditOpen && <AuditPanel profiles={profiles} onClose={() => setAuditOpen(false)} />}
     {removing && <TableDialog title="Removing connection" busy onClose={() => {}}
       // Chromium closes a dialog on a repeated Escape even when cancel is prevented.
       onKeyDown={event => { if (event.key === 'Escape') event.preventDefault(); }}>
       <div className="table-dialog-content"><p role="status" tabIndex={-1} data-autofocus>{t('RowQuill accepts input again when this finishes.')}</p></div>
     </TableDialog>}
     {consoles.parameterPrompt && <QueryParametersDialog {...consoles.parameterPrompt} onClose={() => consoles.finishParameters(null)} onApply={consoles.finishParameters} />}
+    {consoles.reviewPrompt && <ImpactPreview key={consoles.reviewPrompt.review.reviewId} {...consoles.reviewPrompt}
+      onClose={() => consoles.finishReview(false)} onConfirm={() => consoles.finishReview(true)} />}
     {historyOpen && <HistoryPanel profiles={profiles} initialConnection={profile?.id} onClose={() => setHistoryOpen(false)} onOpen={openHistory} />}
     {details && <ObjectDetails object={details} engine={engineOf(profiles.find(item => item.id === details.connectionId))} close={() => setDetails(undefined)} follow={setDetails} onDebug={ipc.desktopAvailable ? openDebugger : undefined} />}
     {generate && <GenerateSql request={generate} close={() => setGenerate(undefined)} draft={(sql, bindings) => {
@@ -757,7 +834,7 @@ export function App() {
         setTemplatesOpen(undefined);
       } : undefined}
       open={(name, text) => { createConsole(tab.connectionId, name, text); setTemplatesOpen(undefined); }} />}
-    {snippetsOpen && <SnippetsPanel sql={selectedSql(tab) || tab.text} snippets={settings.snippets} bookmarks={settings.bookmarks} close={() => setSnippetsOpen(false)}
+    {snippetsOpen && <SnippetsPanel sql={selectedSql(tab) || tab.text} snippets={settings.snippets} bookmarks={visibleBookmarks} close={() => setSnippetsOpen(false)}
       openTemplates={ipc.desktopAvailable ? () => { setSnippetsOpen(false); setTemplatesOpen({}); } : undefined}
       save={(title, sql) => {
         const snippet = { id: crypto.randomUUID(), title, sql };

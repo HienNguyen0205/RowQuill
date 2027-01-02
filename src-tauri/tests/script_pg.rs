@@ -90,15 +90,20 @@ async fn interrupted_commit(sql: Option<(QueryMode, &str)>) {
             )
             .unwrap();
         let completed = async {
+            let mut transaction = None;
             while let Some(event) = events.recv().await {
                 match event {
                     QueryEvent::Rows { batch_seq, .. } => sessions.ack(owner, &id, batch_seq),
+                    QueryEvent::Transaction { event, .. } => transaction = Some(event),
                     QueryEvent::Finished {
                         session_status,
                         error,
                         session_closed,
                         ..
                     } => {
+                        let event = transaction.expect("the unknown commit is recorded");
+                        assert_eq!(event.session_id, session);
+                        assert_eq!(event.status, SessionStatus::Unknown);
                         return (session_status.unwrap(), error, session_closed);
                     }
                     _ => (),
@@ -118,6 +123,12 @@ async fn interrupted_commit(sql: Option<(QueryMode, &str)>) {
             interrupted
         );
         let outcome = outcome.unwrap();
+        let event = outcome
+            .transaction_events
+            .last()
+            .expect("the unknown commit is recorded");
+        assert_eq!(event.session_id, session);
+        assert_eq!(event.status, SessionStatus::Unknown);
         (outcome.status, outcome.error, outcome.session_closed)
     };
     assert_eq!(status, SessionStatus::Unknown);

@@ -135,16 +135,20 @@ pub(crate) async fn prepare_plpgsql_debugger(
     window: WebviewWindow,
     profiles: State<'_, Arc<Profiles>>,
     jobs: State<'_, DebuggerJobs>,
+    storage: State<'_, crate::workspace::Workspace>,
     workspace_id: Uuid,
     object: ObjectRef,
 ) -> Result<RoutinePreview, AppError> {
     jobs.start_prepare(window.label(), workspace_id)?;
     let result = async {
         let profile = profiles.get(&object.connection_id)?;
+        let masking = storage.masking_lease(&profile.id)?;
+        masking.ensure_unmasked("The debugger is unavailable while data masking is enabled.")?;
         let secret = profiles.database_secret_for(&profile).await?;
         let ssh = profiles.ssh_password_for(&profile)?;
         let routine =
             debugger::inspect(&profile, credentials(&secret, &ssh, true), &object).await?;
+        masking.check()?;
         Ok::<_, AppError>(Prepared { profile, routine })
     }
     .await;
@@ -160,10 +164,13 @@ pub(crate) async fn prepare_plpgsql_debugger(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri maps each argument to a named IPC field.
 pub(crate) fn start_plpgsql_debugger(
     window: WebviewWindow,
     profiles: State<'_, Arc<Profiles>>,
     jobs: State<'_, DebuggerJobs>,
+    storage: State<'_, crate::workspace::Workspace>,
+    safety: State<'_, crate::write_policy::Safety>,
     workspace_id: Uuid,
     run_id: Uuid,
     request: RunRequest,
@@ -172,7 +179,8 @@ pub(crate) fn start_plpgsql_debugger(
     let (command, commands) = mpsc::channel(1);
     let (cancel, mut cancelled) = watch::channel(false);
     let (complete, done) = watch::channel(None);
-    let prepared = {
+    use crate::audit::{Operation, Outcome};
+    let (prepared, permit, masking) = {
         let mut slot = jobs.state();
         let workspace = slot
             .as_mut()
@@ -184,13 +192,28 @@ pub(crate) fn start_plpgsql_debugger(
             return Err(busy());
         }
         let prepared = workspace.prepared.clone().ok_or_else(missing)?;
+        let profile = profiles.get(&prepared.profile.id)?;
+        if profile != prepared.profile {
+            return Err(missing());
+        }
+        let masking = storage.masking_lease(&profile.id)?;
+        masking.ensure_unmasked("The debugger is unavailable while data masking is enabled.")?;
+        let permit = crate::ipc_safety::permit(
+            &safety,
+            profiles.inner().clone(),
+            window.label(),
+            &profile,
+            None,
+            Operation::Debugger,
+        )?
+        .begin(Operation::Debugger)?;
         workspace.active = Some(Active {
             id: run_id,
             command,
             cancel,
             done,
         });
-        prepared
+        (prepared, permit, masking)
     };
     let jobs = jobs.inner().clone();
     let profiles = profiles.inner().clone();
@@ -212,7 +235,7 @@ pub(crate) fn start_plpgsql_debugger(
         };
         match resolved {
             Some(Ok((profile, password, ssh))) => {
-                debugger::run(
+                debugger::run_guarded(
                     &profile,
                     credentials(&password, &ssh, true),
                     &prepared.routine,
@@ -222,8 +245,11 @@ pub(crate) fn start_plpgsql_debugger(
                         cancelled,
                     },
                     |event| {
-                        let _ = updates.send(event);
+                        if let Ok(_guard) = masking.guard() {
+                            let _ = updates.send(event);
+                        }
                     },
+                    Some(&permit),
                 )
                 .await
             }
@@ -233,6 +259,16 @@ pub(crate) fn start_plpgsql_debugger(
         }).catch_unwind().await.unwrap_or_else(|_| Err(AppError::new(
             "internal", "RowQuill hit an internal error while debugging. Reopen the debugger.", false,
         )));
+        let outcome = match &end {
+            Ok(DebugEnd::Finished) => Outcome::Succeeded,
+            Ok(DebugEnd::Stopped) => Outcome::Cancelled,
+            Err(error) if matches!(error.code, "debug_cleanup" | "debug_connection") => {
+                Outcome::Unknown
+            }
+            Err(_) => Outcome::Failed,
+        };
+        crate::ipc_safety::finish(&window, &permit, outcome, None);
+        let end = end.map_err(|error| masking.sanitize_error(error));
         let visible = jobs.finish(&owner, workspace_id, run_id);
         let cleanup = match &end {
             Err(error) if error.code == "debug_cleanup" => Err(error.clone()),

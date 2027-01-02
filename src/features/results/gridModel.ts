@@ -5,7 +5,7 @@ export const rowHeights: Record<Density, number> = { compact: 24, normal: 28, co
 export interface SortOrder { column: number; ascending: boolean }
 export interface GridPoint { row: number; column: number }
 export interface GridSelection { anchor: GridPoint; active: GridPoint }
-export type Scalar = string | null | { kind: 'binary' | 'masked' };
+export type Scalar = string | null | { kind: 'binary' } | { kind: 'masked'; display?: string };
 export interface VisibleSlice {
   rowIds: readonly number[];
   columnIds: readonly number[];
@@ -43,13 +43,14 @@ function compareNumbers(a: string, b: string) {
   return x.sign * magnitude;
 }
 
-export function orderedRows(rows: Row[], filter: string, sort: SortOrder | undefined, columns: number[]) {
+export function orderedRows(rows: Row[], filter: string, sort: SortOrder | undefined, columns: number[], masked?: (row: number, column: number) => boolean) {
   const needle = filter.trim().toLowerCase();
-  const visible = rows.flatMap((row, index) => !needle || columns.some(column => (row[column] ?? 'NULL').toLowerCase().includes(needle)) ? [index] : []);
+  const visible = rows.flatMap((row, index) => !needle || columns.some(column => !masked?.(index, column) && (row[column] ?? 'NULL').toLowerCase().includes(needle)) ? [index] : []);
   if (!sort) return visible;
   const numeric = rows.every(row => row[sort.column] == null || numberText.test(row[sort.column]!));
   return visible.sort((left, right) => {
-    const a = rows[left][sort.column]; const b = rows[right][sort.column];
+    const a = masked?.(left, sort.column) ? null : rows[left][sort.column];
+    const b = masked?.(right, sort.column) ? null : rows[right][sort.column];
     const order = a == null ? (b == null ? 0 : 1) : b == null ? -1 : numeric ? compareNumbers(a, b) : natural.compare(a, b);
     return (sort.ascending ? order : -order) || left - right;
   });

@@ -1,6 +1,93 @@
 import { expect, test } from '@playwright/test';
 import { mountFixture } from './mvpFixture';
 
+test('S02 keeps a changed fingerprint untrusted until the new test is accepted', async ({ page }) => {
+  await mountFixture(page, { environment: 'production', safetyFixture: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  await page.getByRole('button', { name: 'Production locked' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Connection safety' });
+  await expect(dialog.getByText('Target not yet confirmed')).toBeVisible();
+  const testTarget = dialog.getByRole('button', { name: 'Test target' });
+  const trust = dialog.getByRole('button', { name: 'Trust tested target' });
+  await expect(trust).toBeDisabled();
+  await testTarget.click();
+  await expect(trust).toBeEnabled();
+  await trust.click();
+  await expect(dialog.getByText('Verified target', { exact: true })).toBeVisible();
+  await page.evaluate(() => (window as unknown as { __rowquillFixture: { replaceTarget(limited: boolean): void } }).__rowquillFixture.replaceTarget(true));
+  await testTarget.click();
+  await expect(dialog.getByText('Target changed', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Server or file identity')).toBeVisible();
+  await expect(dialog.getByText(/did not provide a physical identifier/)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Unlock production' })).toBeDisabled();
+  await trust.click();
+  await expect(dialog.getByText('Limited verification', { exact: true })).toBeVisible();
+});
+
+test('S01 counts down the effective script deadline and distinguishes cancellation', async ({ page }) => {
+  await mountFixture(page, { holdQuery: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('SELECT 1; SELECT 2;');
+  await editor.press('ControlOrMeta+Shift+Enter');
+  const countdown = page.locator('.query-countdown');
+  await expect(countdown).toHaveAttribute('title', 'Query time limit is 120 seconds.');
+  await expect(countdown).toHaveText(/1:5[6-8] of 2:00 left/);
+  await page.evaluate(() => {
+    (window as unknown as { __rowquillFixture: { finishQuery(status: string, payload?: unknown): void } }).__rowquillFixture.finishQuery('failed', {
+      sessionClosed: true, sessionStatus: 'disconnected', error: { code: 'timeout', message: 'The query exceeded its 120-second time limit.', retryable: true },
+    });
+  });
+  await expect(countdown).toHaveCount(0);
+  const results = page.getByRole('region', { name: 'Query results' });
+  await expect(results).toContainText('The query exceeded its 120-second time limit.');
+  await editor.press('ControlOrMeta+Shift+Enter');
+  await expect(countdown).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(countdown).toHaveCount(0);
+  await expect(results).toContainText('Query cancelled');
+  await expect(results).not.toContainText('time limit');
+});
+
+test('S01 applies a changed timeout after the transaction ends and the console reconnects', async ({ page }) => {
+  await mountFixture(page, { holdQuery: true });
+  await page.getByRole('combobox', { name: 'Console connection' }).selectOption({ label: 'Local PostgreSQL / postgres' });
+  const editor = page.getByRole('textbox', { name: 'SQL editor input' });
+  const countdown = page.getByRole('timer', { name: 'Query time remaining' });
+  async function run(sql: string) {
+    await editor.press('ControlOrMeta+a');
+    await page.keyboard.insertText(sql);
+    await editor.press('ControlOrMeta+Enter');
+    await expect(countdown).toBeVisible();
+  }
+  async function finish(sessionStatus: 'inTransaction' | 'idle') {
+    await page.evaluate(sessionStatus => {
+      (window as unknown as { __rowquillFixture: { finishQuery(status: string, payload?: unknown): void } }).__rowquillFixture.finishQuery('succeeded', { sessionStatus });
+    }, sessionStatus);
+    await expect(countdown).toHaveCount(0);
+  }
+  async function editTimeout() {
+    await page.getByRole('treeitem', { name: 'Local PostgreSQL' }).press('Shift+F10');
+    await page.getByRole('button', { name: 'Edit connection' }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Edit connection' });
+    await dialog.getByLabel('Query timeout (seconds)').fill('10');
+    await dialog.getByRole('button', { name: 'Save connection' }).click();
+    return dialog;
+  }
+  await run('BEGIN;');
+  await finish('inTransaction');
+  const blocked = await editTimeout();
+  await expect(blocked.getByRole('alert')).toContainText('Commit or roll back open transactions before changing this connection.');
+  await blocked.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await run('ROLLBACK;');
+  await finish('idle');
+  const saved = await editTimeout();
+  await expect(saved).toBeHidden();
+  await run('SELECT 1;');
+  await expect(countdown).toHaveAttribute('title', 'Query time limit is 10 seconds.');
+});
+
 test('keeps MySQL and SQLite consoles and capabilities separate in one workspace', async ({ page }) => {
   await mountFixture(page, { empty: true });
   await page.getByRole('button', { name: 'New connection' }).first().click();

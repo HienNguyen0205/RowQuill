@@ -300,6 +300,7 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
     if (request.reference) onReferenceEnd?.();
   }
   const binary = useMemo(() => page?.rows.flatMap((row, index) => (row.binary ?? []).map((column): BinaryCell => [index, column])), [page]);
+  const masked = useMemo(() => page?.rows.flatMap((row, index) => (row.masked ?? []).map((column): BinaryCell => [index, column])), [page]);
   const selectedSort = request.sort[0];
   const allowNavigate = !loading && !changes.length;
   const updateSort = (sort: SortOrder) => {
@@ -323,7 +324,7 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
     {(locked || page?.readOnlyReason) && <p className="table-banner"><Shield size={14} />{t(locked ? 'Grid edits are disabled for this connection.' : page?.readOnlyReason ?? '')}</p>}
     <div role="status" className={savedCount ? 'table-banner' : 'sr-only'}>{savedCount > 0 && t(savedCount === 1 ? 'Saved 1 change' : 'Saved {count} changes').replace('{count}', String(savedCount))}</div>
     {loading && <p className="table-banner" role="status">{t('Loading table page…')}</p>}
-    {page && <ResultGrid binary={binary} key={`${revision}:${request.cursor}:${selectedSort?.column}:${selectedSort?.descending}:${JSON.stringify(request.filters)}`} rows={display.rows} columns={columns.map(column => column.name)} truncated={false} running={loading} density={density} onDensity={onDensity}
+    {page && <ResultGrid binary={binary} masked={masked} maskedColumns={page.maskedColumns} key={`${revision}:${request.cursor}:${selectedSort?.column}:${selectedSort?.descending}:${JSON.stringify(request.filters)}`} rows={display.rows} columns={columns.map(column => column.name)} truncated={false} running={loading} density={density} onDensity={onDensity}
       insertDefaults={{ engine, schema: object.schema ?? undefined, table: object.name }}
       table={{ id, marks: display.marks, onSort: updateSort, onEdit: editCell, onEditJson: (row, column) => editCell(row, column, true), canEdit: canEditCell, onDelete: stageDelete, referenceAt, reference: request.reference,
         columnTypes: columns.map(column => column.dataType),
@@ -333,7 +334,7 @@ export function TableTab({ object, density, onDensity, onDirty, locked, onApplyi
           const keys = page.table.primaryKey;
           const values = source && keys.every(key => {
             const index = columns.findIndex(column => column.name === key);
-            return index >= 0 && !source.binary?.includes(index);
+            return index >= 0 && !source.binary?.includes(index) && !source.masked?.includes(index);
           }) ? Object.fromEntries(keys.map(key => [key, source.cells[columns.findIndex(column => column.name === key)]])) : undefined;
           onGenerate(object, values);
         } : undefined,
